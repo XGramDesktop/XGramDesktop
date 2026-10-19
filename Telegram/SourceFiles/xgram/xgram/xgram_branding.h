@@ -19,7 +19,7 @@ inline const auto kCommunityChatLabel = QStringLiteral("Coming soon");
 inline const auto kTranslationLabel = QStringLiteral("Coming soon");
 inline const auto kTranslationUrl = QString();
 
-inline const auto kDocumentationUrl = QString();
-inline const auto kDocumentationLabel = QStringLiteral("Coming soon");
+inline const auto kDocumentationUrl = QStringLiteral("https://xgramdesktop.github.io/XGramDocs/");
+inline const auto kDocumentationLabel = QStringLiteral("XGramDocs");
 
 } // namespace XGram::Branding

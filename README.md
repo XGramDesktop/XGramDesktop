@@ -2,6 +2,8 @@
 
 ![XGram logo](.github/XGram.png)
 
+[Download for Windows](https://github.com/XGramDesktop/XGramDesktop/releases) · [Documentation](https://xgramdesktop.github.io/XGramDocs/) · [Русский](README-RU.md)
+
 XGram is a desktop Telegram client focused on multi-account workflows, privacy controls and interface customization.
 
 > XGram is under active development. Back up your local data before testing new builds.
@@ -19,7 +21,7 @@ XGram is a desktop Telegram client focused on multi-account workflows, privacy c
 
 ## Downloads
 
-Stable and test builds are published on the repository's **Releases** page.
+Stable and test builds are published on the repository's [Releases](https://github.com/XGramDesktop/XGramDesktop/releases) page.
 
 Never download XGram builds from untrusted mirrors. XGram will never ask you to upload or share your `tdata` directory.
 

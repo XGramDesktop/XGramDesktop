@@ -209,7 +209,7 @@ const auto kMeta = BuildHelper({
 } // namespace
 
 rpl::producer<QString> XGramMain::title() {
-	return rpl::single(QString(""));
+	return tr::xgram_XGramPreferences();
 }
 
 XGramMain::XGramMain(
