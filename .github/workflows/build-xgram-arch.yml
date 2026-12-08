@@ -1,0 +1,57 @@
+name: Build XGram Desktop 7.2.9 for Arch Linux
+
+on:
+  push:
+    branches:
+      - build/xgram-7.2.9-archlinux-x86-64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xgram-7.2.9-archlinux-x86-64
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: packaging/arch
+          persist-credentials: false
+      - name: Make space on the temporary runner
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h /
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .arch-ccache
+          key: xgram-arch-v7.2.9-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: xgram-arch-v7.2.9-
+      - name: Build, install, and smoke-test the x86_64 package
+        run: |
+          mkdir -p .arch-ccache dist
+          docker run --rm --platform linux/amd64 \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -e XGRAM_JOBS=4 \
+            archlinux:base-devel \
+            bash /workspace/packaging/arch/ci-build.sh
+      - name: Save compiler cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .arch-ccache
+          key: xgram-arch-v7.2.9-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Attach the verified package to release v7.2.9
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          test "$tag" = 'v7.2.9'
+          gh release upload "$tag" dist/xgram-desktop-7.2.9-1-x86_64.pkg.tar.zst \
+            --repo "$GITHUB_REPOSITORY"
