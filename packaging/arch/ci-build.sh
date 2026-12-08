@@ -8,19 +8,30 @@ result=/workspace/dist
 mkdir -p "$work" "$cache" "$result"
 
 # These installs take place inside the disposable Arch container.
-pacman -Syu --noconfirm --needed git
+pacman -Syu --noconfirm --needed curl git
 useradd -m "$builder"
 install -m 644 /workspace/packaging/arch/PKGBUILD "$work/PKGBUILD"
 chown -R "$builder:$builder" "$work" "$cache"
 cd "$work"
 mapfile -t build_dependencies < <(
     runuser -u "$builder" -- makepkg --printsrcinfo |
-        awk '/^[[:space:]]*(depends|makedepends) = / { print $3 }' |
+        awk '/^[[:space:]]*(depends|makedepends) = / && $3 !~ /^libtg_owt=/ { print $3 }' |
         sort -u
 )
 test "${#build_dependencies[@]}" -gt 30
 pacman -S --noconfirm --needed "${build_dependencies[@]}" \
     desktop-file-utils dbus file mesa xorg-server-xvfb xorg-xauth
+
+# XGram 7.2.9 uses the WebRTC API shipped in this signed Arch package.
+webrtc=libtg_owt-0.git35.19d51d3-6-x86_64.pkg.tar.zst
+archive=https://archive.archlinux.org/packages/l/libtg_owt
+curl -fsSL --retry 3 "$archive/$webrtc" -o "$webrtc"
+curl -fsSL --retry 3 "$archive/$webrtc.sig" -o "$webrtc.sig"
+echo "c3abe1be89f502f562d4c321c1b554bc590e7a600903d7762c30d8ec3c048f12  $webrtc" | sha256sum --check
+pacman-key --verify "$webrtc.sig" "$webrtc"
+pacman -U --noconfirm "$webrtc"
+test -r /usr/include/tg_owt/system_wrappers/include/field_trial.h
+
 runuser -u "$builder" -- env \
     CMAKE_BUILD_PARALLEL_LEVEL="${XGRAM_JOBS:-4}" \
     CCACHE_DIR="$cache" CCACHE_MAXSIZE=2G \
