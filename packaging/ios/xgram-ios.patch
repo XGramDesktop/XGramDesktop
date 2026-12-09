@@ -3436,10 +3436,10 @@ index 00000000..f250d7fc
 +build --curses=no
 diff --git a/build-system/xgram/build_ipa.py b/build-system/xgram/build_ipa.py
 new file mode 100644
-index 00000000..59c29db1
+index 00000000..6d166ed9
 --- /dev/null
 +++ b/build-system/xgram/build_ipa.py
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,145 @@
 +"""Build the native release IPA on macOS and check it before copying it out."""
 +
 +import argparse
@@ -3447,6 +3447,7 @@ index 00000000..59c29db1
 +import os
 +import platform
 +import re
++import shlex
 +import shutil
 +import subprocess
 +import sys
@@ -3493,18 +3494,48 @@ index 00000000..59c29db1
 +        yield credentials.sub("[redacted]", line)
 +
 +
++def patch_unsigned_ios_application(source):
++    before, declaration, remainder = source.partition("\ndef _ios_application_impl(")
++    application, next_definition, after = remainder.partition("\ndef ")
++    device = "platform_prerequisites.platform.is_device"
++    partial = (f"    if {device}:\n"
++               "        processor_partials.append(\n"
++               "            partials.provisioning_profile_partial(")
++    if not declaration or not next_definition or application.count(partial) != 1:
++        raise ValueError("The pinned rules_apple iOS application provisioning partial has changed.")
++    # Native unsigned bundling skips signing, but the profile is embedded by a separate partial.
++    condition = f'{device} and (provisioning_profile or "disable_legacy_signing" not in features)'
++    application = application.replace(partial, partial.replace(device, condition), 1)
++    return before + declaration + application + next_definition + after
++
++
++def prepare_altstore_bazelrc(directory):
++    apple_rules = ROOT / "build-system/bazel-rules/rules_apple"
++    if not (apple_rules / "MODULE.bazel").is_file():
++        raise ValueError("Initialize the pinned rules_apple submodule before building XGram.")
++    override = directory / "rules_apple"
++    shutil.copytree(apple_rules, override, symlinks=True, ignore=shutil.ignore_patterns(".git"))
++    ios_rules = override / "apple/internal/ios_rules.bzl"
++    ios_rules.write_text(patch_unsigned_ios_application(ios_rules.read_text(encoding="utf-8")), encoding="utf-8")
++
++    settings = Path(__file__).with_name("altstore.bazelrc").read_text(encoding="utf-8")
++    rc = directory / "altstore.bazelrc"
++    rc.write_text(settings + "\nbuild " + shlex.quote(f"--override_module=rules_apple={override}") + "\n", encoding="utf-8")
++    return rc
++
++
 +def build_ipa(configuration, build_number, output):
 +    import fcntl
 +
 +    environment = os.environ.copy()
 +    environment.pop("TELEGRAM_API_ID", None)
 +    environment.pop("TELEGRAM_API_HASH", None)
-+    environment["BAZELRC"] = str(Path(__file__).with_name("altstore.bazelrc").resolve())
 +
 +    build_input = ROOT / "build-input"
 +    build_input.mkdir(exist_ok=True)
 +    with (build_input / "xgram-build.lock").open("a") as lock, tempfile.TemporaryDirectory() as private:
 +        fcntl.flock(lock, fcntl.LOCK_EX)
++        environment["BAZELRC"] = str(prepare_altstore_bazelrc(Path(private)))
 +        config_path = Path(private) / "configuration.json"
 +        config_path.write_text(json.dumps(configuration), encoding="utf-8")
 +
@@ -3556,10 +3587,10 @@ index 00000000..59c29db1
 +    main()
 diff --git a/build-system/xgram/test_build_ipa.py b/build-system/xgram/test_build_ipa.py
 new file mode 100644
-index 00000000..ed7e2626
+index 00000000..e252a31e
 --- /dev/null
 +++ b/build-system/xgram/test_build_ipa.py
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,111 @@
 +import io
 +import plistlib
 +import struct
@@ -3568,7 +3599,7 @@ index 00000000..ed7e2626
 +from pathlib import Path
 +from zipfile import ZipFile
 +
-+from build_ipa import build_configuration, redact_build_output
++from build_ipa import build_configuration, patch_unsigned_ios_application, redact_build_output
 +from verify_ipa import verify_ipa
 +
 +
@@ -3598,6 +3629,19 @@ index 00000000..ed7e2626
 +        redacted = "".join(redact_build_output(output, "456789", api_hash))
 +        self.assertNotIn("456789", redacted)
 +        self.assertNotIn(api_hash, redacted)
++
++    def test_only_the_ios_application_skips_embedding_a_missing_profile(self):
++        partial = ("    if platform_prerequisites.platform.is_device:\n"
++                   "        processor_partials.append(\n"
++                   "            partials.provisioning_profile_partial(profile_artifact=provisioning_profile))\n")
++        extension = "\ndef _ios_extension_impl(ctx):\n" + partial
++        patched = patch_unsigned_ios_application("\ndef _ios_application_impl(ctx):\n" + partial + extension)
++        self.assertIn('provisioning_profile or "disable_legacy_signing" not in features', patched)
++        self.assertTrue(patched.endswith(extension))
++
++    def test_rules_apple_changes_require_review_when_the_host_guard_moves(self):
++        with self.assertRaisesRegex(ValueError, "provisioning partial"):
++            patch_unsigned_ios_application("\ndef _ios_application_impl(ctx):\n    pass\n\ndef other(ctx):\n    pass\n")
 +
 +
 +class IPAVerificationTests(unittest.TestCase):
@@ -3820,7 +3864,7 @@ index 00000000..128d47e8
 +
 +Use English as the source language and retain Russian for XGram additions. Respect the stock Telegram account lists and server-side permissions. Verify on a macOS runner and a signed iPhone install before claiming parity. AltStore Classic on a free account can limit app extensions and entitlements. In the main-app-only build, keep data in the private app container when iOS provides no App Group and keep secrets in the app's Keychain.
 diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
-index 044aa755..731d035b 100644
+index 044aa755..88294139 100644
 --- a/submodules/ChatListUI/Sources/ChatListController.swift
 +++ b/submodules/ChatListUI/Sources/ChatListController.swift
 @@ -101,6 +101,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
@@ -3865,22 +3909,18 @@ index 044aa755..731d035b 100644
          self.isOnScreenForListViews = false
          self.updateListViewsNode()
          
-@@ -2791,12 +2805,25 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -2791,12 +2805,21 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
              if self.previousItem != nil {
                  displayBackButton = true
              }
 +            var rightButtons = primaryContext.rightButtons
 +            if case .chatList(.root) = self.location, !self.previewing, !self.isSideList,
 +               !self.chatListDisplayNode.isEditing, !self.chatListDisplayNode.isReorderingFilters,
-+               let quote = XGramCryptoQuotes.shared.title {
-+                let title = (self.validLayout?.size.width ?? 0) >= 375 ? quote : XGramCryptoPreferences.coin.mark
-+                rightButtons.insert(NavigationBarComponent.Button(
-+                    id: "xgram-crypto-quote",
-+                    content: .text(title: title, isBold: false),
-+                    requiresOwnSection: true,
-+                    action: { [weak self] _ in self?.showXGramCryptoOptions() },
-+                    accessibilityLabel: quote
-+                ), at: 0)
++               let quoteButton = XGramCryptoQuotes.shared.navigationButton(
++                   context: self.context, availableWidth: self.validLayout?.size.width ?? 0,
++                   show: { [weak self] controller in self?.present(controller, in: .window(.root)) }
++               ) {
++                rightButtons.insert(quoteButton, at: 0)
 +            }
              primaryContent = ChatListHeaderComponent.Content(
                  title: self.plainTitle,
@@ -3892,35 +3932,29 @@ index 044aa755..731d035b 100644
                  backPressed: displayBackButton ? { [weak self] in
                      guard let self else {
                          return
-@@ -2826,6 +2853,28 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -2826,7 +2849,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
          
          return (primaryContent, secondaryContent)
      }
+-    
 +
-+    private func showXGramCryptoOptions() {
-+        let strings = self.presentationData.strings
-+        let russian = strings.baseLanguageCode == "ru"
-+        let actions = XGramCryptoCoin.allCases.map { coin in
-+            TextAlertAction(type: .genericAction, title: "\(coin.name) (\(coin.rawValue))", action: {
-+                XGramCryptoPreferences.coin = coin
-+            })
-+        } + [
-+            TextAlertAction(type: .genericAction, title: russian ? "Скрыть курс" : "Hide quote", action: {
-+                XGramCryptoPreferences.enabled = false
-+            }),
-+            TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {})
-+        ]
-+        self.present(textAlertController(
-+            context: self.context,
-+            title: russian ? "Курс криптовалюты" : "Cryptocurrency quote",
-+            text: XGramCryptoQuotes.shared.title ?? "",
-+            actions: actions,
-+            actionLayout: .vertical
-+        ), in: .window(.root))
-+    }
-     
      override public func updateNavigationBarLayout(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
          super.updateNavigationBarLayout(layout, transition: transition)
+     }
+diff --git a/submodules/ChatListUI/Sources/ChatListControllerNode.swift b/submodules/ChatListUI/Sources/ChatListControllerNode.swift
+index 12600a57..e239d165 100644
+--- a/submodules/ChatListUI/Sources/ChatListControllerNode.swift
++++ b/submodules/ChatListUI/Sources/ChatListControllerNode.swift
+@@ -2749,6 +2749,9 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+ }
+ 
+ public func shouldDisplayStoriesInChatListHeader(storySubscriptions: EngineStorySubscriptions, isHidden: Bool) -> Bool {
++    guard !XGramAppearancePreferences.hideStoryStrip else {
++        return false
++    }
+     if !storySubscriptions.items.isEmpty {
+         return true
+     }
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
 index 00000000..6b0888cb
@@ -4416,12 +4450,16 @@ index 00000000..6b0888cb
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
 new file mode 100644
-index 00000000..8245d8c2
+index 00000000..c4b87fe1
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,223 @@
 +import Foundation
 +import UIKit
++import AccountContext
++import Display
++import NavigationBarComponent
++import PresentationDataUtils
 +
 +public enum XGramCryptoCoin: String, CaseIterable {
 +    case btc = "BTC"
@@ -4516,9 +4554,9 @@ index 00000000..8245d8c2
 +    }
 +}
 +
-+final class XGramCryptoQuotes {
-+    static let shared = XGramCryptoQuotes()
-+    static let didChange = Notification.Name("XGram.CryptoQuoteDidChange")
++public final class XGramCryptoQuotes {
++    public static let shared = XGramCryptoQuotes()
++    public static let didChange = Notification.Name("XGram.CryptoQuoteDidChange")
 +
 +    private let session: URLSession
 +    private var observers: [NSObjectProtocol] = []
@@ -4542,7 +4580,7 @@ index 00000000..8245d8c2
 +        }
 +    }
 +
-+    func setVisible(_ owner: AnyObject, visible: Bool) {
++    public func setVisible(_ owner: AnyObject, visible: Bool) {
 +        if visible {
 +            self.consumers.insert(ObjectIdentifier(owner))
 +        } else {
@@ -4551,10 +4589,48 @@ index 00000000..8245d8c2
 +        self.refresh()
 +    }
 +
-+    var title: String? {
++    private var title: String? {
 +        guard XGramCryptoPreferences.enabled else { return nil }
 +        let coin = XGramCryptoPreferences.coin
 +        return self.quotes[coin]?.title ?? "\(coin.mark) \(coin.rawValue)"
++    }
++
++    public func navigationButton(context: AccountContext, availableWidth: CGFloat, show: @escaping (ViewController) -> Void) -> NavigationBarComponent.Button? {
++        guard let quote = self.title else { return nil }
++        let title = availableWidth >= 375 ? quote : XGramCryptoPreferences.coin.mark
++        return NavigationBarComponent.Button(
++            id: "xgram-crypto-quote",
++            content: .text(title: title, isBold: false),
++            requiresOwnSection: true,
++            action: { [weak self] _ in
++                if let self {
++                    show(self.optionsController(context: context))
++                }
++            },
++            accessibilityLabel: quote
++        )
++    }
++
++    private func optionsController(context: AccountContext) -> ViewController {
++        let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
++        let russian = strings.baseLanguageCode == "ru"
++        let actions = XGramCryptoCoin.allCases.map { coin in
++            TextAlertAction(type: .genericAction, title: "\(coin.name) (\(coin.rawValue))", action: {
++                XGramCryptoPreferences.coin = coin
++            })
++        } + [
++            TextAlertAction(type: .genericAction, title: russian ? "Скрыть курс" : "Hide quote", action: {
++                XGramCryptoPreferences.enabled = false
++            }),
++            TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {})
++        ]
++        return textAlertController(
++            context: context,
++            title: russian ? "Курс криптовалюты" : "Cryptocurrency quote",
++            text: self.title ?? "",
++            actions: actions,
++            actionLayout: .vertical
++        )
 +    }
 +
 +    private func refresh() {
@@ -4754,12 +4830,136 @@ index 00000000..700f5280
 +    }
 +}
 +#endif
+diff --git a/submodules/ScreenCaptureDetection/Sources/ScreenCaptureDetection.swift b/submodules/ScreenCaptureDetection/Sources/ScreenCaptureDetection.swift
+index 914fb6d8..15500c38 100644
+--- a/submodules/ScreenCaptureDetection/Sources/ScreenCaptureDetection.swift
++++ b/submodules/ScreenCaptureDetection/Sources/ScreenCaptureDetection.swift
+@@ -31,7 +31,7 @@ private final class ScreenRecordingObserver: NSObject {
+     }
+ }
+ 
+-private func screenRecordingActive() -> Signal<Bool, NoError> {
++public func screenRecordingActive() -> Signal<Bool, NoError> {
+     return Signal { subscriber in
+         if #available(iOSApplicationExtension 11.0, iOS 11.0, *) {
+             subscriber.putNext(UIScreen.main.isCaptured)
+diff --git a/submodules/SettingsUI/Sources/XGramAppearanceSettingsController.swift b/submodules/SettingsUI/Sources/XGramAppearanceSettingsController.swift
+new file mode 100644
+index 00000000..49572115
+--- /dev/null
++++ b/submodules/SettingsUI/Sources/XGramAppearanceSettingsController.swift
+@@ -0,0 +1,105 @@
++import AccountContext
++import Display
++import Foundation
++import ItemListUI
++import PresentationDataUtils
++import SwiftSignalKit
++import TelegramPresentationData
++
++private enum XGramAppearanceOption: Int32, CaseIterable {
++    case channels = 1
++    case groups
++    case privateChats
++    case quickShare = 5
++
++    var key: String {
++        switch self {
++        case .channels:
++            return "XGram.hideChannelReactions"
++        case .groups:
++            return "XGram.hideGroupReactions"
++        case .privateChats:
++            return "XGram.hidePrivateChatReactions"
++        case .quickShare:
++            return "XGram.hideQuickShare"
++        }
++    }
++
++    func title(russian: Bool) -> String {
++        switch self {
++        case .channels:
++            return russian ? "Каналы" : "Channels"
++        case .groups:
++            return russian ? "Группы" : "Groups"
++        case .privateChats:
++            return russian ? "Личные чаты" : "Private Chats"
++        case .quickShare:
++            return russian ? "Скрывать быструю пересылку" : "Hide Quick Share"
++        }
++    }
++
++    static func load() -> [XGramAppearanceOption: Bool] {
++        return Dictionary(uniqueKeysWithValues: self.allCases.map { ($0, UserDefaults.standard.bool(forKey: $0.key)) })
++    }
++}
++
++private enum XGramAppearanceEntry: ItemListNodeEntry {
++    case header(String)
++    case toggle(XGramAppearanceOption, String, Bool)
++    case reactionDetails(String)
++
++    var section: ItemListSectionId {
++        if case .toggle(.quickShare, _, _) = self {
++            return 1
++        }
++        return 0
++    }
++
++    var stableId: Int32 {
++        switch self {
++        case .header:
++            return 0
++        case let .toggle(option, _, _):
++            return option.rawValue
++        case .reactionDetails:
++            return 4
++        }
++    }
++
++    static func < (lhs: XGramAppearanceEntry, rhs: XGramAppearanceEntry) -> Bool {
++        return lhs.stableId < rhs.stableId
++    }
++
++    func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
++        switch self {
++        case let .header(title):
++            return ItemListSectionHeaderItem(presentationData: presentationData, text: title, sectionId: self.section)
++        case let .toggle(option, title, enabled):
++            let update = arguments as! (XGramAppearanceOption, Bool) -> Void
++            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: title, value: enabled, maximumNumberOfLines: 0, sectionId: self.section, style: .blocks, updated: { update(option, $0) })
++        case let .reactionDetails(text):
++            return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
++        }
++    }
++}
++
++/// Opens the local chat appearance controls.
++public func xgramAppearanceSettingsController(context: AccountContext) -> ViewController {
++    let preferences = ValuePromise(XGramAppearanceOption.load(), ignoreRepeated: true)
++    let update: (XGramAppearanceOption, Bool) -> Void = { option, enabled in
++        UserDefaults.standard.set(enabled, forKey: option.key)
++        preferences.set(XGramAppearanceOption.load())
++    }
++    let signal = combineLatest(context.sharedContext.presentationData, preferences.get())
++    |> map { presentationData, values -> (ItemListControllerState, (ItemListNodeState, Any)) in
++        let presentation = ItemListPresentationData(presentationData)
++        let language = presentationData.strings.baseLanguageCode
++        let russian = language == "ru" || language.hasPrefix("ru-")
++        var entries: [XGramAppearanceEntry] = [.header(russian ? "Скрывать реакции" : "Hide Reactions")]
++        entries.append(contentsOf: XGramAppearanceOption.allCases.map { .toggle($0, $0.title(russian: russian), values[$0] ?? false) })
++        entries.append(.reactionDetails(russian ? "Настройка скрывает реакции в сообщениях на этом устройстве. Ими можно пользоваться через меню сообщения." : "This hides reaction rows on this device. Reactions are still available in the message menu."))
++        let state = ItemListControllerState(presentationData: presentation, title: .text(russian ? "Оформление чатов" : "Chat Appearance"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: false)
++        return (state, (ItemListNodeState(presentationData: presentation, entries: entries.sorted(), style: .blocks, animateChanges: false), update))
++    }
++    return ItemListController(context: context, state: signal)
++}
 diff --git a/submodules/SettingsUI/Sources/XGramBulkSelectionController.swift b/submodules/SettingsUI/Sources/XGramBulkSelectionController.swift
 new file mode 100644
-index 00000000..b0ef740a
+index 00000000..c28fed50
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramBulkSelectionController.swift
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,293 @@
 +import Foundation
 +import AccountContext
 +import AccountUtils
@@ -4767,6 +4967,7 @@ index 00000000..b0ef740a
 +import Display
 +import ItemListPeerItem
 +import ItemListUI
++import LocalizedPeerData
 +import PhoneNumberFormat
 +import PresentationDataUtils
 +import SwiftSignalKit
@@ -4911,14 +5112,14 @@ index 00000000..b0ef740a
 +        guard !isBusy else { return }
 +        switch command {
 +        case let .toggle(id):
-+            if !selectedIds.insert(id).inserted {
-+                selectedIds.remove(id)
++            var updated = selectedIds
++            if !updated.insert(id).inserted {
++                updated.remove(id)
 +            }
++            updateSelection(updated)
 +        case let .replace(ids):
 +            updateSelection(ids)
-+            return
 +        }
-+        selectedIdsPromise.set(selectedIds)
 +    }
 +
 +    let state = combineLatest(context.sharedContext.presentationData, rows, selectedIdsPromise.get(), busyPromise.get())
@@ -5026,10 +5227,21 @@ index 00000000..b0ef740a
 +        }
 +        return combineLatest(wallets)
 +        |> map { warnings in
-+            let question = xgramIsRussian(presentation.strings)
++            let russian = xgramIsRussian(presentation.strings)
++            let question = russian
 +                ? "Выйти из выбранных аккаунтов на этом устройстве (\(selected.count))?"
 +                : "Log out of the selected accounts on this device (\(selected.count))?"
-+            return ([question, standardWarning] + warnings.compactMap { $0 }).joined(separator: "\n\n")
++            let walletWarnings = warnings.compactMap { $0 }
++            if walletWarnings.count == 1, let warning = walletWarnings.first {
++                return "\(question)\n\n\(warning)"
++            }
++            var paragraphs = [question, standardWarning]
++            if !walletWarnings.isEmpty {
++                paragraphs.append(russian
++                    ? "Выход может удалить резервные копии кошельков выбранных аккаунтов. Сохраните фразы восстановления перед выходом."
++                    : "Signing out can delete wallet backups for selected accounts. Save the recovery phrases before signing out.")
++            }
++            return paragraphs.joined(separator: "\n\n")
 +        }
 +    }, perform: { selectedIds in
 +        let currentId = context.account.id
@@ -5185,13 +5397,14 @@ index 00000000..acbaac8a
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift b/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift
 new file mode 100644
-index 00000000..787337eb
+index 00000000..fcd1f14b
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,106 @@
 +import AccountContext
 +import Display
 +import ItemListUI
++import PresentationDataUtils
 +import SwiftSignalKit
 +import TelegramCore
 +import TelegramPresentationData
@@ -5200,6 +5413,8 @@ index 00000000..787337eb
 +    case readReceipts
 +    case chatActivity
 +    case onlineAnnouncements
++    case storyViews
++    case uploadProgress
 +
 +    var setting: WritableKeyPath<XGramGhostModeSettings, Bool> {
 +        switch self {
@@ -5209,6 +5424,10 @@ index 00000000..787337eb
 +            return \.suppressChatActivity
 +        case .onlineAnnouncements:
 +            return \.suppressOnlineAnnouncements
++        case .storyViews:
++            return \.suppressStoryViewReceipts
++        case .uploadProgress:
++            return \.suppressUploadProgress
 +        }
 +    }
 +
@@ -5220,12 +5439,20 @@ index 00000000..787337eb
 +                : ("Skip Automatic Read Receipts", "Keep cloud chat history unread while browsing. You can still mark chats as read manually.")
 +        case .chatActivity:
 +            return isRussian
-+                ? ("Скрывать набор текста и загрузку", "Скрывает набор текста, запись и загрузку в обычных чатах.")
-+                : ("Hide Typing and Uploading", "Suppress typing, recording and upload indicators in cloud chats.")
++                ? ("Скрывать набор текста и запись", "Скрывает индикаторы набора текста и записи в обычных чатах.")
++                : ("Hide Typing and Recording", "Suppress typing and recording indicators in cloud chats.")
 +        case .onlineAnnouncements:
 +            return isRussian
 +                ? ("Не сообщать о статусе «В сети»", "Скрывает автоматическое обновление статуса этим приложением. Telegram и другие устройства всё ещё могут показать вашу активность.")
 +                : ("Skip Online Announcements", "Suppress this app’s automatic online updates. Telegram and other signed-in devices can still show activity.")
++        case .storyViews:
++            return isRussian
++                ? ("Не отмечать просмотр историй", "Скрывает автоматическую отметку о просмотре, включая истории в профиле.")
++                : ("Skip Automatic Story Views", "Suppress automatic view receipts, including stories opened from a profile.")
++        case .uploadProgress:
++            return isRussian
++                ? ("Скрывать ход загрузки", "Скрывает индикаторы загрузки у собеседников в обычных чатах.")
++                : ("Hide Upload Progress", "Suppress upload progress indicators other people see in cloud chats.")
 +        }
 +    }
 +}
@@ -5282,10 +5509,10 @@ index 00000000..787337eb
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 00000000..c99cd5b3
+index 00000000..c09a944b
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,245 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -5296,6 +5523,7 @@ index 00000000..c99cd5b3
 +import SwiftSignalKit
 +import TelegramCore
 +import TelegramPresentationData
++import TelegramUIPreferences
 +
 +private enum XGramSettingsCommand: Equatable {
 +    case accountHub
@@ -5309,6 +5537,12 @@ index 00000000..c99cd5b3
 +    case filtersEnabled
 +    case setFilterPattern(String)
 +    case saveFilter
++    case hideStories
++    case messageSeconds
++    case appearance
++    case streamerMode
++    case hideSponsoredMessages
++    case quietSends
 +    case channel
 +    case chat
 +    case documentation
@@ -5399,6 +5633,7 @@ index 00000000..c99cd5b3
 +            XGramSettingsEntry(section: 0, stableId: 20, title: russian ? "История сообщений" : "Message history", content: .disclosure(label: nil), command: .archive),
 +            XGramSettingsEntry(section: 0, stableId: 21, title: russian ? "Удалить контакты" : "Delete contacts", content: .disclosure(label: nil), command: .deleteContacts),
 +            XGramSettingsEntry(section: 0, stableId: 22, title: russian ? "Выйти из аккаунтов" : "Sign out of accounts", content: .disclosure(label: nil), command: .signOut),
++            XGramSettingsEntry(section: 0, stableId: 23, title: russian ? "Отправлять без звука по умолчанию" : "Send without sound by default", content: .toggle(XGramSendPreferences.quietByDefault(accountId: accountId)), command: .quietSends),
 +            XGramSettingsEntry(section: 1, stableId: 3, title: russian ? "Показывать курс криптовалюты" : "Show cryptocurrency quote", content: .toggle(XGramCryptoPreferences.enabled), command: .showQuotes),
 +            XGramSettingsEntry(section: 1, stableId: 4, title: russian ? "Криптовалюта" : "Cryptocurrency", content: .disclosure(label: XGramCryptoPreferences.coin.name), command: .chooseCoin),
 +            XGramSettingsEntry(section: 1, stableId: 5, title: russian ? "В списке чатов XGram запрашивает курс в USD у Coinbase раз в минуту." : "While the chat list is open, XGram requests USD quotes from Coinbase once a minute.", content: .explanation, command: nil),
@@ -5407,7 +5642,12 @@ index 00000000..c99cd5b3
 +            XGramSettingsEntry(section: 2, stableId: 32, title: russian ? "Сохранить фильтр" : "Save filter", content: .disclosure(label: nil), command: .saveFilter),
 +            XGramSettingsEntry(section: 3, stableId: 40, title: russian ? "Канал" : "Channel", content: .disclosure(label: "@tomatuvorsov"), command: .channel),
 +            XGramSettingsEntry(section: 3, stableId: 41, title: russian ? "Чат" : "Chat", content: .disclosure(label: "@xgramtalk"), command: .chat),
-+            XGramSettingsEntry(section: 3, stableId: 42, title: russian ? "Документация" : "Documentation", content: .disclosure(label: "XGramDocs"), command: .documentation)
++            XGramSettingsEntry(section: 3, stableId: 42, title: russian ? "Документация" : "Documentation", content: .disclosure(label: "XGramDocs"), command: .documentation),
++            XGramSettingsEntry(section: 4, stableId: 50, title: russian ? "Скрыть истории над чатами" : "Hide stories above chats", content: .toggle(XGramAppearancePreferences.hideStoryStrip), command: .hideStories),
++            XGramSettingsEntry(section: 4, stableId: 51, title: russian ? "Показывать секунды у сообщений" : "Show seconds on messages", content: .toggle(XGramAppearancePreferences.showMessageSeconds), command: .messageSeconds),
++            XGramSettingsEntry(section: 4, stableId: 52, title: russian ? "Скрывать XGram при записи экрана" : "Hide XGram during screen recording", content: .toggle(XGramAppearancePreferences.streamerMode), command: .streamerMode),
++            XGramSettingsEntry(section: 4, stableId: 53, title: russian ? "Скрывать рекламу в чатах" : "Hide sponsored messages in chats", content: .toggle(XGramAppearancePreferences.hideSponsoredMessages), command: .hideSponsoredMessages),
++            XGramSettingsEntry(section: 4, stableId: 54, title: russian ? "Оформление чатов" : "Chat appearance", content: .disclosure(label: nil), command: .appearance)
 +        ]
 +        let controller = ItemListControllerState(presentationData: data, title: .text("XGram"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: strings.Common_Back))
 +        return (controller, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: true), dispatch))
@@ -5481,6 +5721,33 @@ index 00000000..c99cd5b3
 +                    actions: [TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})]
 +                ), in: .window(.root))
 +            }
++        case .hideStories:
++            if let value {
++                XGramAppearancePreferences.hideStoryStrip = value
++                refresh()
++            }
++        case .messageSeconds:
++            if let value {
++                XGramAppearancePreferences.showMessageSeconds = value
++                refresh()
++            }
++        case .appearance:
++            controller.push(xgramAppearanceSettingsController(context: context))
++        case .streamerMode:
++            if let value {
++                XGramAppearancePreferences.streamerMode = value
++                refresh()
++            }
++        case .hideSponsoredMessages:
++            if let value {
++                XGramAppearancePreferences.hideSponsoredMessages = value
++                refresh()
++            }
++        case .quietSends:
++            if let value {
++                XGramSendPreferences.setQuietByDefault(value, accountId: accountId)
++                refresh()
++            }
 +        case .channel:
 +            openURL("https://t.me/tomatuvorsov")
 +        case .chat:
@@ -5522,12 +5789,71 @@ index 3c5082c5..b13a1798 100644
              let _ = transaction.applyInteractiveReadMaxIndex(index)
          }
      }
+diff --git a/submodules/TelegramCore/Sources/PendingMessages/RequestEditMessage.swift b/submodules/TelegramCore/Sources/PendingMessages/RequestEditMessage.swift
+index 5d933383..f89830f4 100644
+--- a/submodules/TelegramCore/Sources/PendingMessages/RequestEditMessage.swift
++++ b/submodules/TelegramCore/Sources/PendingMessages/RequestEditMessage.swift
+@@ -268,6 +268,14 @@ private func requestEditMessageInternal(accountPeerId: PeerId, postbox: Postbox,
+                             if let richText, let toRichText {
+                                 applyMediaResourceChanges(from: richText, to: toRichText, postbox: postbox, force: true)
+                             }
++
++                            let archiveSettings = activeXGramMessageArchiveSettings(transaction: transaction)
++                            var archiveBatch = XGramArchiveBatch()
++                            func capturePreviousVersion(_ previous: Message, updated: StoreMessage) {
++                                if previous.id == messageId, archiveSettings.archiveEdits {
++                                    archiveBatch.capture(previous, replacingWith: updated, kind: .edited, settings: archiveSettings, transaction: transaction, mediaBox: postbox.mediaBox)
++                                }
++                            }
+                             
+                             switch result {
+                             case let .updates(updatesData):
+@@ -281,6 +289,7 @@ private func requestEditMessageInternal(accountPeerId: PeerId, postbox: Postbox,
+ 
+                                         if let message = StoreMessage(apiMessage: message, accountPeerId: accountPeerId, peerIsForum: peer.isForumOrMonoForum), case let .Id(id) = message.id {
+                                             transaction.updateMessage(id, update: { previousMessage in
++                                                capturePreviousVersion(previousMessage, updated: message)
+                                                 var updatedFlags = message.flags
+                                                 var updatedLocalTags = message.localTags
+                                                 if previousMessage.localTags.contains(.OutgoingLiveLocation) {
+@@ -307,6 +316,7 @@ private func requestEditMessageInternal(accountPeerId: PeerId, postbox: Postbox,
+ 
+                                         if let message = StoreMessage(apiMessage: message, accountPeerId: accountPeerId, peerIsForum: peer.isForumOrMonoForum), case let .Id(id) = message.id {
+                                             transaction.updateMessage(id, update: { previousMessage in
++                                                capturePreviousVersion(previousMessage, updated: message)
+                                                 var updatedFlags = message.flags
+                                                 var updatedLocalTags = message.localTags
+                                                 if previousMessage.localTags.contains(.OutgoingLiveLocation) {
+@@ -333,6 +343,7 @@ private func requestEditMessageInternal(accountPeerId: PeerId, postbox: Postbox,
+ 
+                                         if let message = StoreMessage(apiMessage: message, accountPeerId: accountPeerId, peerIsForum: peer.isForumOrMonoForum), case let .Id(id) = message.id {
+                                             transaction.updateMessage(id, update: { previousMessage in
++                                                capturePreviousVersion(previousMessage, updated: message)
+                                                 var updatedFlags = message.flags
+                                                 var updatedLocalTags = message.localTags
+                                                 if previousMessage.localTags.contains(.OutgoingLiveLocation) {
+@@ -359,6 +370,7 @@ private func requestEditMessageInternal(accountPeerId: PeerId, postbox: Postbox,
+                                         
+                                         if let message = StoreMessage(apiMessage: message, accountPeerId: accountPeerId, peerIsForum: peer.isForumOrMonoForum), case let .Id(id) = message.id {
+                                             transaction.updateMessage(id, update: { previousMessage in
++                                                capturePreviousVersion(previousMessage, updated: message)
+                                                 var updatedFlags = message.flags
+                                                 var updatedLocalTags = message.localTags
+                                                 if previousMessage.localTags.contains(.OutgoingLiveLocation) {
+@@ -386,6 +398,7 @@ private func requestEditMessageInternal(accountPeerId: PeerId, postbox: Postbox,
+                                 break
+                             }
+                             
++                            storeXGramArchiveEntries(archiveBatch.captures, transaction: transaction)
+                             stateManager.addUpdates(result)
+                             
+                             return .done(true)
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift b/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift
 new file mode 100644
-index 00000000..a942c466
+index 00000000..09d92175
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,87 @@
 +import Postbox
 +import SwiftSignalKit
 +
@@ -5538,29 +5864,42 @@ index 00000000..a942c466
 +    public var suppressAutomaticReadReceipts = false
 +    public var suppressChatActivity = false
 +    public var suppressOnlineAnnouncements = false
++    public var suppressStoryViewReceipts = false
++    public var suppressUploadProgress = false
 +
 +    public init() {
 +    }
 +
++    public init(from decoder: Decoder) throws {
++        let container = try decoder.container(keyedBy: CodingKeys.self)
++        self.suppressAutomaticReadReceipts = try container.decodeIfPresent(Bool.self, forKey: .suppressAutomaticReadReceipts) ?? false
++        self.suppressChatActivity = try container.decodeIfPresent(Bool.self, forKey: .suppressChatActivity) ?? false
++        self.suppressOnlineAnnouncements = try container.decodeIfPresent(Bool.self, forKey: .suppressOnlineAnnouncements) ?? false
++        self.suppressStoryViewReceipts = try container.decodeIfPresent(Bool.self, forKey: .suppressStoryViewReceipts) ?? false
++        self.suppressUploadProgress = try container.decodeIfPresent(Bool.self, forKey: .suppressUploadProgress) ?? self.suppressChatActivity
++    }
++
 +    /// Whether browsing this message should leave the cloud history unread.
 +    public func suppressesAutomaticRead(for messageId: EngineMessage.Id) -> Bool {
-+        return self.suppressAutomaticReadReceipts && messageId.namespace == Namespaces.Message.Cloud && isXGramGhostModeCloudPeer(messageId.peerId)
++        return self.suppressAutomaticReadReceipts && messageId.namespace == Namespaces.Message.Cloud && isXGramCloudChat(messageId.peerId)
 +    }
 +
 +    func suppressesChatActivity(_ activity: PeerInputActivity?, to peerId: EnginePeer.Id) -> Bool {
-+        guard self.suppressChatActivity, isXGramGhostModeCloudPeer(peerId), let activity else {
++        guard isXGramCloudChat(peerId), let activity else {
 +            return false
 +        }
 +        switch activity {
-+        case .typingText, .recordingVoice, .recordingInstantVideo, .choosingSticker, .uploadingFile, .uploadingPhoto, .uploadingVideo, .uploadingInstantVideo:
-+            return true
++        case .typingText, .recordingVoice, .recordingInstantVideo, .choosingSticker:
++            return self.suppressChatActivity
++        case .uploadingFile, .uploadingPhoto, .uploadingVideo, .uploadingInstantVideo:
++            return self.suppressUploadProgress
 +        default:
 +            return false
 +        }
 +    }
 +}
 +
-+func isXGramGhostModeCloudPeer(_ peerId: EnginePeer.Id) -> Bool {
++func isXGramCloudChat(_ peerId: EnginePeer.Id) -> Bool {
 +    switch peerId.namespace {
 +    case Namespaces.Peer.CloudUser, Namespaces.Peer.CloudGroup, Namespaces.Peer.CloudChannel:
 +        return true
@@ -5604,10 +5943,10 @@ index 00000000..a942c466
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 new file mode 100644
-index 00000000..c078b44f
+index 00000000..1d77bfdf
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,333 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -5617,6 +5956,8 @@ index 00000000..c078b44f
 +private let xgramArchiveSettingsKey = ValueBoxKey("xgram.messageArchive.settings")
 +private let xgramArchivePayloadKey = ValueBoxKey("xgram.messageArchive.payload.v1")
 +private let xgramArchiveKeychainService = "XGram.LocalMessageArchive.v1"
++private let xgramArchiveAttachmentLimit = 5 * 1024 * 1024
++private let xgramArchiveAttachmentBudget = 20 * 1024 * 1024
 +
 +/// Local archive options for one signed-in account. New installations start with collection off.
 +public struct XGramMessageArchiveSettings: Codable, Equatable {
@@ -5638,12 +5979,19 @@ index 00000000..c078b44f
 +    /// The archive keeps the most recent records for the selected account.
 +    public static let retentionLimit = 250
 +
++    public struct Attachment: Codable, Equatable {
++        public let fileName: String
++        public let mimeType: String
++        public let byteCount: Int
++    }
++
 +    public let id: UUID
 +    public let kind: Kind
 +    public let chatTitle: String
 +    public let author: String?
 +    public let text: String
 +    public let messageDate: Date
++    public let attachment: Attachment?
 +}
 +
 +/// Settings and archive contents from the account's own Postbox. A missing `entries` means its key is unavailable.
@@ -5656,6 +6004,14 @@ index 00000000..c078b44f
 +    return transaction.getPreferencesEntry(key: xgramArchiveSettingsKey)?.get(XGramMessageArchiveSettings.self) ?? XGramMessageArchiveSettings()
 +}
 +
++func activeXGramMessageArchiveSettings(transaction: Transaction) -> XGramMessageArchiveSettings {
++    // Supplementary processes may replay state, but the archive's device-only key belongs to the main app.
++    guard !Bundle.main.bundlePath.hasSuffix(".appex") else {
++        return XGramMessageArchiveSettings()
++    }
++    return xgramMessageArchiveSettings(transaction: transaction)
++}
++
 +func updateXGramMessageArchiveSettings(transaction: Transaction, _ update: (inout XGramMessageArchiveSettings) -> Void) {
 +    var settings = xgramMessageArchiveSettings(transaction: transaction)
 +    update(&settings)
@@ -5664,28 +6020,63 @@ index 00000000..c078b44f
 +
 +private func xgramArchiveAllowsContent(_ attributes: [MessageAttribute], media: [Media]) -> Bool {
 +    return !attributes.contains { attribute in
-+        return attribute is AutoclearTimeoutMessageAttribute || attribute is AutoremoveTimeoutMessageAttribute || attribute is EphemeralMessageAttribute || attribute is EphemeralOutgoingMessageAttribute || attribute is RestrictedContentMessageAttribute || attribute is GuestChatMessageAttribute
++        return attribute is AutoclearTimeoutMessageAttribute || attribute is AutoremoveTimeoutMessageAttribute || attribute is EphemeralMessageAttribute || attribute is EphemeralOutgoingMessageAttribute || attribute is EphemeralReplacementMessageAttribute || attribute is RestrictedContentMessageAttribute || attribute is GuestChatMessageAttribute
 +    } && !media.contains { media in
 +        return media is TelegramMediaExpiredContent || media is TelegramMediaPaidContent || media is TelegramMediaAction
 +    }
 +}
 +
-+func xgramArchiveMessage(_ message: Message, replacingWith updated: StoreMessage? = nil, kind: XGramArchivedMessage.Kind, settings: XGramMessageArchiveSettings, transaction: Transaction) -> XGramArchivedMessage? {
++struct XGramArchiveCapture {
++    let message: XGramArchivedMessage
++    let attachmentData: Data?
++}
++
++private func xgramArchiveDownloadedAttachment(_ media: [Media], mediaBox: MediaBox, byteLimit: Int) -> (XGramArchivedMessage.Attachment, Data)? {
++    guard byteLimit > 0 else {
++        return nil
++    }
++    for item in media {
++        let resources: [(MediaResource, String, String)]
++        if let file = item as? TelegramMediaFile {
++            resources = [(file.resource, file.fileName ?? "Attachment", file.mimeType)]
++        } else if let image = item as? TelegramMediaImage {
++            resources = image.representations.reversed().map { ($0.resource, "Photo.jpg", "image/jpeg") }
++        } else {
++            continue
++        }
++        for (resource, fileName, mimeType) in resources {
++            guard let path = mediaBox.completedResourceStoragePath(resource),
++                  case let .reader(reader) = mediaBox.contentReader(path: path),
++                  reader.contentSize > 0, reader.contentSize <= Int64(byteLimit),
++                  resource.size.map({ $0 == reader.contentSize }) ?? true,
++                  let data = reader.readAll(), data.count == Int(reader.contentSize) else {
++                continue
++            }
++            return (XGramArchivedMessage.Attachment(fileName: fileName, mimeType: mimeType, byteCount: data.count), data)
++        }
++    }
++    return nil
++}
++
++func xgramArchiveMessage(_ message: Message, replacingWith updated: StoreMessage? = nil, kind: XGramArchivedMessage.Kind, settings: XGramMessageArchiveSettings, transaction: Transaction, mediaBox: MediaBox? = nil, attachmentBudget: Int = 0) -> XGramArchiveCapture? {
 +    guard (kind == .deleted ? settings.archiveDeleted : settings.archiveEdits),
 +          message.id.namespace == Namespaces.Message.Cloud,
-+          isXGramGhostModeCloudPeer(message.id.peerId),
++          isXGramCloudChat(message.id.peerId),
 +          let chat = transaction.getPeer(message.id.peerId),
-+          !message.text.isEmpty,
 +          !message.isCopyProtected(),
 +          !((transaction.getPeerCachedData(peerId: message.id.peerId) as? CachedUserData)?.flags.contains(.copyProtectionEnabled) ?? false),
 +          xgramArchiveAllowsContent(message.attributes, media: message.media) else {
 +        return nil
 +    }
 +
-+    if let updated {
++    if kind == .edited {
++        guard let updated else {
++            return nil
++        }
 +        let previousVersion = message.attributes.compactMap { ($0 as? EditedMessageAttribute)?.date }.first ?? message.timestamp
 +        let updatedVersion = updated.attributes.compactMap { ($0 as? EditedMessageAttribute)?.date }.first ?? updated.timestamp
-+        guard updated.text != message.text, updatedVersion >= previousVersion,
++        let mediaChanged = !message.media.elementsEqual(updated.media, by: { $0.isEqual(to: $1) })
++        guard updated.text != message.text || mediaChanged, updatedVersion >= previousVersion,
 +              !updated.flags.contains(.CopyProtected), xgramArchiveAllowsContent(updated.attributes, media: updated.media) else {
 +            return nil
 +        }
@@ -5699,12 +6090,46 @@ index 00000000..c078b44f
 +        }
 +    }
 +
-+    return XGramArchivedMessage(id: UUID(), kind: kind, chatTitle: chat.debugDisplayTitle, author: message.author?.debugDisplayTitle, text: message.text, messageDate: Date(timeIntervalSince1970: Double(message.timestamp)))
++    let attachment = mediaBox.flatMap { xgramArchiveDownloadedAttachment(message.media, mediaBox: $0, byteLimit: min(xgramArchiveAttachmentLimit, attachmentBudget)) }
++    guard !message.text.isEmpty || attachment != nil else {
++        return nil
++    }
++    let archived = XGramArchivedMessage(id: UUID(), kind: kind, chatTitle: chat.debugDisplayTitle, author: message.author?.debugDisplayTitle, text: message.text, messageDate: Date(timeIntervalSince1970: Double(message.timestamp)), attachment: attachment?.0)
++    return XGramArchiveCapture(message: archived, attachmentData: attachment?.1)
++}
++
++struct XGramArchiveBatch {
++    private(set) var captures: [XGramArchiveCapture] = []
++    private var remainingBytes = xgramArchiveAttachmentBudget
++
++    mutating func capture(_ message: Message, replacingWith updated: StoreMessage? = nil, kind: XGramArchivedMessage.Kind, settings: XGramMessageArchiveSettings, transaction: Transaction, mediaBox: MediaBox) {
++        if let archived = xgramArchiveMessage(message, replacingWith: updated, kind: kind, settings: settings, transaction: transaction, mediaBox: mediaBox, attachmentBudget: self.remainingBytes) {
++            self.remainingBytes -= archived.attachmentData?.count ?? 0
++            self.captures.append(archived)
++        }
++    }
++
++    mutating func captureDeletions(_ ids: [MessageId], settings: XGramMessageArchiveSettings, transaction: Transaction, mediaBox: MediaBox) {
++        guard settings.archiveDeleted else {
++            return
++        }
++        var seen = Set<MessageId>()
++        for id in ids where id.namespace == Namespaces.Message.Cloud && isXGramCloudChat(id.peerId) && seen.insert(id).inserted {
++            if let message = transaction.getMessage(id) {
++                self.capture(message, kind: .deleted, settings: settings, transaction: transaction, mediaBox: mediaBox)
++            }
++        }
++    }
 +}
 +
 +private struct XGramArchivePayload: Codable {
 +    let keyId: String
 +    let ciphertext: Data
++    let attachmentIds: [UUID]?
++}
++
++private func xgramArchiveAttachmentKey(_ id: UUID) -> ValueBoxKey {
++    return ValueBoxKey("xgram.messageArchive.attachment.\(id.uuidString)")
 +}
 +
 +private func xgramArchiveKeychainQuery(_ id: String) -> [String: Any] {
@@ -5731,8 +6156,8 @@ index 00000000..c078b44f
 +    return try? JSONDecoder().decode([XGramArchivedMessage].self, from: plaintext)
 +}
 +
-+func storeXGramArchiveEntries(_ entries: [XGramArchivedMessage], transaction: Transaction) {
-+    guard !entries.isEmpty else {
++func storeXGramArchiveEntries(_ captures: [XGramArchiveCapture], transaction: Transaction) {
++    guard !captures.isEmpty else {
 +        return
 +    }
 +
@@ -5760,28 +6185,74 @@ index 00000000..c078b44f
 +        previous = []
 +    }
 +
-+    let retained = Array((previous + entries).suffix(XGramArchivedMessage.retentionLimit))
++    var retained: [XGramArchivedMessage] = []
++    var remainingBytes = xgramArchiveAttachmentBudget
++    for entry in (previous + captures.map(\.message)).suffix(XGramArchivedMessage.retentionLimit).reversed() {
++        let attachmentSize = entry.attachment?.byteCount ?? 0
++        guard attachmentSize <= remainingBytes else {
++            break
++        }
++        retained.append(entry)
++        remainingBytes -= attachmentSize
++    }
++    retained.reverse()
 +    guard let plaintext = try? JSONEncoder().encode(retained), let sealed = try? AES.GCM.seal(plaintext, using: key),
 +          let ciphertext = sealed.combined else {
 +        return
 +    }
-+    transaction.setPreferencesEntry(key: xgramArchivePayloadKey, value: PreferencesEntry(XGramArchivePayload(keyId: keyId, ciphertext: ciphertext)))
++    let retainedAttachmentIds = Set(retained.filter { $0.attachment != nil }.map(\.id))
++    var sealedAttachments: [UUID: Data] = [:]
++    for capture in captures where retainedAttachmentIds.contains(capture.message.id) {
++        guard let data = capture.attachmentData,
++              let attachment = try? AES.GCM.seal(data, using: key, authenticating: Data(capture.message.id.uuidString.utf8)),
++              let combined = attachment.combined else {
++            return
++        }
++        sealedAttachments[capture.message.id] = combined
++    }
++    for entry in previous where entry.attachment != nil && !retainedAttachmentIds.contains(entry.id) {
++        transaction.setPreferencesEntry(key: xgramArchiveAttachmentKey(entry.id), value: nil)
++    }
++    for (id, attachment) in sealedAttachments {
++        transaction.setPreferencesEntry(key: xgramArchiveAttachmentKey(id), value: PreferencesEntry(data: attachment))
++    }
++    transaction.setPreferencesEntry(key: xgramArchivePayloadKey, value: PreferencesEntry(XGramArchivePayload(keyId: keyId, ciphertext: ciphertext, attachmentIds: Array(retainedAttachmentIds))))
++}
++
++func observeXGramMessageArchive(postbox: Postbox) -> Signal<XGramMessageArchiveView, NoError> {
++    return postbox.preferencesView(keys: [xgramArchiveSettingsKey, xgramArchivePayloadKey])
++    |> map { view in
++        let settings = view.values[xgramArchiveSettingsKey]?.get(XGramMessageArchiveSettings.self) ?? XGramMessageArchiveSettings()
++        if let stored = view.values[xgramArchivePayloadKey] {
++            let entries = stored.get(XGramArchivePayload.self).flatMap { payload in
++                return xgramArchiveKey(payload.keyId).flatMap { decodeXGramArchive(payload, key: $0) }
++            }
++            return XGramMessageArchiveView(settings: settings, entries: entries)
++        }
++        return XGramMessageArchiveView(settings: settings, entries: [])
++    }
++}
++
++func removeXGramMessageArchive(postbox: Postbox) -> Signal<Void, NoError> {
++    return postbox.transaction { transaction -> String? in
++        let payload = transaction.getPreferencesEntry(key: xgramArchivePayloadKey)?.get(XGramArchivePayload.self)
++        for id in payload?.attachmentIds ?? [] {
++            transaction.setPreferencesEntry(key: xgramArchiveAttachmentKey(id), value: nil)
++        }
++        transaction.setPreferencesEntry(key: xgramArchivePayloadKey, value: nil)
++        return payload?.keyId
++    }
++    |> map { keyId in
++        if let keyId {
++            let _ = SecItemDelete(xgramArchiveKeychainQuery(keyId) as CFDictionary)
++        }
++    }
 +}
 +
 +public extension Account {
 +    /// Observes the selected account's message archive on this installation.
 +    var xgramMessageArchive: Signal<XGramMessageArchiveView, NoError> {
-+        return self.postbox.preferencesView(keys: [xgramArchiveSettingsKey, xgramArchivePayloadKey])
-+        |> map { view in
-+            let settings = view.values[xgramArchiveSettingsKey]?.get(XGramMessageArchiveSettings.self) ?? XGramMessageArchiveSettings()
-+            if let stored = view.values[xgramArchivePayloadKey] {
-+                let entries = stored.get(XGramArchivePayload.self).flatMap { payload in
-+                    return xgramArchiveKey(payload.keyId).flatMap { decodeXGramArchive(payload, key: $0) }
-+                }
-+                return XGramMessageArchiveView(settings: settings, entries: entries)
-+            }
-+            return XGramMessageArchiveView(settings: settings, entries: [])
-+        }
++        return observeXGramMessageArchive(postbox: self.postbox)
 +    }
 +
 +    /// Updates one account's archive options without changing its existing saved records.
@@ -5793,15 +6264,19 @@ index 00000000..c078b44f
 +
 +    /// Clears the selected account's archive and retires its device-local key.
 +    func clearXGramMessageArchive() -> Signal<Void, NoError> {
-+        return self.postbox.transaction { transaction -> String? in
-+            let keyId = transaction.getPreferencesEntry(key: xgramArchivePayloadKey)?.get(XGramArchivePayload.self)?.keyId
-+            transaction.setPreferencesEntry(key: xgramArchivePayloadKey, value: nil)
-+            return keyId
-+        }
-+        |> map { keyId in
-+            if let keyId {
-+                let _ = SecItemDelete(xgramArchiveKeychainQuery(keyId) as CFDictionary)
++        return removeXGramMessageArchive(postbox: self.postbox)
++    }
++
++    /// Reads the selected account's retained attachment after an explicit request to open it.
++    func xgramArchivedAttachment(id: UUID) -> Signal<Data?, NoError> {
++        return self.postbox.transaction { transaction -> Data? in
++            guard let payload = transaction.getPreferencesEntry(key: xgramArchivePayloadKey)?.get(XGramArchivePayload.self),
++                  payload.attachmentIds?.contains(id) == true, let key = xgramArchiveKey(payload.keyId),
++                  let attachment = transaction.getPreferencesEntry(key: xgramArchiveAttachmentKey(id)),
++                  let sealed = try? AES.GCM.SealedBox(combined: attachment.data) else {
++                return nil
 +            }
++            return try? AES.GCM.open(sealed, using: key, authenticating: Data(id.uuidString.utf8))
 +        }
 +    }
 +}
@@ -5875,8 +6350,29 @@ index 00000000..3ed39291
 +        return try? XGramMessageFilter(pattern: self.pattern(accountId: accountId))
 +    }
 +}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramSendPreferences.swift b/submodules/TelegramCore/Sources/Settings/XGramSendPreferences.swift
+new file mode 100644
+index 00000000..2a3361c0
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramSendPreferences.swift
+@@ -0,0 +1,15 @@
++import Foundation
++
++public enum XGramSendPreferences {
++    private static func quietByDefaultKey(accountId: AccountRecordId) -> String {
++        return "XGram.sendQuietByDefault.\(accountId.int64)"
++    }
++
++    public static func quietByDefault(accountId: AccountRecordId) -> Bool {
++        return UserDefaults.standard.bool(forKey: self.quietByDefaultKey(accountId: accountId))
++    }
++
++    public static func setQuietByDefault(_ enabled: Bool, accountId: AccountRecordId) {
++        UserDefaults.standard.set(enabled, forKey: self.quietByDefaultKey(accountId: accountId))
++    }
++}
 diff --git a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift b/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
-index e8e08874..a378e251 100644
+index e8e08874..23ccb4ba 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
 +++ b/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
 @@ -78,9 +78,15 @@ private final class ManagedLocalTypingActivitiesContext {
@@ -5886,7 +6382,7 @@ index e8e08874..a378e251 100644
 -        let disposable = activities.start(next: { activities in
 +        let disposable = combineLatest(activities, xgramGhostModeSettings(postbox: postbox)).start(next: { activities, ghostMode in
 +            var visibleActivities = activities
-+            if ghostMode.suppressChatActivity {
++            if ghostMode.suppressChatActivity || ghostMode.suppressUploadProgress {
 +                for (space, records) in activities {
 +                    visibleActivities[space] = records.filter { !ghostMode.suppressesChatActivity($0.1.activity, to: space.peerId) }
 +                }
@@ -5908,31 +6404,33 @@ index e8e08874..a378e251 100644
              if peerId == accountPeerId {
                  return .complete()
 diff --git a/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift b/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
-index 5244f7b5..01470dfa 100644
+index 5244f7b5..115f3153 100644
 --- a/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
 +++ b/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
-@@ -64,6 +64,10 @@ extension ReplayContext {
+@@ -63,7 +63,11 @@ extension ReplayContext {
+         // stores it in its older answer's place (`recordMessageEdit`, as `applyEditMessage`). Only in-order delivery: a
          // dialog's top (`.UpperHistoryBlock`) or a `.Random` copy may be older than an edit recorded meanwhile.
          if location == .InOrder {
++            let archiveSettings = self.xgramArchiveSettings
              for message in messages where message.attributes.contains(where: { $0 is EditedMessageAttribute }) {
-+                if self.xgramArchiveSettings.archiveEdits, case let .Id(id) = message.id, let previous = transaction.getMessage(id),
-+                   let archived = xgramArchiveMessage(previous, replacingWith: message, kind: .edited, settings: self.xgramArchiveSettings, transaction: transaction) {
-+                    self.xgramArchivedMessages.append(archived)
++                if archiveSettings.archiveEdits, case let .Id(id) = message.id, let previous = transaction.getMessage(id) {
++                    self.xgramArchiveBatch.capture(previous, replacingWith: message, kind: .edited, settings: archiveSettings, transaction: transaction, mediaBox: mediaBox)
 +                }
                  transaction.recordMessageEdit(message)
              }
          }
-@@ -326,7 +330,8 @@ extension ReplayContext {
+@@ -326,7 +330,9 @@ extension ReplayContext {
      
      func applyDeleteMessagesWithGlobalIds(_ ids: [Int32]) {
          // An id that names no stored message names no chat: the counters that could count it are forgotten.
 -        let attributed = transaction.messageIdsForGlobalIds(ids).count
 +        let attributed = transaction.messageIdsForGlobalIds(ids)
-+        self.captureXGramArchiveDeletions(attributed)
++        let archiveSettings = self.xgramArchiveSettings
++        self.xgramArchiveBatch.captureDeletions(attributed, settings: archiveSettings, transaction: transaction, mediaBox: mediaBox)
          var resourceIds: [MediaResourceId] = []
          transaction.deleteMessagesWithGlobalIds(ids, forEachMedia: { media in
              addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
-@@ -335,17 +340,31 @@ extension ReplayContext {
+@@ -335,18 +341,20 @@ extension ReplayContext {
              let _ = mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).start()
          }
          deletedMessageIds.append(contentsOf: ids.map { .global($0) })
@@ -5943,63 +6441,48 @@ index 5244f7b5..01470dfa 100644
      }
      
      func applyDeleteMessages(_ ids: [MessageId]) {
-+        self.captureXGramArchiveDeletions(ids)
++        let archiveSettings = self.xgramArchiveSettings
++        self.xgramArchiveBatch.captureDeletions(ids, settings: archiveSettings, transaction: transaction, mediaBox: mediaBox)
          _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids, manualAddMessageThreadStatsDifference: { id, add, remove in
              self.addMessageThreadStatsDifference(threadKey: id, remove: remove, addedMessagePeer: nil, addedMessageId: nil, isOutgoing: false)
          })
          deletedMessageIds.append(contentsOf: ids.map { .messageId($0) })
      }
+-    
 +
-+    private func captureXGramArchiveDeletions(_ ids: [MessageId]) {
-+        guard self.xgramArchiveSettings.archiveDeleted else {
-+            return
-+        }
-+        var seen = Set<MessageId>()
-+        for id in ids where seen.insert(id).inserted {
-+            if let message = transaction.getMessage(id),
-+               let archived = xgramArchiveMessage(message, kind: .deleted, settings: self.xgramArchiveSettings, transaction: transaction) {
-+                self.xgramArchivedMessages.append(archived)
-+            }
-+        }
-+    }
-     
      func applyUpdateMinAvailableMessage(_ id: MessageId) {
          if let message = transaction.getMessage(id) {
-@@ -363,6 +382,10 @@ extension ReplayContext {
+             updatePeerChatInclusionWithMinTimestamp(transaction: transaction, id: id.peerId, minTimestamp: message.timestamp, forceRootGroupIfNotExists: false)
+@@ -362,7 +370,11 @@ extension ReplayContext {
+     
      func applyEditMessage(_ id: MessageId, _ message: StoreMessage) {
          var generatedEvent: (reactionAuthor: Peer, reaction: MessageReaction.Reaction, message: Message, timestamp: Int32)?
++        let archiveSettings = self.xgramArchiveSettings
          transaction.updateMessage(id, update: { previousMessage in
-+            if self.xgramArchiveSettings.archiveEdits,
-+               let archived = xgramArchiveMessage(previousMessage, replacingWith: message, kind: .edited, settings: self.xgramArchiveSettings, transaction: transaction) {
-+                self.xgramArchivedMessages.append(archived)
++            if archiveSettings.archiveEdits {
++                self.xgramArchiveBatch.capture(previousMessage, replacingWith: message, kind: .edited, settings: archiveSettings, transaction: transaction, mediaBox: self.mediaBox)
 +            }
              let peers: [PeerId:Peer] = previousMessage.peers.reduce([:], { current, value in
                  var current = current
                  current[value.0] = value.1
 diff --git a/submodules/TelegramCore/Sources/State/Sync/StateReplay.swift b/submodules/TelegramCore/Sources/State/Sync/StateReplay.swift
-index dba5b155..d0b115fd 100644
+index dba5b155..1ff31679 100644
 --- a/submodules/TelegramCore/Sources/State/Sync/StateReplay.swift
 +++ b/submodules/TelegramCore/Sources/State/Sync/StateReplay.swift
-@@ -258,6 +258,14 @@ final class ReplayContext {
+@@ -258,6 +258,8 @@ final class ReplayContext {
      var syncChatListFilters = false
      /// Event, also recorded by `FinalStateReplayer.applyReplay` in `messagesRemovedContext`.
      var deletedMessageIds: [DeletedMessageId] = []
-+    lazy var xgramArchiveSettings: XGramMessageArchiveSettings = {
-+        // The archive key belongs to the main app's device-only Keychain. Supplementary processes may replay sync too.
-+        guard Bundle.main.bundleURL.pathExtension != "appex" else {
-+            return XGramMessageArchiveSettings()
-+        }
-+        return xgramMessageArchiveSettings(transaction: self.transaction)
-+    }()
-+    var xgramArchivedMessages: [XGramArchivedMessage] = []
++    lazy var xgramArchiveSettings = activeXGramMessageArchiveSettings(transaction: self.transaction)
++    var xgramArchiveBatch = XGramArchiveBatch()
      /// Event.
      var updateConfig = false
      /// Event.
-@@ -655,6 +663,7 @@ final class ReplayContext {
+@@ -655,6 +657,7 @@ final class ReplayContext {
          self.synchronizeStoriesOfFeedPeers()
          self.applyStarsReactionsDefaultPrivacy()
          self.applyLiveTypingDraftUpdates()
-+        storeXGramArchiveEntries(self.xgramArchivedMessages, transaction: self.transaction)
++        storeXGramArchiveEntries(self.xgramArchiveBatch.captures, transaction: self.transaction)
      }
  
      /// The replay's result: the final state and the events that the operations and `finalize` collected. Built last,
@@ -6033,6 +6516,47 @@ index 9a03eaba..cb3084c9 100644
              return false
          }
          // A channel the account is not a member of has no read state to apply to.
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift
+index e32a434f..48a64497 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift
+@@ -37,7 +37,7 @@ func _internal_deleteMessagesInteractively(account: Account, messageIds: [Messag
+             }
+         }
+ 
+-        deleteMessagesInteractively(transaction: transaction, stateManager: account.stateManager, postbox: account.postbox, messageIds: messageIds, type: type, removeIfPossiblyDelivered: true)
++        deleteMessagesInteractively(transaction: transaction, stateManager: account.stateManager, postbox: account.postbox, messageIds: messageIds, type: type, removeIfPossiblyDelivered: true, archiveDeletion: true)
+         return ephemeralRequests
+     }
+     |> mapToSignal { ephemeralRequests -> Signal<Void, NoError> in
+@@ -67,7 +67,7 @@ func _internal_deleteMessagesInteractively(account: Account, messageIds: [Messag
+     }
+ }
+     
+-func deleteMessagesInteractively(transaction: Transaction, stateManager: AccountStateManager?, postbox: Postbox, messageIds initialMessageIds: [MessageId], type: InteractiveMessagesDeletionType, deleteAllInGroup: Bool = false, removeIfPossiblyDelivered: Bool) {
++func deleteMessagesInteractively(transaction: Transaction, stateManager: AccountStateManager?, postbox: Postbox, messageIds initialMessageIds: [MessageId], type: InteractiveMessagesDeletionType, deleteAllInGroup: Bool = false, removeIfPossiblyDelivered: Bool, archiveDeletion: Bool = false) {
+     var messageIds: [MessageAndThreadId] = []
+     if deleteAllInGroup {
+         var tempIds: [MessageId] = initialMessageIds
+@@ -171,9 +171,16 @@ func deleteMessagesInteractively(transaction: Transaction, stateManager: Account
+             }
+         }
+     }
+-    _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: messageIds.map(\.messageId))
++    let ids = messageIds.map(\.messageId)
++    if archiveDeletion {
++        let archiveSettings = activeXGramMessageArchiveSettings(transaction: transaction)
++        var archiveBatch = XGramArchiveBatch()
++        archiveBatch.captureDeletions(ids, settings: archiveSettings, transaction: transaction, mediaBox: postbox.mediaBox)
++        storeXGramArchiveEntries(archiveBatch.captures, transaction: transaction)
++    }
++    _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: ids)
+     
+-    stateManager?.notifyDeletedMessages(messageIds: messageIds.map(\.messageId))
++    stateManager?.notifyDeletedMessages(messageIds: ids)
+     
+     if !uniqueIds.isEmpty && removeIfPossiblyDelivered {
+         stateManager?.removePossiblyDeliveredMessages(uniqueIds: uniqueIds)
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift
 index 949bad16..2ed6ba55 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift
@@ -6132,8 +6656,55 @@ index c4251b94..a971efe1 100644
                              strongSelf.unreadCountValue = count
                          }
                      }
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/Stories.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/Stories.swift
+index 1974dcae..13724840 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/Stories.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/Stories.swift
+@@ -2107,9 +2107,12 @@ func _internal_deleteStories(account: Account, peerId: PeerId, ids: [Int32]) ->
+     }
+ }
+ 
+-func _internal_markStoryAsSeen(account: Account, peerId: PeerId, id: Int32, asPinned: Bool) -> Signal<Never, NoError> {
++func _internal_markStoryAsSeen(account: Account, peerId: PeerId, id: Int32, asPinned: Bool, automatically: Bool = false) -> Signal<Never, NoError> {
+     if asPinned {
+         return account.postbox.transaction { transaction -> Api.InputPeer? in
++            if automatically && xgramGhostModeSettings(transaction: transaction).suppressStoryViewReceipts {
++                return nil
++            }
+             return transaction.getPeer(peerId).flatMap(apiInputPeer)
+         }
+         |> mapToSignal { inputPeer -> Signal<Never, NoError> in
+@@ -2130,7 +2133,10 @@ func _internal_markStoryAsSeen(account: Account, peerId: PeerId, id: Int32, asPi
+             |> ignoreValues
+         }
+     } else {
+-        return account.postbox.transaction { transaction -> Api.InputUser? in
++        return account.postbox.transaction { transaction -> Bool in
++            if automatically && xgramGhostModeSettings(transaction: transaction).suppressStoryViewReceipts {
++                return false
++            }
+             if let peerStoryState = transaction.getPeerStoryState(peerId: peerId)?.entry.get(Stories.PeerState.self) {
+                 transaction.setPeerStoryState(peerId: peerId, state: Stories.PeerState(
+                     maxReadId: max(peerStoryState.maxReadId, id)
+@@ -2142,11 +2148,12 @@ func _internal_markStoryAsSeen(account: Account, peerId: PeerId, id: Int32, asPi
+             _internal_addSynchronizeViewStoriesOperation(peerId: peerId, storyId: id, transaction: transaction)
+             #endif
+             
+-            return transaction.getPeer(peerId).flatMap(apiInputUser)
++            return true
+         }
+-        |> mapToSignal { _ -> Signal<Never, NoError> in
+-            account.stateManager.injectStoryUpdates(updates: [.read(peerId: peerId, maxId: id)])
+-            
++        |> mapToSignal { applied -> Signal<Never, NoError> in
++            if applied {
++                account.stateManager.injectStoryUpdates(updates: [.read(peerId: peerId, maxId: id)])
++            }
+             return .complete()
+         }
+     }
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
-index 7feca917..dddd0a45 100644
+index 7feca917..0b16f4c9 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
 @@ -244,8 +244,9 @@ public extension TelegramEngine {
@@ -6159,12 +6730,24 @@ index 7feca917..dddd0a45 100644
          }
  
          public func sendScheduledMessageNowInteractively(messageId: MessageId) -> Signal<Never, NoError> {
+@@ -2032,8 +2033,9 @@ public extension TelegramEngine {
+             return _internal_deleteStories(account: self.account, peerId: peerId, ids: ids)
+         }
+         
+-        public func markStoryAsSeen(peerId: EnginePeer.Id, id: Int32, asPinned: Bool) -> Signal<Never, NoError> {
+-            return _internal_markStoryAsSeen(account: self.account, peerId: peerId, id: id, asPinned: asPinned)
++        /// Records a story view. Visits made by the story viewer may opt into the local receipt preference.
++        public func markStoryAsSeen(peerId: EnginePeer.Id, id: Int32, asPinned: Bool, automatically: Bool = false) -> Signal<Never, NoError> {
++            return _internal_markStoryAsSeen(account: self.account, peerId: peerId, id: id, asPinned: asPinned, automatically: automatically)
+         }
+         
+         public func updateStoriesArePinned(peerId: EnginePeer.Id, ids: [Int32: EngineStoryItem], isPinned: Bool) -> Signal<Never, UpdateStoriesArePinnedError> {
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramGhostModeTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramGhostModeTests.swift
 new file mode 100644
-index 00000000..2fd55c07
+index 00000000..32d19f31
 --- /dev/null
 +++ b/submodules/TelegramCore/Tests/StateSync/XGramGhostModeTests.swift
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,61 @@
 +import Postbox
 +import SwiftSignalKit
 +import XCTest
@@ -6208,6 +6791,8 @@ index 00000000..2fd55c07
 +            XCTAssertFalse(settings.suppressAutomaticReadReceipts)
 +            XCTAssertFalse(settings.suppressChatActivity)
 +            XCTAssertFalse(settings.suppressOnlineAnnouncements)
++            XCTAssertFalse(settings.suppressStoryViewReceipts)
++            XCTAssertFalse(settings.suppressUploadProgress)
 +            updateXGramGhostModeSettings(transaction: transaction) { $0.suppressChatActivity = true }
 +        }
 +        self.fixture.transaction { transaction in
@@ -6215,11 +6800,107 @@ index 00000000..2fd55c07
 +            XCTAssertFalse(settings.suppressAutomaticReadReceipts)
 +            XCTAssertFalse(settings.suppressOnlineAnnouncements)
 +            XCTAssertTrue(settings.suppressesChatActivity(.typingText, to: StateSyncFixture.userPeerId(200)))
-+            XCTAssertTrue(settings.suppressesChatActivity(.uploadingPhoto(progress: 10), to: StateSyncFixture.channelPeerId(200)))
++            XCTAssertFalse(settings.suppressesChatActivity(.uploadingPhoto(progress: 10), to: StateSyncFixture.channelPeerId(200)))
 +            XCTAssertFalse(settings.suppressesChatActivity(.speakingInGroupCall(timestamp: 0), to: StateSyncFixture.channelPeerId(200)))
 +            let secretChat = PeerId(namespace: Namespaces.Peer.SecretChat, id: ._internalFromInt64Value(200))
 +            XCTAssertFalse(settings.suppressesChatActivity(.typingText, to: secretChat))
++            updateXGramGhostModeSettings(transaction: transaction) { $0.suppressUploadProgress = true }
++            XCTAssertTrue(xgramGhostModeSettings(transaction: transaction).suppressesChatActivity(.uploadingPhoto(progress: 10), to: StateSyncFixture.channelPeerId(200)))
 +        }
++    }
++}
+diff --git a/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift
+new file mode 100644
+index 00000000..92cebac4
+--- /dev/null
++++ b/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift
+@@ -0,0 +1,88 @@
++import Postbox
++import SwiftSignalKit
++import XCTest
++@testable import TelegramCore
++
++final class XGramMessageArchiveTests: StateSyncTestCase {
++    func testProtectedCloudMessagesAndSecretChatsAreExcluded() throws {
++        let peerId = self.seedUserChat(200)
++        let secretId = PeerId(namespace: Namespaces.Peer.SecretChat, id: ._internalFromInt64Value(201))
++        let regular = try self.storedMessage(peerId: peerId, id: 1)
++        let expiring = try self.storedMessage(peerId: peerId, id: 2, attributes: [AutoremoveTimeoutMessageAttribute(timeout: 60, countdownBeginTime: nil)])
++        let viewOnce = try self.storedMessage(peerId: peerId, id: 3, attributes: [AutoclearTimeoutMessageAttribute(timeout: viewOnceTimeout, countdownBeginTime: nil)])
++        let copyProtected = try self.storedMessage(peerId: peerId, id: 4, flags: [.Incoming, .CopyProtected])
++        let secretChat = try self.storedMessage(peerId: secretId, id: 5)
++        var settings = XGramMessageArchiveSettings()
++        settings.archiveDeleted = true
++        settings.archiveEdits = true
++
++        self.fixture.transaction { transaction in
++            XCTAssertNotNil(xgramArchiveMessage(regular, kind: .deleted, settings: settings, transaction: transaction))
++            for message in [expiring, viewOnce, copyProtected, secretChat] {
++                XCTAssertNil(xgramArchiveMessage(message, kind: .deleted, settings: settings, transaction: transaction))
++                XCTAssertNil(xgramArchiveMessage(message, replacingWith: self.replacement(for: message), kind: .edited, settings: settings, transaction: transaction))
++            }
++            var archiveBatch = XGramArchiveBatch()
++            archiveBatch.captureDeletions([regular.id, regular.id, copyProtected.id], settings: settings, transaction: transaction, mediaBox: self.fixture.postbox.mediaBox)
++            XCTAssertEqual(archiveBatch.captures.map(\.message.text), [regular.text])
++        }
++    }
++
++    func testBotCollectionIsIndependentOfEditAndDeletionOptions() throws {
++        let peerId = self.seedUserChat(200)
++        let attributedToBot = try self.storedMessage(peerId: peerId, id: 1, attributes: [InlineBotMessageAttribute(peerId: nil, title: "via bot")])
++        self.fixture.transaction { transaction in
++            var settings = XGramMessageArchiveSettings()
++            settings.archiveDeleted = true
++            XCTAssertNil(xgramArchiveMessage(attributedToBot, kind: .deleted, settings: settings, transaction: transaction))
++            settings.includeBots = true
++            XCTAssertNotNil(xgramArchiveMessage(attributedToBot, kind: .deleted, settings: settings, transaction: transaction))
++            XCTAssertNil(xgramArchiveMessage(attributedToBot, replacingWith: self.replacement(for: attributedToBot), kind: .edited, settings: settings, transaction: transaction))
++            settings.archiveEdits = true
++            XCTAssertEqual(xgramArchiveMessage(attributedToBot, replacingWith: self.replacement(for: attributedToBot), kind: .edited, settings: settings, transaction: transaction)?.message.text, attributedToBot.text)
++        }
++    }
++
++    func testCollectionAndClearAreScopedToOneAccount() throws {
++        let otherAccount = try StateSyncFixture(name: "archive-other-account")
++        defer { XCTAssertTrue(otherAccount.close()) }
++        defer { _ = self.fixture.wait(removeXGramMessageArchive(postbox: self.fixture.postbox)) }
++
++        let peerId = self.seedUserChat(200)
++        let message = try self.storedMessage(peerId: peerId, id: 1)
++        self.fixture.transaction { transaction in
++            XCTAssertEqual(xgramMessageArchiveSettings(transaction: transaction), XGramMessageArchiveSettings())
++            updateXGramMessageArchiveSettings(transaction: transaction) { $0.archiveDeleted = true }
++            let settings = xgramMessageArchiveSettings(transaction: transaction)
++            if let entry = xgramArchiveMessage(message, kind: .deleted, settings: settings, transaction: transaction) {
++                storeXGramArchiveEntries([entry], transaction: transaction)
++            }
++        }
++
++        let archive = self.fixture.wait(observeXGramMessageArchive(postbox: self.fixture.postbox))
++        XCTAssertEqual(archive?.settings.archiveDeleted, true)
++        XCTAssertEqual(archive?.entries?.map(\.text), [message.text])
++        let otherArchive = otherAccount.wait(observeXGramMessageArchive(postbox: otherAccount.postbox))
++        XCTAssertEqual(otherArchive?.settings.archiveDeleted, false)
++        XCTAssertEqual(otherArchive?.entries, [])
++
++        _ = self.fixture.wait(removeXGramMessageArchive(postbox: self.fixture.postbox))
++        let cleared = self.fixture.wait(observeXGramMessageArchive(postbox: self.fixture.postbox))
++        XCTAssertEqual(cleared?.entries, [])
++        XCTAssertEqual(cleared?.settings.archiveDeleted, true)
++    }
++
++    private func storedMessage(peerId: PeerId, id: Int32, attributes: [MessageAttribute] = [], flags: StoreMessageFlags = [.Incoming]) throws -> Message {
++        let messageId = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: id)
++        let message = StoreMessage(id: messageId, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil, timestamp: self.baseDate + id, flags: flags, tags: [], globalTags: [], localTags: [], forwardInfo: nil, authorId: peerId, text: "message \(id)", attributes: attributes, media: [])
++        let stored = self.fixture.transaction { transaction -> Message? in
++            let _ = transaction.addMessages([message], location: .Random)
++            return transaction.getMessage(messageId)
++        }
++        return try XCTUnwrap(stored ?? nil)
++    }
++
++    private func replacement(for message: Message) -> StoreMessage {
++        return StoreMessage(id: message.id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil, timestamp: message.timestamp, flags: [.Incoming], tags: [], globalTags: [], localTags: [], forwardInfo: nil, authorId: message.author?.id, text: "edited", attributes: [], media: [])
 +    }
 +}
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramMessageFilterTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramMessageFilterTests.swift
@@ -6242,6 +6923,776 @@ index 00000000..76860cad
 +        XCTAssertThrowsError(try XGramMessageFilter(pattern: "[unterminated"))
 +        XCTAssertThrowsError(try XGramMessageFilter(pattern: " "))
 +    }
++}
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageAnimatedStickerItemNode/Sources/ChatMessageAnimatedStickerItemNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageAnimatedStickerItemNode/Sources/ChatMessageAnimatedStickerItemNode.swift
+index 6b2da6e4..b6f385b8 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageAnimatedStickerItemNode/Sources/ChatMessageAnimatedStickerItemNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageAnimatedStickerItemNode/Sources/ChatMessageAnimatedStickerItemNode.swift
+@@ -1066,6 +1066,9 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
+             if Namespaces.Message.allEphemeral.contains(item.message.id.namespace) || Namespaces.Message.allWelcomeMessages.contains(item.message.id.namespace) {
+                 needsShareButton = false
+             }
++            if needsShareButton && ChatMessageShareButton.xgramHidesQuickShare(chatLocation: item.chatLocation, subject: item.associatedData.subject, message: EngineMessage(item.message), accountPeerId: item.context.account.peerId) {
++                needsShareButton = false
++            }
+             
+             var isEmoji = false
+             if let _ = telegramDice {
+@@ -1176,7 +1179,7 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
+             var dateReplies = 0
+             var starsCount: Int64?
+             var tonAmount: Int64?
+-            var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++            var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+             if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                 dateReactionsAndPeers = ([], [])
+             }
+@@ -1497,7 +1500,7 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
+             if shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) {
+                 reactions = ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
+             } else {
+-                reactions = mergedMessageReactions(attributes: item.message.attributes, isTags: item.message.areReactionsTags(accountPeerId: item.context.account.peerId)) ?? ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
++                reactions = xgramVisibleMessageReactions(accountPeerId: item.context.account.peerId, message: item.message) ?? ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
+             }
+             var reactionButtonsFinalize: ((CGFloat) -> (CGSize, (_ animation: ListViewItemUpdateAnimation) -> ChatMessageReactionButtonsNode))?
+             if !reactions.reactions.isEmpty {
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageAttachedContentNode/Sources/ChatMessageAttachedContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageAttachedContentNode/Sources/ChatMessageAttachedContentNode.swift
+index 9bd2c65b..728d0a29 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageAttachedContentNode/Sources/ChatMessageAttachedContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageAttachedContentNode/Sources/ChatMessageAttachedContentNode.swift
+@@ -717,7 +717,7 @@ public final class ChatMessageAttachedContentNode: ASDisplayNode {
+                 var viewCount: Int?
+                 var dateReplies = 0
+                 var starsCount: Int64?
+-                var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: context.account.peerId, accountPeer: associatedData.accountPeer, message: message)
++                var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: context.account.peerId, accountPeer: associatedData.accountPeer, message: message)
+                 if message.isRestricted(platform: "ios", contentSettings: context.currentContentSettings.with { $0 }) || presentationData.isPreview {
+                     dateReactionsAndPeers = ([], [])
+                 }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
+index 6013f525..c4c0c243 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageBubbleItemNode/Sources/ChatMessageBubbleItemNode.swift
+@@ -515,7 +515,7 @@ private func contentNodeMessagesAndClassesForItem(_ item: ChatMessageItem) -> ([
+         }
+     }
+     
+-    if !reactionsAreInline && !hideAllAdditionalInfo, let reactionsAttribute = mergedMessageReactions(attributes: firstMessage.attributes, isTags: firstMessage.areReactionsTags(accountPeerId: item.context.account.peerId)), !reactionsAttribute.reactions.isEmpty {
++    if !reactionsAreInline && !hideAllAdditionalInfo, let reactionsAttribute = xgramVisibleMessageReactions(accountPeerId: item.context.account.peerId, message: firstMessage), !reactionsAttribute.reactions.isEmpty {
+         if result.last?.1 == ChatMessageTextBubbleContentNode.self {
+         } else if item.bubbleStyle == .bubblelessCard && result.last?.1 != ChatMessageCommentFooterContentNode.self {
+             // Without bubbles a card keeps its reactions under its outline, as a message without a card does.
+@@ -553,7 +553,7 @@ private func contentNodeMessagesAndClassesForItem(_ item: ChatMessageItem) -> ([
+     // into a reactions footer above a comments row or after an album of files.
+     if item.bubbleStyle.isBubbleless && !reactionsAreInline && !isAction && !hideAllAdditionalInfo {
+         let statusReactionClasses: [AnyClass] = [ChatMessageTextBubbleContentNode.self, ChatMessageWebpageBubbleContentNode.self, ChatMessageRichDataBubbleContentNode.self, ChatMessageFactCheckBubbleContentNode.self, ChatMessageFileBubbleContentNode.self, ChatMessageGameBubbleContentNode.self, ChatMessageInvoiceBubbleContentNode.self, ChatMessageRestrictedBubbleContentNode.self]
+-        let hasReactions = mergedMessageReactions(attributes: firstMessage.attributes, isTags: firstMessage.areReactionsTags(accountPeerId: item.context.account.peerId))?.reactions.isEmpty == false
++        let hasReactions = xgramVisibleMessageReactions(accountPeerId: item.context.account.peerId, message: firstMessage)?.reactions.isEmpty == false
+         let endsWithComments = result.last?.1 == ChatMessageCommentFooterContentNode.self
+         switch chatMessageBubblelessReactionsPlacement(
+             style: item.bubbleStyle,
+@@ -2226,6 +2226,12 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+         if bubbleStyle.isBubbleless && !isAd {
+             needsShareButton = false
+         }
++        if needsShareButton {
++            let hasInlineVideo = contentNodeMessagesAndClasses.contains { $0.1 == ChatMessageInstantVideoBubbleContentNode.self && !$0.3.isAttachment }
++            if ChatMessageShareButton.xgramHidesQuickShare(chatLocation: item.chatLocation, subject: item.associatedData.subject, message: EngineMessage(item.message), accountPeerId: item.context.account.peerId, disableComments: !hasInlineVideo) {
++                needsShareButton = false
++            }
++        }
+ 
+         var tmpWidth: CGFloat
+         if allowFullWidth {
+@@ -2675,7 +2681,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+         
+         let bubbleReactions: ReactionsMessageAttribute
+         if needReactions || forceReactionsOutside {
+-            bubbleReactions = mergedMessageReactions(attributes: item.message.attributes, isTags: item.message.areReactionsTags(accountPeerId: item.context.account.peerId)) ?? ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
++            bubbleReactions = xgramVisibleMessageReactions(accountPeerId: item.context.account.peerId, message: item.message) ?? ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
+         } else {
+             bubbleReactions = ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
+         }
+@@ -2952,7 +2958,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
+                 var viewCount: Int?
+                 var dateReplies = 0
+                 var starsCount: Int64?
+-                var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: message)
++                var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: message)
+                 if message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                     dateReactionsAndPeers = ([], [])
+                 }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageContactBubbleContentNode/Sources/ChatMessageContactBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageContactBubbleContentNode/Sources/ChatMessageContactBubbleContentNode.swift
+index 57967da5..40ed2556 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageContactBubbleContentNode/Sources/ChatMessageContactBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageContactBubbleContentNode/Sources/ChatMessageContactBubbleContentNode.swift
+@@ -248,7 +248,7 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
+                 var viewCount: Int?
+                 var dateReplies = 0
+                 var starsCount: Int64?
+-                var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++                var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+                 if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                     dateReactionsAndPeers = ([], [])
+                 }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
+index bf71cb20..99c169de 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
+@@ -163,7 +163,9 @@ public func stringForMessageTimestampStatus(
+         timestamp = orignalDate
+     }
+     
+-    var dateText = stringForMessageTimestamp(timestamp: timestamp, dateTimeFormat: dateTimeFormat)
++    let withSeconds = XGramAppearancePreferences.showMessageSeconds
++    let timeText = stringForMessageTimestamp(timestamp: timestamp, dateTimeFormat: dateTimeFormat, withSeconds: withSeconds)
++    var dateText = timeText
+     if timestamp == scheduleWhenOnlineTimestamp {
+         dateText = "         "
+     }
+@@ -227,15 +229,15 @@ public func stringForMessageTimestampStatus(
+         }
+         if isFullEditedDate {
+             if dayText.isEmpty {
+-                dateText = strings.Message_EditTodayFullDateFormat(stringForMessageTimestamp(timestamp: timestamp, dateTimeFormat: dateTimeFormat)).string
++                dateText = strings.Message_EditTodayFullDateFormat(timeText).string
+             } else {
+-                dateText = strings.Message_EditFullDateFormat(dayText, stringForMessageTimestamp(timestamp: timestamp, dateTimeFormat: dateTimeFormat)).string
++                dateText = strings.Message_EditFullDateFormat(dayText, timeText).string
+             }
+         } else {
+-            dateText = strings.Message_FullDateFormat(dayText, stringForMessageTimestamp(timestamp: timestamp, dateTimeFormat: dateTimeFormat)).string
++            dateText = strings.Message_FullDateFormat(dayText, timeText).string
+         }
+     } else if let forwardInfo = message.forwardInfo, forwardInfo.flags.contains(.isImported) {
+-        dateText = strings.Message_ImportedDateFormat(dateStringForDay(strings: strings, dateTimeFormat: dateTimeFormat, timestamp: forwardInfo.date), stringForMessageTimestamp(timestamp: forwardInfo.date, dateTimeFormat: dateTimeFormat), dateText).string
++        dateText = strings.Message_ImportedDateFormat(dateStringForDay(strings: strings, dateTimeFormat: dateTimeFormat, timestamp: forwardInfo.date), stringForMessageTimestamp(timestamp: forwardInfo.date, dateTimeFormat: dateTimeFormat, withSeconds: withSeconds), dateText).string
+     }
+     
+     var authorTitle = messageTimestampStatusAuthorTitle(context: context, message: message, strings: strings, nameDisplayOrder: nameDisplayOrder)
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageFactCheckBubbleContentNode/Sources/ChatMessageFactCheckBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageFactCheckBubbleContentNode/Sources/ChatMessageFactCheckBubbleContentNode.swift
+index 19a1eff7..28fe27a3 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageFactCheckBubbleContentNode/Sources/ChatMessageFactCheckBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageFactCheckBubbleContentNode/Sources/ChatMessageFactCheckBubbleContentNode.swift
+@@ -303,7 +303,7 @@ public class ChatMessageFactCheckBubbleContentNode: ChatMessageBubbleContentNode
+                 var rawEntities: [MessageTextEntity] = []
+                 var dateReplies = 0
+                 var starsCount: Int64?
+-                var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++                var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+                 if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                     dateReactionsAndPeers = ([], [])
+                 }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageGiveawayBubbleContentNode/Sources/ChatMessageGiveawayBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageGiveawayBubbleContentNode/Sources/ChatMessageGiveawayBubbleContentNode.swift
+index 611aa4e4..c15024e7 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageGiveawayBubbleContentNode/Sources/ChatMessageGiveawayBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageGiveawayBubbleContentNode/Sources/ChatMessageGiveawayBubbleContentNode.swift
+@@ -514,7 +514,7 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
+                 }
+                 var viewCount: Int?
+                 var dateReplies = 0
+-                var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++                var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+                 if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                     dateReactionsAndPeers = ([], [])
+                 }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoItemNode/Sources/ChatMessageInstantVideoItemNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoItemNode/Sources/ChatMessageInstantVideoItemNode.swift
+index 7012ff8f..e45a1235 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoItemNode/Sources/ChatMessageInstantVideoItemNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoItemNode/Sources/ChatMessageInstantVideoItemNode.swift
+@@ -398,6 +398,9 @@ public class ChatMessageInstantVideoItemNode: ChatMessageItemView, ASGestureReco
+             if let subject = item.associatedData.subject, case .messageOptions = subject {
+                 needsShareButton = false
+             }
++            if needsShareButton && ChatMessageShareButton.xgramHidesQuickShare(chatLocation: item.chatLocation, subject: item.associatedData.subject, message: EngineMessage(item.message), accountPeerId: item.context.account.peerId) {
++                needsShareButton = false
++            }
+             
+             var layoutInsets = layoutConstants.instantVideo.insets
+             if dateHeaderAtBottom.hasDate && dateHeaderAtBottom.hasTopic {
+@@ -619,7 +622,7 @@ public class ChatMessageInstantVideoItemNode: ChatMessageItemView, ASGestureReco
+             if shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) {
+                 reactions = ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
+             } else {
+-                reactions = mergedMessageReactions(attributes: item.message.attributes, isTags: item.message.areReactionsTags(accountPeerId: item.context.account.peerId)) ?? ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
++                reactions = xgramVisibleMessageReactions(accountPeerId: item.context.account.peerId, message: item.message) ?? ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
+             }
+             
+             var reactionButtonsFinalize: ((CGFloat) -> (CGSize, (_ animation: ListViewItemUpdateAnimation) -> ChatMessageReactionButtonsNode))?
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift
+index 87907244..d653bc15 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift
+@@ -1048,7 +1048,7 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
+                     var viewCount: Int?
+                     var dateReplies = 0
+                     var starsCount: Int64?
+-                    var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: arguments.context.account.peerId, accountPeer: arguments.associatedData.accountPeer, message: arguments.topMessage)
++                    var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: arguments.context.account.peerId, accountPeer: arguments.associatedData.accountPeer, message: arguments.topMessage)
+                     if arguments.topMessage.isRestricted(platform: "ios", contentSettings: arguments.context.currentContentSettings.with { $0 }) || arguments.presentationData.isPreview {
+                         dateReactionsAndPeers = ([], [])
+                     }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveInstantVideoNode/Sources/ChatMessageInteractiveInstantVideoNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveInstantVideoNode/Sources/ChatMessageInteractiveInstantVideoNode.swift
+index b8e96eae..9be6578c 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveInstantVideoNode/Sources/ChatMessageInteractiveInstantVideoNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveInstantVideoNode/Sources/ChatMessageInteractiveInstantVideoNode.swift
+@@ -553,7 +553,7 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
+             var viewCount: Int? = nil
+             var dateReplies = 0
+             var starsCount: Int64?
+-            var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++            var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+             if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                 dateReactionsAndPeers = ([], [])
+             }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageItemCommon/Sources/XGramMessageAppearance.swift b/submodules/TelegramUI/Components/Chat/ChatMessageItemCommon/Sources/XGramMessageAppearance.swift
+new file mode 100644
+index 00000000..25614c6f
+--- /dev/null
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageItemCommon/Sources/XGramMessageAppearance.swift
+@@ -0,0 +1,44 @@
++import Foundation
++import TelegramCore
++
++private func xgramMessageReactionsAreHidden(accountPeerId: EnginePeer.Id, message: EngineRawMessage, defaults: UserDefaults) -> Bool {
++    guard !message.areReactionsTags(accountPeerId: accountPeerId) else {
++        return false
++    }
++    let preference: String
++    switch message.id.peerId.namespace {
++    case Namespaces.Peer.CloudUser:
++        preference = "XGram.hidePrivateChatReactions"
++    case Namespaces.Peer.CloudGroup:
++        preference = "XGram.hideGroupReactions"
++    case Namespaces.Peer.CloudChannel:
++        guard let channel = message.peers[message.id.peerId] as? TelegramChannel else {
++            return false
++        }
++        switch channel.info {
++        case .broadcast:
++            preference = "XGram.hideChannelReactions"
++        case .group:
++            preference = "XGram.hideGroupReactions"
++        }
++    default:
++        return false
++    }
++    return defaults.bool(forKey: preference)
++}
++
++/// Supplies reaction rows for the local renderer without modifying message attributes.
++public func xgramVisibleMessageReactions(accountPeerId: EnginePeer.Id, message: EngineRawMessage, defaults: UserDefaults = .standard) -> ReactionsMessageAttribute? {
++    guard !xgramMessageReactionsAreHidden(accountPeerId: accountPeerId, message: message, defaults: defaults) else {
++        return nil
++    }
++    return mergedMessageReactions(attributes: message.attributes, isTags: message.areReactionsTags(accountPeerId: accountPeerId))
++}
++
++/// Supplies reactions and their avatars for the local date and status renderer.
++public func xgramVisibleMessageReactionsAndPeers(accountPeerId: EnginePeer.Id, accountPeer: EnginePeer?, message: EngineRawMessage, defaults: UserDefaults = .standard) -> (reactions: [MessageReaction], peers: [(MessageReaction.Reaction, EnginePeer)]) {
++    guard !xgramMessageReactionsAreHidden(accountPeerId: accountPeerId, message: message, defaults: defaults) else {
++        return ([], [])
++    }
++    return mergedMessageReactionsAndPeers(accountPeerId: accountPeerId, accountPeer: accountPeer, message: message)
++}
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageItemCommon/Tests/XGramMessageAppearanceTests.swift b/submodules/TelegramUI/Components/Chat/ChatMessageItemCommon/Tests/XGramMessageAppearanceTests.swift
+new file mode 100644
+index 00000000..f79649a1
+--- /dev/null
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageItemCommon/Tests/XGramMessageAppearanceTests.swift
+@@ -0,0 +1,43 @@
++import ChatMessageItemCommon
++import Foundation
++import TelegramCore
++import XCTest
++
++final class XGramMessageAppearanceTests: XCTestCase {
++    func testChannelSettingHidesOnlyBroadcastReactionsInTheRenderer() {
++        let suite = "XGramMessageAppearanceTests.\(UUID().uuidString)"
++        let defaults = UserDefaults(suiteName: suite)!
++        defer { defaults.removePersistentDomain(forName: suite) }
++        let account = makeUser(id: 1)
++        let channel = makeBroadcastChannel(id: 2, messagesShouldHaveProfiles: false)
++        let group = makeGroupChannel(id: 3)
++        let reaction = MessageReaction(value: .builtin("👍"), count: 2, chosenOrder: nil)
++        let attribute = ReactionsMessageAttribute(canViewList: true, isTags: false, reactions: [reaction], recentPeers: [], topPeers: [])
++        let channelMessage = makeMessage(peer: channel, author: channel, attributes: [attribute])
++        let groupMessage = makeMessage(peer: group, author: account, attributes: [attribute])
++
++        XCTAssertEqual(xgramVisibleMessageReactions(accountPeerId: account.id, message: channelMessage, defaults: defaults)?.reactions, [reaction])
++        defaults.set(true, forKey: "XGram.hideChannelReactions")
++        XCTAssertNil(xgramVisibleMessageReactions(accountPeerId: account.id, message: channelMessage, defaults: defaults))
++        XCTAssertTrue(xgramVisibleMessageReactionsAndPeers(accountPeerId: account.id, accountPeer: nil, message: channelMessage, defaults: defaults).reactions.isEmpty)
++        XCTAssertEqual(xgramVisibleMessageReactions(accountPeerId: account.id, message: groupMessage, defaults: defaults)?.reactions, [reaction])
++        XCTAssertEqual(mergedMessageReactions(attributes: channelMessage.attributes, isTags: false)?.reactions, [reaction])
++    }
++
++    func testSavedMessagesTagsStayVisibleWhenPrivateReactionsAreHidden() {
++        let suite = "XGramMessageAppearanceTests.\(UUID().uuidString)"
++        let defaults = UserDefaults(suiteName: suite)!
++        defer { defaults.removePersistentDomain(forName: suite) }
++        defaults.set(true, forKey: "XGram.hidePrivateChatReactions")
++        let account = makeUser(id: 1)
++        let other = makeUser(id: 2)
++        let reaction = MessageReaction(value: .builtin("👍"), count: 1, chosenOrder: 0)
++        let tag = ReactionsMessageAttribute(canViewList: true, isTags: true, reactions: [reaction], recentPeers: [], topPeers: [])
++        let plain = ReactionsMessageAttribute(canViewList: true, isTags: false, reactions: [reaction], recentPeers: [], topPeers: [])
++        let saved = makeMessage(peer: account, author: account, attributes: [tag])
++        let conversation = makeMessage(peer: other, author: other, attributes: [plain])
++
++        XCTAssertEqual(xgramVisibleMessageReactions(accountPeerId: account.id, message: saved, defaults: defaults)?.reactions, [reaction])
++        XCTAssertNil(xgramVisibleMessageReactions(accountPeerId: account.id, message: conversation, defaults: defaults))
++    }
++}
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageMapBubbleContentNode/Sources/ChatMessageMapBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageMapBubbleContentNode/Sources/ChatMessageMapBubbleContentNode.swift
+index 670e877c..0dd125af 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageMapBubbleContentNode/Sources/ChatMessageMapBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageMapBubbleContentNode/Sources/ChatMessageMapBubbleContentNode.swift
+@@ -206,7 +206,7 @@ public class ChatMessageMapBubbleContentNode: ChatMessageBubbleContentNode {
+                 var viewCount: Int?
+                 var dateReplies = 0
+                 var starsCount: Int64?
+-                var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++                var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+                 if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                     dateReactionsAndPeers = ([], [])
+                 }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageMediaBubbleContentNode/Sources/ChatMessageMediaBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageMediaBubbleContentNode/Sources/ChatMessageMediaBubbleContentNode.swift
+index ea523c3d..94c65b82 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageMediaBubbleContentNode/Sources/ChatMessageMediaBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageMediaBubbleContentNode/Sources/ChatMessageMediaBubbleContentNode.swift
+@@ -353,7 +353,7 @@ public class ChatMessageMediaBubbleContentNode: ChatMessageBubbleContentNode {
+             var viewCount: Int?
+             var dateReplies = 0
+             var starsCount: Int64?
+-            var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++            var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+             if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                 dateReactionsAndPeers = ([], [])
+             }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessagePollBubbleContentNode/Sources/ChatMessagePollBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessagePollBubbleContentNode/Sources/ChatMessagePollBubbleContentNode.swift
+index c12a0e7c..94c18e93 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessagePollBubbleContentNode/Sources/ChatMessagePollBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessagePollBubbleContentNode/Sources/ChatMessagePollBubbleContentNode.swift
+@@ -2689,7 +2689,7 @@ public class ChatMessagePollBubbleContentNode: ChatMessageBubbleContentNode {
+                 var viewCount: Int?
+                 var dateReplies = 0
+                 var starsCount: Int64?
+-                var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++                var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+                 if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                     dateReactionsAndPeers = ([], [])
+                 }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageReactionsFooterContentNode/Sources/ChatMessageReactionsFooterContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageReactionsFooterContentNode/Sources/ChatMessageReactionsFooterContentNode.swift
+index e86d6d90..d608d394 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageReactionsFooterContentNode/Sources/ChatMessageReactionsFooterContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageReactionsFooterContentNode/Sources/ChatMessageReactionsFooterContentNode.swift
+@@ -628,7 +628,7 @@ public final class ChatMessageReactionsFooterContentNode: ChatMessageBubbleConte
+             }
+             
+             return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { [weak self] constrainedSize, position in
+-                let reactionsAttribute = mergedMessageReactions(attributes: item.message.attributes, isTags: item.message.areReactionsTags(accountPeerId: item.context.account.peerId)) ?? ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
++                let reactionsAttribute = xgramVisibleMessageReactions(accountPeerId: item.context.account.peerId, message: item.message) ?? ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
+                 let buttonsUpdate = buttonsNode.prepareUpdate(
+                     context: item.context,
+                     presentationData: item.presentationData,
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode/Sources/ChatMessageRestrictedBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode/Sources/ChatMessageRestrictedBubbleContentNode.swift
+index 0dafb5b3..757cbf3a 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode/Sources/ChatMessageRestrictedBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode/Sources/ChatMessageRestrictedBubbleContentNode.swift
+@@ -56,7 +56,7 @@ public class ChatMessageRestrictedBubbleContentNode: ChatMessageBubbleContentNod
+                 var rawText = ""
+                 var dateReplies = 0
+                 var starsCount: Int64?
+-                var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++                var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+                 if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                     dateReactionsAndPeers = ([], [])
+                 }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageRichDataBubbleContentNode/Sources/ChatMessageRichDataBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageRichDataBubbleContentNode/Sources/ChatMessageRichDataBubbleContentNode.swift
+index a01f2ab8..a2413995 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageRichDataBubbleContentNode/Sources/ChatMessageRichDataBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageRichDataBubbleContentNode/Sources/ChatMessageRichDataBubbleContentNode.swift
+@@ -716,7 +716,7 @@ public class ChatMessageRichDataBubbleContentNode: ChatMessageBubbleContentNode
+                 let showMoreExpanded = (showMoreExpandedState?.messageId == item.message.id) ? (showMoreExpandedState?.value ?? false) : false
+                 let page = (showMoreExpanded ? attribute.fullInstantPage : nil) ?? attribute.instantPage
+                 if let lastBlock = page.blocks.last, richDataBlockEndsWithVisualMedia(lastBlock) {
+-                    let reactions = mergedMessageReactions(attributes: item.message.attributes, isTags: item.message.areReactionsTags(accountPeerId: item.context.account.peerId))
++                    let reactions = xgramVisibleMessageReactions(accountPeerId: item.context.account.peerId, message: item.message)
+                     let hasReactions = !(reactions?.reactions.isEmpty ?? true)
+                     let inline = shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions)
+                     wantsReactionsOutside = hasReactions && !inline
+@@ -1146,7 +1146,7 @@ public class ChatMessageRichDataBubbleContentNode: ChatMessageBubbleContentNode
+                 var viewCount: Int?
+                 var dateReplies = 0
+                 var starsCount: Int64?
+-                var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.topMessage)
++                var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.topMessage)
+                 if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                     dateReactionsAndPeers = ([], [])
+                 }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageShareButton/Sources/ChatMessageShareButton.swift b/submodules/TelegramUI/Components/Chat/ChatMessageShareButton/Sources/ChatMessageShareButton.swift
+index fcfc2a50..98a9c515 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageShareButton/Sources/ChatMessageShareButton.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageShareButton/Sources/ChatMessageShareButton.swift
+@@ -109,6 +109,31 @@ public class ChatMessageShareButton: ASDisplayNode {
+     @objc private func moreButtonPressed() {
+         self.morePressed?()
+     }
++
++    /// The side control also handles comments, navigation and adverts. Only the share mode is optional.
++    public static func xgramHidesQuickShare(chatLocation: ChatLocation, subject: ChatControllerSubject?, message: EngineMessage, accountPeerId: EnginePeer.Id, disableComments: Bool = false) -> Bool {
++        guard UserDefaults.standard.bool(forKey: "XGram.hideQuickShare"),
++              message.adAttribute == nil,
++              !message.id.peerId.isRepliesOrSavedMessages(accountPeerId: accountPeerId) else {
++            return false
++        }
++        if case .pinnedMessages = subject {
++            return false
++        }
++        if case let .customChatContents(contents) = subject, case .hashTagSearch = contents.kind {
++            return false
++        }
++        if let channel = message.peers[message.id.peerId] as? TelegramChannel {
++            if case .broadcast = channel.info {
++                if !disableComments && message.attributes.contains(where: { $0 is ReplyThreadMessageAttribute }) {
++                    return false
++                }
++            } else if channel.isMonoForum, case .peer = chatLocation {
++                return false
++            }
++        }
++        return true
++    }
+     
+     public func update(presentationData: ChatPresentationData, controllerInteraction: ChatControllerInteraction, chatLocation: ChatLocation, subject: ChatControllerSubject?, message: EngineMessage, accountPeerId: EnginePeer.Id, disableComments: Bool = false, isSummarize: Bool = false) -> CGSize {
+         let isGlass = !presentationData.chatBubbleCorners.bubbleMode
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageStickerItemNode/Sources/ChatMessageStickerItemNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageStickerItemNode/Sources/ChatMessageStickerItemNode.swift
+index 069165a2..be83fc81 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageStickerItemNode/Sources/ChatMessageStickerItemNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageStickerItemNode/Sources/ChatMessageStickerItemNode.swift
+@@ -612,6 +612,9 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
+             if Namespaces.Message.allEphemeral.contains(item.message.id.namespace) || Namespaces.Message.allWelcomeMessages.contains(item.message.id.namespace) {
+                 needsShareButton = false
+             }
++            if needsShareButton && ChatMessageShareButton.xgramHidesQuickShare(chatLocation: item.chatLocation, subject: item.associatedData.subject, message: EngineMessage(item.message), accountPeerId: item.context.account.peerId) {
++                needsShareButton = false
++            }
+             
+             var layoutInsets = UIEdgeInsets(top: mergedTop.merged ? layoutConstants.bubble.mergedSpacing : layoutConstants.bubble.defaultSpacing, left: 0.0, bottom: mergedBottom.merged ? layoutConstants.bubble.mergedSpacing : layoutConstants.bubble.defaultSpacing, right: 0.0)
+             if dateHeaderAtBottom.hasDate && dateHeaderAtBottom.hasTopic {
+@@ -657,7 +660,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
+             var viewCount: Int? = nil
+             var dateReplies = 0
+             var starsCount: Int64?
+-            var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++            var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+             if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                 dateReactionsAndPeers = ([], [])
+             }
+@@ -966,7 +969,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
+             if shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) {
+                 reactions = ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
+             } else {
+-                reactions = mergedMessageReactions(attributes: item.message.attributes, isTags: item.message.areReactionsTags(accountPeerId: item.context.account.peerId)) ?? ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
++                reactions = xgramVisibleMessageReactions(accountPeerId: item.context.account.peerId, message: item.message) ?? ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
+             }
+             
+             var reactionButtonsFinalize: ((CGFloat) -> (CGSize, (_ animation: ListViewItemUpdateAnimation) -> ChatMessageReactionButtonsNode))?
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift
+index 6ef950d4..0bb4d560 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageTextBubbleContentNode/Sources/ChatMessageTextBubbleContentNode.swift
+@@ -289,7 +289,7 @@ public class ChatMessageTextBubbleContentNode: ChatMessageBubbleContentNode {
+                 var viewCount: Int?
+                 var dateReplies = 0
+                 var starsCount: Int64?
+-                var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.topMessage)
++                var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.topMessage)
+                 if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                     dateReactionsAndPeers = ([], [])
+                 }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageTodoBubbleContentNode/Sources/ChatMessageTodoBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageTodoBubbleContentNode/Sources/ChatMessageTodoBubbleContentNode.swift
+index 0e4888cc..af5edf4c 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageTodoBubbleContentNode/Sources/ChatMessageTodoBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageTodoBubbleContentNode/Sources/ChatMessageTodoBubbleContentNode.swift
+@@ -1113,7 +1113,7 @@ public class ChatMessageTodoBubbleContentNode: ChatMessageBubbleContentNode {
+                 var viewCount: Int?
+                 var dateReplies = 0
+                 var starsCount: Int64?
+-                var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++                var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+                 if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                     dateReactionsAndPeers = ([], [])
+                 }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageWidgetBubbleContentNode/Sources/ChatMessageWidgetBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageWidgetBubbleContentNode/Sources/ChatMessageWidgetBubbleContentNode.swift
+index 846c1f22..4c53d9e2 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageWidgetBubbleContentNode/Sources/ChatMessageWidgetBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageWidgetBubbleContentNode/Sources/ChatMessageWidgetBubbleContentNode.swift
+@@ -407,7 +407,7 @@ public final class ChatMessageWidgetBubbleContentNode: ChatMessageBubbleContentN
+                     var viewCount: Int?
+                     var dateReplies = 0
+                     var starsCount: Int64?
+-                    var dateReactionsAndPeers = mergedMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
++                    var dateReactionsAndPeers = xgramVisibleMessageReactionsAndPeers(accountPeerId: item.context.account.peerId, accountPeer: item.associatedData.accountPeer, message: item.message)
+                     if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
+                         dateReactionsAndPeers = ([], [])
+                     }
+diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderHost.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderHost.swift
+index 24871c7b..2cda2ce1 100644
+--- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderHost.swift
++++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderHost.swift
+@@ -103,13 +103,26 @@ final class ChatListV2HeaderHost {
+         } else {
+             title = strings.DialogList_Title
+         }
++        var rightButtons = self.model?.rightButtons ?? []
++        if case .chatList(.root) = self.model?.location,
++           self.activeSearch == nil,
++           !rightButtons.contains(where: { $0.id == AnyHashable("done") }),
++           self.model?.leftButton?.id != AnyHashable("done"),
++           let screen = environment.controller() as? ChatListV2Screen,
++           !screen.previewing, !screen.isSideList,
++           let quoteButton = XGramCryptoQuotes.shared.navigationButton(
++               context: self.context, availableWidth: size.width,
++               show: { [weak screen] controller in screen?.present(controller, in: .window(.root)) }
++           ) {
++            rightButtons.insert(quoteButton, at: 0)
++        }
+         let content = ChatListHeaderComponent.Content(
+             title: title,
+             titleComponent: self.model?.chatTitleComponent.flatMap { AnyComponent<Empty>($0) },
+             // A forum titles itself with its title component (the model's `chatListTitle` is nil there).
+             chatListTitle: self.model?.chatTitleComponent != nil ? nil : (self.model?.chatListTitle ?? NetworkStatusTitle(text: title, activity: false, hasProxy: false, connectsViaProxy: false, isPasscodeSet: false, isManuallyLocked: false, peerStatus: nil)),
+             leftButton: self.model?.leftButton,
+-            rightButtons: self.model?.rightButtons ?? [],
++            rightButtons: rightButtons,
+             backPressed: self.previousItemPresent() ? { [weak self] in
+                 self?.backPressed()
+             } : nil,
+diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift
+index 2166c081..13de7d39 100644
+--- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift
++++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift
+@@ -26,6 +26,7 @@ import ArchiveInfoScreen
+ /// `ChatListV2Switch` decides so. Its behaviour is split by subject into `ChatListV2Screen*.swift` (see this module's
+ /// CLAUDE.md).
+ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListController, ChatListMenuHost, KeyShortcutResponder {
++    private var xgramQuoteObserver: NSObjectProtocol?
+     public let context: AccountContext
+     public let location: ChatListControllerLocation
+     public let previewing: Bool
+@@ -352,6 +353,10 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
+     }
+ 
+     deinit {
++        if let xgramQuoteObserver {
++            NotificationCenter.default.removeObserver(xgramQuoteObserver)
++            XGramCryptoQuotes.shared.setVisible(self, visible: false)
++        }
+         self.presentationDataDisposable?.dispose()
+         self.sideListTopicIconsDisposable.dispose()
+         self.storySubscriptionsDisposable?.dispose()
+@@ -388,6 +393,14 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
+ 
+     override public func viewDidAppear(_ animated: Bool) {
+         super.viewDidAppear(animated)
++        if case .chatList(.root) = self.location, !self.previewing, !self.isSideList {
++            if self.xgramQuoteObserver == nil {
++                self.xgramQuoteObserver = NotificationCenter.default.addObserver(forName: XGramCryptoQuotes.didChange, object: nil, queue: .main) { [weak self] _ in
++                    self?.headerContentUpdated(transition: .immediate)
++                }
++            }
++            XGramCryptoQuotes.shared.setVisible(self, visible: true)
++        }
+         // The server's top icons follow the forum's topics (cached there for up to five minutes): fetched again on
+         // every open of the side list (CLC:2246-2248).
+         self.updateSideListTopicIcons()
+@@ -399,6 +412,9 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
+ 
+     override public func viewWillDisappear(_ animated: Bool) {
+         super.viewWillDisappear(animated)
++        if self.xgramQuoteObserver != nil {
++            XGramCryptoQuotes.shared.setVisible(self, visible: false)
++        }
+         // A pending delete is sent the moment the user opens a chat, switches tab or pops the screen (CLC:2728-2736).
+         self.dismissAllUndoControllers()
+         self.lifecycle.featuredFiltersDisposable.set(nil)
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift
+new file mode 100644
+index 00000000..b9cf07ae
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift
+@@ -0,0 +1,57 @@
++import Foundation
++import TelegramCore
++import TelegramPresentationData
++import TelegramStringFormatting
++
++/// Locally available metadata shared by both profile layouts.
++public struct XGramProfileMetadata {
++    public struct Field {
++        public let label: String
++        public let value: String
++    }
++
++    public let peerId: Field?
++    public let registration: Field?
++
++    public init?(data: PeerInfoScreenData, strings: PresentationStrings) {
++        guard let peer = data.peer else {
++            return nil
++        }
++        switch peer {
++        case .user, .legacyGroup, .channel:
++            break
++        case .community, .secretChat:
++            return nil
++        }
++
++        let peerId = peer.id.id._internalGetInt64Value()
++        guard peerId > 0 else {
++            return nil
++        }
++
++        let isRussian = strings.baseLanguageCode == "ru"
++        self.peerId = UserDefaults.standard.bool(forKey: "XGram.showPeerIdsInProfiles")
++            ? Field(label: isRussian ? "ID профиля" : "Peer ID", value: String(peerId))
++            : nil
++
++        if case let .user(user) = peer, user.id.namespace == Namespaces.Peer.CloudUser {
++            let officialDate = (data.cachedData as? CachedUserData)?.peerStatusSettings?.registrationDate
++            let canEstimate = user.botInfo == nil && !user.isDeleted && !user.flags.contains(.isSupport) && !peer.isService
++            if let registration = XGramProfileRegistrationMonth.resolve(officialDate: officialDate, peerId: peerId, canEstimate: canEstimate) {
++                let label: String
++                let date: (year: Int32, month: Int32)
++                switch registration {
++                case let .official(year, month):
++                    label = strings.Chat_NonContactUser_Registration
++                    date = (year, month)
++                case let .estimated(year, month):
++                    label = isRussian ? "Примерная дата регистрации" : "Estimated registration"
++                    date = (year, month)
++                }
++                self.registration = Field(label: label, value: stringForMonth(strings: strings, month: date.month - 1, ofYear: date.year - 1900))
++                return
++            }
++        }
++        self.registration = nil
++    }
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileRegistrationMonth.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileRegistrationMonth.swift
+new file mode 100644
+index 00000000..868d1ded
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileRegistrationMonth.swift
+@@ -0,0 +1,107 @@
++// The aggregate registration-month bands are adapted from WireCatLabs/tg-cli
++// under Apache-2.0. See PeerInfoScreen/NOTICE-registration.txt for the source and licenses.
++enum XGramProfileRegistrationMonth: Equatable {
++    case official(year: Int32, month: Int32)
++    case estimated(year: Int32, month: Int32)
++
++    static func resolve(officialDate: String?, peerId: Int64, canEstimate: Bool) -> Self? {
++        if let officialDate {
++            let components = officialDate.split(separator: ".", omittingEmptySubsequences: false)
++            if components.count == 2,
++               let month = Int32(components[0]), (1 ... 12).contains(month),
++               let year = Int32(components[1]), (2013 ... 9999).contains(year) {
++                return .official(year: year, month: month)
++            }
++        }
++
++        guard canEstimate, peerId < self.upperBound,
++              let band = self.bands.last(where: { $0.firstId <= peerId }) else {
++            return nil
++        }
++        return .estimated(year: band.year, month: band.month)
++    }
++
++    // The final boundary is exclusive. Newer IDs have no supported estimate.
++    private static let upperBound: Int64 = 8_960_000_000
++    private static let bands: [(firstId: Int64, year: Int32, month: Int32)] = [
++        (1, 2013, 8),
++        (2_000_000, 2013, 11),
++        (5_000_000, 2013, 12),
++        (10_000_000, 2014, 2),
++        (30_000_000, 2014, 3),
++        (40_000_000, 2014, 5),
++        (50_000_000, 2014, 9),
++        (60_000_000, 2014, 10),
++        (100_000_000, 2015, 3),
++        (102_000_000, 2015, 5),
++        (112_000_000, 2015, 7),
++        (124_000_000, 2015, 8),
++        (125_000_000, 2015, 9),
++        (132_000_000, 2015, 10),
++        (140_000_000, 2015, 12),
++        (145_000_000, 2016, 1),
++        (160_000_000, 2016, 3),
++        (180_000_000, 2016, 4),
++        (200_000_000, 2016, 6),
++        (250_000_000, 2016, 9),
++        (280_000_000, 2016, 10),
++        (290_000_000, 2016, 11),
++        (295_000_000, 2016, 12),
++        (300_000_000, 2017, 1),
++        (330_000_000, 2017, 2),
++        (360_000_000, 2017, 3),
++        (400_000_000, 2017, 7),
++        (500_000_000, 2018, 1),
++        (550_000_000, 2018, 4),
++        (600_000_000, 2018, 6),
++        (650_000_000, 2018, 8),
++        (700_000_000, 2018, 9),
++        (750_000_000, 2018, 11),
++        (800_000_000, 2019, 1),
++        (805_000_000, 2019, 3),
++        (900_000_000, 2019, 5),
++        (950_000_000, 2019, 7),
++        (1_000_000_000, 2019, 9),
++        (1_100_000_000, 2020, 2),
++        (1_200_000_000, 2020, 6),
++        (1_300_000_000, 2020, 10),
++        (1_400_000_000, 2021, 1),
++        (1_500_000_000, 2021, 4),
++        (1_600_000_000, 2021, 6),
++        (1_700_000_000, 2021, 8),
++        (1_800_000_000, 2021, 10),
++        (5_000_000_000, 2021, 12),
++        (5_040_000_000, 2022, 1),
++        (5_100_000_000, 2022, 2),
++        (5_150_000_000, 2022, 3),
++        (5_300_000_000, 2022, 4),
++        (5_350_000_000, 2022, 5),
++        (5_434_000_000, 2022, 6),
++        (5_440_000_000, 2022, 7),
++        (5_550_000_000, 2022, 10),
++        (5_780_000_000, 2022, 11),
++        (5_800_000_000, 2022, 12),
++        (5_865_000_000, 2023, 1),
++        (5_990_000_000, 2023, 5),
++        (6_300_000_000, 2023, 7),
++        (6_400_000_000, 2023, 11),
++        (6_530_000_000, 2023, 12),
++        (6_550_000_000, 2024, 1),
++        (7_000_000_000, 2024, 4),
++        (7_050_000_000, 2024, 5),
++        (7_243_000_000, 2024, 6),
++        (7_260_000_000, 2024, 7),
++        (7_450_000_000, 2024, 8),
++        (7_500_000_000, 2024, 12),
++        (7_800_000_000, 2025, 1),
++        (7_834_000_000, 2025, 6),
++        (7_900_000_000, 2025, 7),
++        (8_090_000_000, 2025, 8),
++        (8_200_000_000, 2025, 10),
++        (8_420_000_000, 2025, 12),
++        (8_580_000_000, 2026, 1),
++        (8_680_000_000, 2026, 3),
++        (8_760_000_000, 2026, 4),
++        (8_950_000_000, 2026, 8),
++    ]
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/NOTICE-registration.txt b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/NOTICE-registration.txt
 new file mode 100644
@@ -6576,50 +8027,32 @@ index db6637da..d4b86ba6 100644
      }))
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift
 new file mode 100644
-index 00000000..61e7c8d1
+index 00000000..6250ee60
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,43 @@
 +import Display
-+import Foundation
 +import PeerInfoData
-+import TelegramCore
 +import TelegramPresentationData
-+import TelegramStringFormatting
 +import UIKit
 +import UndoUI
 +
 +func xGramPeerProfileMetadataItems(data: PeerInfoScreenData, presentationData: PresentationData, interaction: PeerInfoInteraction) -> [PeerInfoScreenItem] {
-+    guard let peer = data.peer else {
++    guard let metadata = XGramProfileMetadata(data: data, strings: presentationData.strings) else {
 +        return []
 +    }
-+    switch peer {
-+    case .user, .legacyGroup, .channel:
-+        break
-+    case .community, .secretChat:
-+        return []
-+    }
-+
-+    let peerId = peer.id.id._internalGetInt64Value()
-+    guard peerId > 0 else {
-+        return []
-+    }
-+
-+    let strings = presentationData.strings
-+    let isRussian = strings.baseLanguageCode == "ru"
 +    var items: [PeerInfoScreenItem] = []
-+    if UserDefaults.standard.bool(forKey: "XGram.showPeerIdsInProfiles") {
-+        let text = String(peerId)
++    if let peerId = metadata.peerId {
 +        items.append(PeerInfoScreenLabeledValueItem(
 +            id: "xGramPeerId",
-+            label: isRussian ? "ID профиля" : "Peer ID",
-+            text: text,
++            label: peerId.label,
++            text: peerId.value,
 +            textColor: .accent,
 +            action: { [weak interaction] _, _ in
-+                UIPasteboard.general.string = text
++                UIPasteboard.general.string = peerId.value
 +                interaction?.getController()?.present(UndoOverlayController(
 +                    presentationData: presentationData,
-+                    content: .copy(text: strings.Conversation_TextCopied),
++                    content: .copy(text: presentationData.strings.Conversation_TextCopied),
 +                    elevatedLayout: false,
 +                    animateInAsReplacement: false,
 +                    action: { _ in return false }
@@ -6629,153 +8062,26 @@ index 00000000..61e7c8d1
 +        ))
 +    }
 +
-+    if case let .user(user) = peer, user.id.namespace == Namespaces.Peer.CloudUser {
-+        let officialDate = (data.cachedData as? CachedUserData)?.peerStatusSettings?.registrationDate
-+        let canEstimate = user.botInfo == nil && !user.isDeleted && !user.flags.contains(.isSupport) && !peer.isService
-+        if let registration = XGramProfileRegistrationMonth.resolve(officialDate: officialDate, peerId: peerId, canEstimate: canEstimate) {
-+            let label: String
-+            let date: (year: Int32, month: Int32)
-+            switch registration {
-+            case let .official(year, month):
-+                label = strings.Chat_NonContactUser_Registration
-+                date = (year, month)
-+            case let .estimated(year, month):
-+                label = isRussian ? "Примерная дата регистрации" : "Estimated registration"
-+                date = (year, month)
-+            }
-+            items.append(PeerInfoScreenLabeledValueItem(
-+                id: "xGramRegistrationMonth",
-+                label: label,
-+                text: stringForMonth(strings: strings, month: date.month - 1, ofYear: date.year - 1900),
-+                action: nil,
-+                requestLayout: { _ in }
-+            ))
-+        }
++    if let registration = metadata.registration {
++        items.append(PeerInfoScreenLabeledValueItem(
++            id: "xGramRegistrationMonth",
++            label: registration.label,
++            text: registration.value,
++            action: nil,
++            requestLayout: { _ in }
++        ))
 +    }
 +
 +    return items
 +}
-diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramProfileRegistrationMonth.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramProfileRegistrationMonth.swift
-new file mode 100644
-index 00000000..a188aeb8
---- /dev/null
-+++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramProfileRegistrationMonth.swift
-@@ -0,0 +1,107 @@
-+// The aggregate registration-month bands are adapted from WireCatLabs/tg-cli
-+// under Apache-2.0. See NOTICE-registration.txt for the source and licenses.
-+enum XGramProfileRegistrationMonth: Equatable {
-+    case official(year: Int32, month: Int32)
-+    case estimated(year: Int32, month: Int32)
-+
-+    static func resolve(officialDate: String?, peerId: Int64, canEstimate: Bool) -> Self? {
-+        if let officialDate {
-+            let components = officialDate.split(separator: ".", omittingEmptySubsequences: false)
-+            if components.count == 2,
-+               let month = Int32(components[0]), (1 ... 12).contains(month),
-+               let year = Int32(components[1]), (2013 ... 9999).contains(year) {
-+                return .official(year: year, month: month)
-+            }
-+        }
-+
-+        guard canEstimate, peerId < self.upperBound,
-+              let band = self.bands.last(where: { $0.firstId <= peerId }) else {
-+            return nil
-+        }
-+        return .estimated(year: band.year, month: band.month)
-+    }
-+
-+    // The final boundary is exclusive. Newer IDs have no supported estimate.
-+    private static let upperBound: Int64 = 8_960_000_000
-+    private static let bands: [(firstId: Int64, year: Int32, month: Int32)] = [
-+        (1, 2013, 8),
-+        (2_000_000, 2013, 11),
-+        (5_000_000, 2013, 12),
-+        (10_000_000, 2014, 2),
-+        (30_000_000, 2014, 3),
-+        (40_000_000, 2014, 5),
-+        (50_000_000, 2014, 9),
-+        (60_000_000, 2014, 10),
-+        (100_000_000, 2015, 3),
-+        (102_000_000, 2015, 5),
-+        (112_000_000, 2015, 7),
-+        (124_000_000, 2015, 8),
-+        (125_000_000, 2015, 9),
-+        (132_000_000, 2015, 10),
-+        (140_000_000, 2015, 12),
-+        (145_000_000, 2016, 1),
-+        (160_000_000, 2016, 3),
-+        (180_000_000, 2016, 4),
-+        (200_000_000, 2016, 6),
-+        (250_000_000, 2016, 9),
-+        (280_000_000, 2016, 10),
-+        (290_000_000, 2016, 11),
-+        (295_000_000, 2016, 12),
-+        (300_000_000, 2017, 1),
-+        (330_000_000, 2017, 2),
-+        (360_000_000, 2017, 3),
-+        (400_000_000, 2017, 7),
-+        (500_000_000, 2018, 1),
-+        (550_000_000, 2018, 4),
-+        (600_000_000, 2018, 6),
-+        (650_000_000, 2018, 8),
-+        (700_000_000, 2018, 9),
-+        (750_000_000, 2018, 11),
-+        (800_000_000, 2019, 1),
-+        (805_000_000, 2019, 3),
-+        (900_000_000, 2019, 5),
-+        (950_000_000, 2019, 7),
-+        (1_000_000_000, 2019, 9),
-+        (1_100_000_000, 2020, 2),
-+        (1_200_000_000, 2020, 6),
-+        (1_300_000_000, 2020, 10),
-+        (1_400_000_000, 2021, 1),
-+        (1_500_000_000, 2021, 4),
-+        (1_600_000_000, 2021, 6),
-+        (1_700_000_000, 2021, 8),
-+        (1_800_000_000, 2021, 10),
-+        (5_000_000_000, 2021, 12),
-+        (5_040_000_000, 2022, 1),
-+        (5_100_000_000, 2022, 2),
-+        (5_150_000_000, 2022, 3),
-+        (5_300_000_000, 2022, 4),
-+        (5_350_000_000, 2022, 5),
-+        (5_434_000_000, 2022, 6),
-+        (5_440_000_000, 2022, 7),
-+        (5_550_000_000, 2022, 10),
-+        (5_780_000_000, 2022, 11),
-+        (5_800_000_000, 2022, 12),
-+        (5_865_000_000, 2023, 1),
-+        (5_990_000_000, 2023, 5),
-+        (6_300_000_000, 2023, 7),
-+        (6_400_000_000, 2023, 11),
-+        (6_530_000_000, 2023, 12),
-+        (6_550_000_000, 2024, 1),
-+        (7_000_000_000, 2024, 4),
-+        (7_050_000_000, 2024, 5),
-+        (7_243_000_000, 2024, 6),
-+        (7_260_000_000, 2024, 7),
-+        (7_450_000_000, 2024, 8),
-+        (7_500_000_000, 2024, 12),
-+        (7_800_000_000, 2025, 1),
-+        (7_834_000_000, 2025, 6),
-+        (7_900_000_000, 2025, 7),
-+        (8_090_000_000, 2025, 8),
-+        (8_200_000_000, 2025, 10),
-+        (8_420_000_000, 2025, 12),
-+        (8_580_000_000, 2026, 1),
-+        (8_680_000_000, 2026, 3),
-+        (8_760_000_000, 2026, 4),
-+        (8_950_000_000, 2026, 8),
-+    ]
-+}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Tests/XGramProfileRegistrationMonthTests.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Tests/XGramProfileRegistrationMonthTests.swift
 new file mode 100644
-index 00000000..7c8601c0
+index 00000000..f51ed468
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Tests/XGramProfileRegistrationMonthTests.swift
 @@ -0,0 +1,18 @@
 +// Run from PeerInfoScreen with swiftc -o /tmp/XGramProfileRegistrationMonthTests
-+// Sources/XGramProfileRegistrationMonth.swift Tests/XGramProfileRegistrationMonthTests.swift,
++// ../PeerInfoData/Sources/XGramProfileRegistrationMonth.swift Tests/XGramProfileRegistrationMonthTests.swift,
 +// then run /tmp/XGramProfileRegistrationMonthTests.
 +@main
 +struct XGramProfileRegistrationMonthTests {
@@ -6792,6 +8098,114 @@ index 00000000..7c8601c0
 +        assert(XGramProfileRegistrationMonth.resolve(officialDate: nil, peerId: 8_960_000_000, canEstimate: true) == nil)
 +    }
 +}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
+index 91b084cd..241287e0 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
+@@ -95,6 +95,7 @@ public enum ProfileAction: Equatable {
+     case openPhoneCollectible
+     case phoneCall
+     case copyPhone
++    case copyPeerId(String)
+     case shareUsername
+     case openAdditionalUsername(String)
+     case copyUsername
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift
+index a4540347..ef9add01 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift
+@@ -88,6 +88,8 @@ public enum ProfileMenuItemKind: Equatable {
+     case telegramVideoCall
+     case phoneCall
+     case copyPhone
++    case peerId(label: String, value: String)
++    case registrationMonth(label: String, value: String)
+     case copyUsername
+     case copyBirthday
+     case copyBio
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
+index 58fa87d3..d0aed4be 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
+@@ -229,6 +229,10 @@ func profileMenuItemAppearance(_ item: ProfileMenuItem, strings: PresentationStr
+         return ProfileMenuItemAppearance(text: strings.UserInfo_PhoneCall, icon: contextIcon("PhoneCall"), actsAfterDismissal: true)
+     case .copyPhone:
+         return ProfileMenuItemAppearance(text: strings.MyProfile_PhoneActionCopy, icon: contextIcon("Copy"), actsAfterDismissal: true)
++    case let .peerId(label, value):
++        return ProfileMenuItemAppearance(text: "\(label) · \(value)", icon: contextIcon("Copy"), actsAfterDismissal: true)
++    case let .registrationMonth(label, value):
++        return ProfileMenuItemAppearance(text: "\(label) · \(value)", icon: noIcon, style: .title)
+     case .copyUsername:
+         return ProfileMenuItemAppearance(text: strings.MyProfile_UsernameActionCopy, icon: contextIcon("Copy"), actsAfterDismissal: true)
+     case .copyBirthday:
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSharingHandler.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSharingHandler.swift
+index c8fbef89..67ed9eb5 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSharingHandler.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSharingHandler.swift
+@@ -50,6 +50,9 @@ final class ProfileSharingHandler: ProfileActionHandler {
+             self.openPhoneCall()
+         case .copyPhone:
+             self.copyPhone()
++        case let .copyPeerId(value):
++            UIPasteboard.general.string = value
++            self.copyToast(self.environment.presentationData.strings.Conversation_TextCopied)
+         case .shareTopicLink:
+             // Today's `openUsername(linkText, true)`: the link shared (a username's collectible info when it has one).
+             if let link = self.topicLink {
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
+index a1e90cd2..7e875ee1 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
+@@ -1333,7 +1333,15 @@ public final class ProfileScreen: ViewControllerComponentContainer, PeerInfoScre
+             gesture?.cancel()
+             return
+         }
+-        let entries = profileWidgetPageMenu(buttons: snapshot.buttons, notification: snapshot.notification, moreMenu: snapshot.moreMenu, buttonOpensApp: page.phase == .openApp, canAddToGroup: snapshot.bot?.worksWithGroups ?? false)
++        var entries = profileWidgetPageMenu(buttons: snapshot.buttons, notification: snapshot.notification, moreMenu: snapshot.moreMenu, buttonOpensApp: page.phase == .openApp, canAddToGroup: snapshot.bot?.worksWithGroups ?? false)
++        if let data = self.currentData, let metadata = XGramProfileMetadata(data: data, strings: self.presentationData.strings) {
++            if let registration = metadata.registration {
++                entries.insert(.item(ProfileMenuItem(kind: .registrationMonth(label: registration.label, value: registration.value), action: nil)), at: 0)
++            }
++            if let peerId = metadata.peerId {
++                entries.insert(.item(ProfileMenuItem(kind: .peerId(label: peerId.label, value: peerId.value), action: .copyPeerId(peerId.value))), at: 0)
++            }
++        }
+         let _ = self.menuPresenter.present(.single(entries), tip: nil, anchor: .barButton(sourceView), gesture: gesture, overlay: .controller, passthroughTouchEvent: nil, dismissed: {})
+     }
+ 
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
+index 2ed1688f..0a235e2f 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
+@@ -1358,7 +1358,27 @@ final class ProfileScreenComponent: Component {
+                 }
+                 // The rows' text is built in the sentinel colours, the same in both looks; the cards draw it in `cardColors`
+                 // as layers whose colours animate on the look switch (`ProfileInfoRowView.tinted`).
+-                let infoRows = ProfileScreenComponent.infoRows(content.infoRows, rowContext: snapshot.rowContext, textContext: textContext, strings: environment.strings, colors: .textSentinels)
++                var infoRows = ProfileScreenComponent.infoRows(content.infoRows, rowContext: snapshot.rowContext, textContext: textContext, strings: environment.strings, colors: .textSentinels)
++                if let data = component.data, let metadata = XGramProfileMetadata(data: data, strings: environment.strings) {
++                    let colors = ProfileInfoCardView.Colors.textSentinels
++                    if let peerId = metadata.peerId {
++                        infoRows.append((row: ProfileInfoCardView.Row(
++                            id: "xGramPeerId",
++                            label: peerId.label,
++                            value: NSAttributedString(string: peerId.value, attributes: ProfileInfoCardView.valueAttributes(color: colors.accentAction)),
++                            hasTap: true,
++                            accessibilityLabel: "\(peerId.label), \(peerId.value)"
++                        ), interaction: ProfileRowInteraction(tap: .perform(.copyPeerId(peerId.value)), menu: [])))
++                    }
++                    if let registration = metadata.registration {
++                        infoRows.append((row: ProfileInfoCardView.Row(
++                            id: "xGramRegistrationMonth",
++                            label: registration.label,
++                            value: NSAttributedString(string: registration.value, attributes: ProfileInfoCardView.valueAttributes(color: colors.value)),
++                            accessibilityLabel: "\(registration.label), \(registration.value)"
++                        ), interaction: ProfileRowInteraction(tap: .none, menu: [])))
++                    }
++                }
+                 var infoInteractions = Dictionary(infoRows.map { ($0.row.id, $0.interaction) }, uniquingKeysWith: { first, _ in first })
+                 let infoRowHeights = self.infoCardView.measure(rows: infoRows.map(\.row), width: cardWidth, context: component.context, theme: theme, colors: cardColors, transition: transition)
+                 let encryptionKeyImage = component.data?.encryptionKeyFingerprint.flatMap { secretChatKeyImage($0, size: CGSize(width: 24.0, height: 24.0)) }
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift
 index da76cf78..7f434b58 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift
@@ -6825,6 +8239,46 @@ index d1f97fdc..b35b6643 100644
                      cardRows.append(disclosure("privacy", icon: PresentationResourcesSettings.security, title: strings.Settings_PrivacySettings, destination: .privacyAndSecurity))
                  case .dataAndStorage:
                      cardRows.append(disclosure("dataAndStorage", icon: PresentationResourcesSettings.dataAndStorage, title: strings.Settings_ChatSettings, destination: .dataAndStorage))
+diff --git a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryChatContent.swift b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryChatContent.swift
+index 417b37af..0909babb 100644
+--- a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryChatContent.swift
++++ b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryChatContent.swift
+@@ -1131,7 +1131,7 @@ public final class StoryContentContextImpl: StoryContentContext {
+     
+     public func markAsSeen(id: StoryId) {
+         if !self.context.sharedContext.immediateExperimentalUISettings.skipReadHistory {
+-            let _ = self.context.engine.messages.markStoryAsSeen(peerId: id.peerId, id: id.id, asPinned: false).startStandalone()
++            let _ = self.context.engine.messages.markStoryAsSeen(peerId: id.peerId, id: id.id, asPinned: false, automatically: true).startStandalone()
+         }
+     }
+ }
+@@ -1433,7 +1433,7 @@ public final class SingleStoryContentContextImpl: StoryContentContext {
+     public func markAsSeen(id: StoryId) {
+         if self.readGlobally {
+             if !self.context.sharedContext.immediateExperimentalUISettings.skipReadHistory {
+-                let _ = self.context.engine.messages.markStoryAsSeen(peerId: id.peerId, id: id.id, asPinned: false).startStandalone()
++                let _ = self.context.engine.messages.markStoryAsSeen(peerId: id.peerId, id: id.id, asPinned: false, automatically: true).startStandalone()
+             }
+         }
+     }
+@@ -1831,7 +1831,7 @@ public final class PeerStoryListContentContextImpl: StoryContentContext {
+     
+     public func markAsSeen(id: StoryId) {
+         if !self.context.sharedContext.immediateExperimentalUISettings.skipReadHistory {
+-            let _ = self.context.engine.messages.markStoryAsSeen(peerId: id.peerId, id: id.id, asPinned: true).startStandalone()
++            let _ = self.context.engine.messages.markStoryAsSeen(peerId: id.peerId, id: id.id, asPinned: true, automatically: true).startStandalone()
+         }
+     }
+ }
+@@ -3095,7 +3095,7 @@ public final class RepostStoriesContentContextImpl: StoryContentContext {
+     
+     public func markAsSeen(id: StoryId) {
+         if !self.context.sharedContext.immediateExperimentalUISettings.skipReadHistory {
+-            let _ = self.context.engine.messages.markStoryAsSeen(peerId: id.peerId, id: id.id, asPinned: false).startStandalone()
++            let _ = self.context.engine.messages.markStoryAsSeen(peerId: id.peerId, id: id.id, asPinned: false, automatically: true).startStandalone()
+         }
+     }
+ }
 diff --git a/submodules/TelegramUI/Sources/AccountContext.swift b/submodules/TelegramUI/Sources/AccountContext.swift
 index fcb2d3ab..060178d9 100644
 --- a/submodules/TelegramUI/Sources/AccountContext.swift
@@ -6839,10 +8293,26 @@ index fcb2d3ab..060178d9 100644
              let context = chatLocationContext(holder: contextHolder, account: self.account, data: data)
              context.applyMaxReadIndex(messageIndex: messageIndex)
 diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
-index 6444271d..9e97b4d9 100644
+index 6444271d..94bb8773 100644
 --- a/submodules/TelegramUI/Sources/AppDelegate.swift
 +++ b/submodules/TelegramUI/Sources/AppDelegate.swift
-@@ -561,10 +561,11 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+@@ -275,6 +275,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+     private let notificationAuthorizationDisposable = MetaDisposable()
+     
+     private var replyFromNotificationsDisposables = DisposableSet()
++    private var xgramStreamerShield: XGramStreamerShield?
+     private var watchedCallsDisposables = DisposableSet()
+     
+     private var _notificationTokenPromise: Promise<Data>?
+@@ -425,6 +426,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         let statusBarHost = ApplicationStatusBarHost(scene: window.windowScene)
+         self.statusBarHost = statusBarHost
+         self.mainWindow = Window1(hostView: hostView, statusBarHost: statusBarHost)
++        self.xgramStreamerShield = XGramStreamerShield(contentView: hostView.containerView)
+         if let traitCollection = window.rootViewController?.traitCollection {
+             if #available(iOS 13.0, *) {
+                 switch traitCollection.userInterfaceStyle {
+@@ -561,10 +563,11 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
          
          let baseAppBundleId = Bundle.main.bundleIdentifier!
          let appGroupName = "group.\(baseAppBundleId)"
@@ -6856,7 +8326,7 @@ index 6444271d..9e97b4d9 100644
          
          let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
          self.buildConfig = buildConfig
-@@ -687,7 +688,20 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+@@ -687,7 +690,20 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
              networkEngineFactory: RustNetworkEngineFactory()
          )
          
@@ -6878,7 +8348,7 @@ index 6444271d..9e97b4d9 100644
              self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
              return true
          }
-@@ -717,7 +731,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+@@ -717,7 +733,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
          } else {
              rootPath = rootPathForBasePath(appGroupUrl.path)
          }
@@ -6887,7 +8357,7 @@ index 6444271d..9e97b4d9 100644
              performAppGroupUpgrades(appGroupPath: appGroupUrl.path, rootPath: rootPath)
          }
          
-@@ -3325,7 +3339,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+@@ -3325,7 +3341,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                      |> deliverOnMainQueue
                      |> mapToSignal { account -> Signal<Void, NoError> in
                          if let messageId = messageIdFromNotification(peerId: peerId, notification: response.notification) {
@@ -6896,11 +8366,308 @@ index 6444271d..9e97b4d9 100644
                          }
                          var replyToMessageId: MessageId?
                          if let threadId {
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
+index bacb57f8..72988751 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
+@@ -1057,7 +1057,10 @@ extension ChatControllerImpl {
+                 }
+                 isAccepted = true
+                 
+-                let effectiveSilentPosting = silentPosting ?? strongSelf.presentationInterfaceState.interfaceState.silentPosting
++                let effectiveSilentPosting = silentPosting ?? (
++                    strongSelf.presentationInterfaceState.interfaceState.silentPosting
++                        || XGramSendPreferences.quietByDefault(accountId: strongSelf.context.account.id)
++                )
+                 let transformedMessages = strongSelf.transformEnqueueMessages(messages, silentPosting: effectiveSilentPosting, scheduleTime: scheduleTime, repeatPeriod: repeatPeriod, postpone: postpone)
+                 
+                 var forwardedMessages: [[EnqueueMessage]] = []
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
+index fe873b27..f55b1ee7 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
+@@ -51,7 +51,9 @@ extension ChatControllerImpl {
+ 
+             let _ = combineLatest(queue: .mainQueue(),
+                 self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: self.context.account.peerId)),
+-                contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState: self.presentationInterfaceState, context: self.context, messages: updatedMessages, controllerInteraction: self.controllerInteraction, selectAll: selectAll, interfaceInteraction: self.interfaceInteraction, messageNode: node as? ChatMessageItemView),
++                contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState: self.presentationInterfaceState, context: self.context, messages: updatedMessages, controllerInteraction: self.controllerInteraction, selectAll: selectAll, interfaceInteraction: self.interfaceInteraction, messageNode: node as? ChatMessageItemView, additionalMessageActions: { [weak self, weak node] message in
++                    return self?.xgramMessageContextItems(message: message, messageNode: node as? ChatMessageItemView) ?? []
++                }),
+                 peerMessageAllowedReactions(context: self.context, message: topMessage, ignoreDefault: canBypassReactionRestrictions),
+                 peerMessageSelectedReactions(context: self.context, message: EngineMessage(topMessage)),
+                 topMessageReactions(context: self.context, message: topMessage, subPeerId: self.chatLocation.threadId.flatMap(EnginePeer.Id.init), ignoreDefault: canBypassReactionRestrictions),
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
+new file mode 100644
+index 00000000..6125f712
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
+@@ -0,0 +1,240 @@
++import Foundation
++import UIKit
++import AccountContext
++import AlertUI
++import AppBundle
++import ChatMessageItemCommon
++import ChatMessageItemView
++import ChatPresentationInterfaceState
++import ContextUI
++import Display
++import PresentationDataUtils
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import UndoUI
++
++private enum XGramMessageDetail: CaseIterable {
++    case messageId
++    case senderId
++    case chatId
++    case timestamp
++
++    func title(isRussian: Bool) -> String {
++        switch self {
++        case .messageId: return isRussian ? "ID сообщения" : "Message ID"
++        case .senderId: return isRussian ? "ID отправителя" : "Sender ID"
++        case .chatId: return isRussian ? "ID чата" : "Chat ID"
++        case .timestamp: return isRussian ? "Дата и время" : "Timestamp"
++        }
++    }
++
++    func value(for message: EngineRawMessage) -> String? {
++        switch self {
++        case .messageId:
++            return String(message.id.id)
++        case .senderId:
++            return message.author.map { String($0.id.id._internalGetInt64Value()) }
++        case .chatId:
++            return String(message.id.peerId.id._internalGetInt64Value())
++        case .timestamp:
++            let formatter = ISO8601DateFormatter()
++            formatter.formatOptions = [.withInternetDateTime, .withSpaceBetweenDateAndTime]
++            formatter.timeZone = .current
++            return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(message.timestamp)))
++        }
++    }
++}
++
++extension ChatControllerImpl {
++    func xgramMessageContextItems(message: EngineRawMessage, messageNode: ChatMessageItemView?) -> [ContextMenuItem] {
++        guard self.canUseXGramMessageActions(message) else { return [] }
++
++        let isRussian = self.xgramMessageActionsUseRussian
++        var items: [ContextMenuItem] = [
++            .action(ContextMenuActionItem(text: isRussian ? "Сведения о сообщении" : "Message Details", icon: { theme in
++                xgramMessageActionIcon("Info", theme: theme)
++            }, action: { [weak self] menu, _ in
++                self?.withXGramMessage(message.id) { [weak self] current in
++                    guard let self, let menu else { return }
++                    menu.pushItems(items: .single(ContextController.Items(content: .list(self.xgramMessageDetailItems(current)))))
++                }
++            }))
++        ]
++
++        if self.canTakeXGramMessageScreenshot(message), let messageNode {
++            items.append(.action(ContextMenuActionItem(text: isRussian ? "Снимок сообщения" : "Message Screenshot", icon: { theme in
++                xgramMessageActionIcon("Camera", theme: theme)
++            }, action: { [weak self, weak messageNode] menu, _ in
++                self?.withXGramMessage(message.id) { [weak self, weak messageNode] current in
++                    guard let self, let messageNode, let menu, self.canTakeXGramMessageScreenshot(current) else { return }
++                    let image = self.xgramMessageScreenshot(current, node: messageNode)
++                    menu.dismiss(completion: { [weak self] in
++                        self?.shareXGramMessageScreenshot(image)
++                    })
++                }
++            })))
++        }
++
++        if self.canStageXGramRepeat(message) {
++            items.append(.action(ContextMenuActionItem(text: isRussian ? "Повторить сообщение" : "Repeat Message", icon: { theme in
++                xgramMessageActionIcon("Forward", theme: theme)
++            }, action: { [weak self] menu, _ in
++                menu?.dismiss(completion: { [weak self] in self?.xgramRepeatMessage(message.id) })
++            })))
++        }
++        return items
++    }
++
++    private var xgramMessageActionsUseRussian: Bool {
++        let code = self.presentationData.strings.baseLanguageCode
++        return code == "ru" || code.hasPrefix("ru-")
++    }
++
++    private func canUseXGramMessageActions(_ message: EngineRawMessage) -> Bool {
++        let state = self.presentationInterfaceState
++        guard self.chatLocation.peerId == message.id.peerId,
++              message.id.namespace == Namespaces.Message.Cloud,
++              message.id.id > 0,
++              message.id.peerId.namespace != Namespaces.Peer.SecretChat,
++              !state.copyProtectionEnabled, !state.myCopyProtectionEnabled,
++              !message.isCopyProtected(), !message.containsSecretMedia,
++              !message.flags.isSending, !message.flags.contains(.Failed),
++              message.adAttribute == nil, message.pendingProcessingAttribute == nil,
++              message.activeEphemeralReplacementMessage == nil else {
++            return false
++        }
++        return !message.attributes.contains(where: { attribute in
++            attribute is AutoclearTimeoutMessageAttribute || attribute is AutoremoveTimeoutMessageAttribute ||
++                attribute is EphemeralMessageAttribute || attribute is EphemeralOutgoingMessageAttribute ||
++                attribute is GuestChatMessageAttribute || attribute is RestrictedContentMessageAttribute
++        }) && !message.media.contains(where: { $0 is TelegramMediaAction || $0 is TelegramMediaExpiredContent })
++    }
++
++    private func withXGramMessage(_ id: EngineMessage.Id, perform: @escaping (EngineRawMessage) -> Void) {
++        let _ = (combineLatest(
++            self.context.engine.data.get(TelegramEngine.EngineData.Item.Messages.Message(id: id)),
++            self.context.sharedContext.chatAvailableMessageActions(engine: self.context.engine, accountPeerId: self.context.account.peerId, messageIds: [id], keepUpdated: false)
++        )
++        |> take(1)
++        |> deliverOnMainQueue).startStandalone(next: { [weak self] message, actions in
++            guard let self, let current = message?._asMessage(),
++                  actions.options.contains(.forward), !actions.isCopyProtected,
++                  self.canUseXGramMessageActions(current) else { return }
++            perform(current)
++        })
++    }
++
++    private func xgramMessageDetailItems(_ message: EngineRawMessage) -> [ContextMenuItem] {
++        let isRussian = self.xgramMessageActionsUseRussian
++        let strings = self.presentationData.strings
++        var items: [ContextMenuItem] = [
++            .action(ContextMenuActionItem(text: strings.Common_Back, icon: { theme in
++                xgramMessageActionIcon("Back", theme: theme)
++            }, iconPosition: .left, action: { controller, _ in controller?.popItems() })),
++            .separator
++        ]
++        for field in XGramMessageDetail.allCases {
++            let value = field.value(for: message)
++            items.append(.action(ContextMenuActionItem(text: field.title(isRussian: isRussian), textColor: value == nil ? .disabled : .primary, textLayout: .secondLineWithValue(value ?? (isRussian ? "Недоступен" : "Unavailable")), icon: { theme in
++                value == nil ? nil : xgramMessageActionIcon("Copy", theme: theme)
++            }, action: { [weak self] menu, _ in
++                guard value != nil else { return }
++                menu?.dismiss(completion: { [weak self] in
++                    self?.xgramCopyMessageDetails(message.id, fields: [field])
++                })
++            })))
++        }
++        items.append(.separator)
++        items.append(.action(ContextMenuActionItem(text: isRussian ? "Скопировать всё" : "Copy All", icon: { theme in
++            xgramMessageActionIcon("Copy", theme: theme)
++        }, action: { [weak self] menu, _ in
++            menu?.dismiss(completion: { [weak self] in
++                self?.xgramCopyMessageDetails(message.id, fields: XGramMessageDetail.allCases)
++            })
++        })))
++        return items
++    }
++
++    private func xgramCopyMessageDetails(_ id: EngineMessage.Id, fields: [XGramMessageDetail]) {
++        self.withXGramMessage(id) { [weak self] current in
++            guard let self else { return }
++            let values = fields.compactMap { field -> String? in
++                guard let value = field.value(for: current) else { return nil }
++                return fields.count == 1 ? value : "\(field.title(isRussian: self.xgramMessageActionsUseRussian))  \(value)"
++            }
++            guard !values.isEmpty else { return }
++            UIPasteboard.general.string = values.joined(separator: "\n")
++            self.controllerInteraction?.displayUndo(.copy(text: self.xgramMessageActionsUseRussian ? "Скопировано" : "Copied"))
++        }
++    }
++
++    private func canTakeXGramMessageScreenshot(_ message: EngineRawMessage) -> Bool {
++        return message.media.allSatisfy { $0 is TelegramMediaImage || $0 is TelegramMediaWebpage } &&
++            !message.attributes.contains(where: { attribute in
++                if let entities = attribute as? TextEntitiesMessageAttribute {
++                    return entities.entities.contains(where: { $0.type == .Spoiler })
++                }
++                return attribute is MediaSpoilerMessageAttribute
++            })
++    }
++
++    private func xgramMessageScreenshot(_ message: EngineRawMessage, node: ChatMessageItemView) -> UIImage? {
++        guard let item = node.item, item.content.contains(where: { $0.0.id == message.id && $0.0.stableId == message.stableId }),
++              let source = node.getMessageContextSourceNode(stableId: message.stableId), source.isExtractedToContextPreview,
++              let window = source.contentNode.view.window else { return nil }
++        let view = source.contentNode.view
++        let rect = source.contentRect.intersection(view.bounds).integral
++        guard !rect.isEmpty, rect.width.isFinite, rect.height.isFinite,
++              rect.width * rect.height <= 4_000_000 else { return nil }
++        let format = UIGraphicsImageRendererFormat()
++        format.scale = min(window.screen.scale, 2.0)
++        var didDraw = false
++        let image = UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
++            didDraw = view.drawHierarchy(in: view.bounds.offsetBy(dx: -rect.minX, dy: -rect.minY), afterScreenUpdates: false)
++        }
++        return didDraw ? image : nil
++    }
++
++    private func shareXGramMessageScreenshot(_ image: UIImage?) {
++        guard let image else {
++            let strings = self.presentationData.strings
++            self.present(textAlertController(context: self.context, title: nil, text: self.xgramMessageActionsUseRussian ? "Снимок сообщения недоступен." : "This message preview cannot be captured.", actions: [TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})]), in: .window(.root))
++            return
++        }
++        let share = UIActivityViewController(activityItems: [image], applicationActivities: nil)
++        if let sourceView = self.context.sharedContext.mainWindow?.hostView.containerView {
++            share.popoverPresentationController?.sourceView = sourceView
++            share.popoverPresentationController?.sourceRect = CGRect(x: sourceView.bounds.midX, y: sourceView.bounds.maxY - 1.0, width: 1.0, height: 1.0)
++        }
++        self.context.sharedContext.applicationBindings.presentNativeController(share)
++    }
++
++    private func canStageXGramRepeat(_ message: EngineRawMessage) -> Bool {
++        let state = self.presentationInterfaceState
++        guard state.mode == .standard(.default), !state.isNotAccessible,
++              state.subject?.isService != true, canSendMessagesToChat(state),
++              state.interfaceState.forwardMessageIds?.isEmpty != false, state.interfaceState.editMessage == nil,
++              state.isPremium || message.richText == nil else { return false }
++        return !message.media.contains(where: { $0 is TelegramMediaDice || $0 is TelegramMediaWidget || $0 is TelegramMediaPaidContent })
++    }
++
++    private func xgramRepeatMessage(_ id: EngineMessage.Id) {
++        self.withXGramMessage(id) { [weak self] current in
++            guard let self, self.canStageXGramRepeat(current) else { return }
++            let _ = self.presentVoiceMessageDiscardAlert(action: { [weak self] in
++                guard let self, self.canUseXGramMessageActions(current), self.canStageXGramRepeat(current) else { return }
++                let options = ChatInterfaceForwardOptionsState(hideNames: true, hideCaptions: false, unhideNamesOnCaptionChange: false)
++                self.updateChatPresentationInterfaceState(animated: true, interactive: true, { state in
++                    state.updatedInterfaceState { interfaceState in
++                        interfaceState.withUpdatedForwardMessageIds([current.id]).withUpdatedForwardOptionsState(options)
++                    }
++                })
++            })
++        }
++    }
++}
++
++private func xgramMessageActionIcon(_ name: String, theme: PresentationTheme) -> UIImage? {
++    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/\(name)"), color: theme.actionSheet.primaryTextColor)
++}
+diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
+index 51ea8df4..b357a99e 100644
+--- a/submodules/TelegramUI/Sources/ChatController.swift
++++ b/submodules/TelegramUI/Sources/ChatController.swift
+@@ -8967,6 +8967,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+             
+     func transformEnqueueMessages(_ messages: [EnqueueMessage], postpone: Bool = false) -> [EnqueueMessage] {
+         let silentPosting = self.presentationInterfaceState.interfaceState.silentPosting
++            || XGramSendPreferences.quietByDefault(accountId: self.context.account.id)
+         return transformEnqueueMessages(messages, silentPosting: silentPosting, postpone: postpone)
+     }
+     
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
-index 0a9ca111..3aa904f3 100644
+index 0a9ca111..9d727dbe 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
-@@ -168,6 +168,12 @@ func chatHistoryEntriesForView(
+@@ -6,6 +6,7 @@ import TemporaryCachedPeerDataManager
+ import Emoji
+ import AccountContext
+ import TelegramPresentationData
++import TelegramUIPreferences
+ import ChatHistoryEntry
+ import ChatMessageItemCommon
+ import TextFormat
+@@ -168,6 +169,12 @@ func chatHistoryEntriesForView(
          }
      }
      
@@ -6913,7 +8680,7 @@ index 0a9ca111..3aa904f3 100644
      var count = 0
      loop: for entry in view.entries {
          var message = entry.message.withAppliedEphemeralReplacementMessage()
-@@ -181,6 +187,11 @@ func chatHistoryEntriesForView(
+@@ -181,6 +188,11 @@ func chatHistoryEntriesForView(
          if pendingRemovedMessages.contains(message.id) {
              continue
          }
@@ -6925,6 +8692,24 @@ index 0a9ca111..3aa904f3 100644
          
          if case let .replyThread(replyThreadMessage) = location, replyThreadMessage.isForumPost {
              if isUndisplayedForumTopicRoot(message, location: location, additionalData: view.additionalData) {
+@@ -741,7 +753,7 @@ func chatHistoryEntriesForView(
+             }
+         }
+         
+-        if !dynamicAdMessages.isEmpty {
++        if !XGramAppearancePreferences.hideSponsoredMessages, !dynamicAdMessages.isEmpty {
+             assert(entries.sorted() == entries)
+             for message in dynamicAdMessages {
+                 entries.append(.MessageEntry(message, presentationData, false, nil, .none, ChatMessageEntryAttributes(rank: nil, isContact: false, contentTypeHint: .generic, updatingMedia: nil, isPlaying: false, isCentered: false, authorStoryStats: nil, displayContinueThreadFooter: false, pinToTop: false)))
+@@ -749,7 +761,7 @@ func chatHistoryEntriesForView(
+             entries.sort()
+         }
+ 
+-        if view.laterId == nil && !view.isLoading {
++        if !XGramAppearancePreferences.hideSponsoredMessages, view.laterId == nil && !view.isLoading {
+             if !entries.isEmpty, case let .MessageEntry(lastMessage, _, _, _, _, _) = entries[entries.count - 1], let message = adMessage {
+                 var nextAdMessageId: Int32 = 10000
+                 let updatedMessage = Message(
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 index 8ca5944c..ce89a393 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
@@ -6952,6 +8737,29 @@ index 8ca5944c..ce89a393 100644
              if !canRead {
                  return
              }
+diff --git a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
+index 43adb0dd..210ebeab 100644
+--- a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
++++ b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
+@@ -491,7 +491,7 @@ private func ephemeralReplacementContextMenuItems(chatPresentationInterfaceState
+     }
+ }
+ 
+-func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext, messages: [EngineRawMessage], controllerInteraction: ChatControllerInteraction?, selectAll: Bool, interfaceInteraction: ChatPanelInterfaceInteraction?, readStats: MessageReadStats? = nil, messageNode: ChatMessageItemView? = nil) -> Signal<ContextController.Items, NoError> {
++func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext, messages: [EngineRawMessage], controllerInteraction: ChatControllerInteraction?, selectAll: Bool, interfaceInteraction: ChatPanelInterfaceInteraction?, readStats: MessageReadStats? = nil, messageNode: ChatMessageItemView? = nil, additionalMessageActions: ((EngineRawMessage) -> [ContextMenuItem])? = nil) -> Signal<ContextController.Items, NoError> {
+     guard let interfaceInteraction = interfaceInteraction, let controllerInteraction = controllerInteraction else {
+         return .single(ContextController.Items(content: .list([])))
+     }
+@@ -1997,6 +1997,9 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+                     interfaceInteraction.forwardMessages(selectAll || isImage ? messages : [message])
+                     f(.dismissWithoutContent)
+                 })))
++                if !data.messageActions.isCopyProtected, !isEmbeddedMode, !isScheduled, messages.count == 1, let additionalMessageActions {
++                    actions.append(contentsOf: additionalMessageActions(message))
++                }
+             }
+         }
+         
 diff --git a/submodules/TelegramUI/Sources/NavigateToChatController.swift b/submodules/TelegramUI/Sources/NavigateToChatController.swift
 index 3d98946a..0aaf712a 100644
 --- a/submodules/TelegramUI/Sources/NavigateToChatController.swift
@@ -6974,3 +8782,118 @@ index 3d98946a..0aaf712a 100644
                      isFirst = false
                      continue
                  }
+diff --git a/submodules/TelegramUI/Sources/XGramStreamerShield.swift b/submodules/TelegramUI/Sources/XGramStreamerShield.swift
+new file mode 100644
+index 00000000..fd75cf38
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/XGramStreamerShield.swift
+@@ -0,0 +1,74 @@
++import Foundation
++import UIKit
++import ScreenCaptureDetection
++import SwiftSignalKit
++import TelegramUIPreferences
++
++final class XGramStreamerShield {
++    private weak var contentView: UIView?
++    private var cover: UIView?
++    private var captureObserver: Disposable?
++    private var preferenceObserver: NSObjectProtocol?
++    private var isCaptured = false
++
++    init(contentView: UIView) {
++        self.contentView = contentView
++        self.preferenceObserver = NotificationCenter.default.addObserver(
++            forName: XGramAppearancePreferences.streamerModeDidChange, object: nil, queue: .main
++        ) { [weak self] _ in
++            self?.setPreference()
++        }
++        self.setPreference()
++    }
++
++    deinit {
++        self.captureObserver?.dispose()
++        if let preferenceObserver {
++            NotificationCenter.default.removeObserver(preferenceObserver)
++        }
++    }
++
++    private func setPreference() {
++        if XGramAppearancePreferences.streamerMode {
++            if self.captureObserver == nil {
++                self.captureObserver = (screenRecordingActive() |> deliverOnMainQueue).startStrict(next: { [weak self] isCaptured in
++                    self?.isCaptured = isCaptured
++                    self?.updateCover()
++                })
++            }
++        } else {
++            self.captureObserver?.dispose()
++            self.captureObserver = nil
++            self.isCaptured = false
++            self.updateCover()
++        }
++    }
++
++    private func updateCover() {
++        guard XGramAppearancePreferences.streamerMode, self.isCaptured, let contentView = self.contentView else {
++            self.cover?.removeFromSuperview()
++            self.cover = nil
++            return
++        }
++        guard self.cover == nil else { return }
++
++        let cover = UIView(frame: contentView.bounds)
++        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        cover.backgroundColor = UIColor(red: 0.11, green: 0.04, blue: 0.08, alpha: 1.0)
++        cover.accessibilityViewIsModal = true
++        cover.layer.zPosition = 2000
++        let label = UILabel()
++        label.text = "XGram"
++        label.textColor = .white
++        label.font = .preferredFont(forTextStyle: .title1)
++        label.adjustsFontForContentSizeCategory = true
++        label.translatesAutoresizingMaskIntoConstraints = false
++        cover.addSubview(label)
++        NSLayoutConstraint.activate([
++            label.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
++            label.centerYAnchor.constraint(equalTo: cover.centerYAnchor)
++        ])
++        contentView.addSubview(cover)
++        self.cover = cover
++    }
++}
+diff --git a/submodules/TelegramUIPreferences/Sources/XGramAppearancePreferences.swift b/submodules/TelegramUIPreferences/Sources/XGramAppearancePreferences.swift
+new file mode 100644
+index 00000000..c2ffeb8b
+--- /dev/null
++++ b/submodules/TelegramUIPreferences/Sources/XGramAppearancePreferences.swift
+@@ -0,0 +1,29 @@
++import Foundation
++
++public enum XGramAppearancePreferences {
++    public static let streamerModeDidChange = Notification.Name("XGram.StreamerModeDidChange")
++
++    public static var hideStoryStrip: Bool {
++        get { UserDefaults.standard.bool(forKey: "XGram.hideStoryStrip") }
++        set { UserDefaults.standard.set(newValue, forKey: "XGram.hideStoryStrip") }
++    }
++
++    public static var showMessageSeconds: Bool {
++        get { UserDefaults.standard.bool(forKey: "XGram.showMessageSeconds") }
++        set { UserDefaults.standard.set(newValue, forKey: "XGram.showMessageSeconds") }
++    }
++
++    public static var streamerMode: Bool {
++        get { UserDefaults.standard.bool(forKey: "XGram.streamerMode") }
++        set {
++            guard self.streamerMode != newValue else { return }
++            UserDefaults.standard.set(newValue, forKey: "XGram.streamerMode")
++            NotificationCenter.default.post(name: self.streamerModeDidChange, object: nil)
++        }
++    }
++
++    public static var hideSponsoredMessages: Bool {
++        get { UserDefaults.standard.bool(forKey: "XGram.hideSponsoredMessages") }
++        set { UserDefaults.standard.set(newValue, forKey: "XGram.hideSponsoredMessages") }
++    }
++}
