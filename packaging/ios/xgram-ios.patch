@@ -7261,13 +7261,14 @@ index 12600a57..e239d165 100644
      }
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 00000000..6b0888cb
+index 00000000..b6fe113f
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,494 @@
 +import AccountContext
 +import Display
 +import Foundation
++import LocalizedPeerData
 +import SwiftSignalKit
 +import TelegramBaseController
 +import TelegramCore
@@ -7307,6 +7308,7 @@ index 00000000..6b0888cb
 +private let xgramAccountHubPageSize = 60
 +
 +private final class XGramAccountHubController: TelegramBaseController, UITableViewDelegate, UISearchBarDelegate {
++    private let accountContext: AccountContext
 +    private let tableView = UITableView(frame: .zero, style: .plain)
 +    private let searchBar = UISearchBar()
 +    private let actions = UIStackView()
@@ -7332,7 +7334,12 @@ index 00000000..6b0888cb
 +    private var isSelecting = false
 +    private var snapshotVersion = 0
 +
++    private var currentPresentationData: PresentationData {
++        return self.updatedPresentationData.0
++    }
++
 +    init(context: AccountContext) {
++        self.accountContext = context
 +        let presentationData = context.sharedContext.currentPresentationData.with { $0 }
 +        super.init(context: context, navigationBarPresentationData: NavigationBarPresentationData(presentationData: presentationData))
 +    }
@@ -7388,7 +7395,7 @@ index 00000000..6b0888cb
 +        }
 +
 +        self.applyTheme()
-+        self.themeDisposable = (self.context.sharedContext.presentationData
++        self.themeDisposable = (self.accountContext.sharedContext.presentationData
 +        |> deliverOnMainQueue).start(next: { [weak self] presentationData in
 +            guard let self else {
 +                return
@@ -7398,7 +7405,7 @@ index 00000000..6b0888cb
 +            self.updateSnapshot()
 +        })
 +
-+        let pages = combineLatest(self.context.sharedContext.activeAccountContexts, self.pageSize.get())
++        let pages = combineLatest(self.accountContext.sharedContext.activeAccountContexts, self.pageSize.get())
 +        |> deliverOnMainQueue
 +        |> mapToSignal { [weak self] state, count -> Signal<(Int, [XGramAccountHubPage]), NoError> in
 +            let accounts = state.accounts.sorted { $0.2 < $1.2 }
@@ -7533,7 +7540,7 @@ index 00000000..6b0888cb
 +
 +        self.loadMoreButton.isEnabled = self.requestedCount == self.displayedCount
 +        self.tableView.tableFooterView = self.canLoadMore ? self.loadMoreButton : nil
-+        self.emptyLabel.text = query.isEmpty ? self.presentationData.strings.ChatList_EmptyChatList : self.text("No matching chats", "Подходящих чатов нет")
++        self.emptyLabel.text = query.isEmpty ? self.currentPresentationData.strings.ChatList_EmptyChatList : self.text("No matching chats", "Подходящих чатов нет")
 +        self.emptyLabel.isHidden = !keys.isEmpty || self.isLoading || self.canLoadMore
 +        if keys.isEmpty && self.isLoading {
 +            self.activity.startAnimating()
@@ -7547,8 +7554,8 @@ index 00000000..6b0888cb
 +        guard let row = self.rows[key] else {
 +            return
 +        }
-+        let theme = self.presentationData.theme.list
-+        let archived = row.archived ? " · \(self.presentationData.strings.ChatList_ArchiveAction)" : ""
++        let theme = self.currentPresentationData.theme.list
++        let archived = row.archived ? " · \(self.currentPresentationData.strings.ChatList_ArchiveAction)" : ""
 +        let accountName = row.accountPeer?.compactDisplayTitle ?? self.text("Account", "Аккаунт")
 +        let account = "\(accountName) (\(row.accountPosition + 1))\(archived)"
 +        let preview = row.item.messages.first?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -7583,20 +7590,20 @@ index 00000000..6b0888cb
 +
 +    private func title(for row: XGramAccountHubRow) -> String {
 +        if row.key.peerId == self.accounts[row.key.accountId]?.account.peerId {
-+            return self.presentationData.strings.DialogList_SavedMessages
++            return self.currentPresentationData.strings.DialogList_SavedMessages
 +        }
 +        return row.item.renderedPeer.chatMainPeer?.compactDisplayTitle ?? row.item.renderedPeer.peer?.compactDisplayTitle ?? ""
 +    }
 +
 +    private func text(_ english: String, _ russian: String) -> String {
-+        return self.presentationData.strings.baseLanguageCode == "ru" ? russian : english
++        return self.currentPresentationData.strings.baseLanguageCode == "ru" ? russian : english
 +    }
 +
 +    private func applyTheme() {
-+        let theme = self.presentationData.theme.list
-+        let strings = self.presentationData.strings
++        let theme = self.currentPresentationData.theme.list
++        let strings = self.currentPresentationData.strings
 +        self.title = self.text("All Accounts", "Все аккаунты")
-+        self.statusBar.statusBarStyle = self.presentationData.theme.rootController.statusBarStyle.style
++        self.statusBar.statusBarStyle = self.currentPresentationData.theme.rootController.statusBarStyle.style
 +        self.displayNode.backgroundColor = theme.plainBackgroundColor
 +        self.searchBar.placeholder = strings.Common_Search
 +        self.searchBar.searchTextField.textColor = theme.itemPrimaryTextColor
@@ -7618,7 +7625,7 @@ index 00000000..6b0888cb
 +
 +    private func updateActions() {
 +        self.navigationItem.rightBarButtonItem = UIBarButtonItem(
-+            title: self.isSelecting ? self.presentationData.strings.Common_Done : self.presentationData.strings.Common_Edit,
++            title: self.isSelecting ? self.currentPresentationData.strings.Common_Done : self.currentPresentationData.strings.Common_Edit,
 +            style: .plain,
 +            target: self,
 +            action: #selector(self.toggleSelection)
@@ -7723,7 +7730,7 @@ index 00000000..6b0888cb
 +
 +    @objc private func confirmDeleteSelected() {
 +        let eligible = self.selection.filter(self.canDeleteForBoth)
-+        let strings = self.presentationData.strings
++        let strings = self.currentPresentationData.strings
 +        if eligible.isEmpty {
 +            let alert = UIAlertController(title: strings.ChatList_DeleteChat, message: self.text("Telegram does not allow deleting the selected chats for both sides.", "Telegram не разрешает удалить выбранные чаты у обеих сторон."), preferredStyle: .alert)
 +            alert.addAction(UIAlertAction(title: strings.Common_OK, style: .cancel))
