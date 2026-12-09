@@ -1,0 +1,76 @@
+name: Build XGram for AltStore Classic
+
+on:
+  push:
+    branches:
+      - build/xgram-ios-classic
+
+permissions:
+  contents: read
+
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 360
+    steps:
+      - name: Check out the build recipe
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check out the pinned iOS client
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: TelegramMessenger/Telegram-iOS
+          ref: 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+          path: telegram-ios
+          persist-credentials: false
+      - name: Apply the XGram changes and select Xcode
+        working-directory: telegram-ios
+        shell: bash
+        run: |
+          git apply --check --binary "$GITHUB_WORKSPACE/packaging/ios/xgram-ios.patch"
+          git apply --binary "$GITHUB_WORKSPACE/packaging/ios/xgram-ios.patch"
+          xcode_version=$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')
+          sudo xcode-select --switch "/Applications/Xcode_${xcode_version}.app/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          df -h "$RUNNER_TEMP"
+      - name: Reclaim temporary runner disk space
+        shell: bash
+        run: |
+          free_kib=$(df -Pk "$RUNNER_TEMP" | awk 'NR == 2 { print $4 }')
+          if (( free_kib < 40 * 1024 * 1024 )); then
+            selected_xcode=$(xcode-select --print-path)
+            for unused_xcode in /Applications/Xcode_27.app /Applications/Xcode_27.2.app; do
+              if [[ "$selected_xcode" != "$unused_xcode/Contents/Developer" && -d "$unused_xcode" && ! -L "$unused_xcode" ]]; then
+                sudo rm -rf -- "$unused_xcode"
+              fi
+            done
+            xcrun simctl runtime delete all || true
+            df -h "$RUNNER_TEMP"
+          fi
+      - name: Check out pinned native dependencies
+        working-directory: telegram-ios
+        shell: bash
+        run: |
+          git submodule init
+          git config submodule.submodules/TgVoipWebrtc/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          git submodule update --init --recursive --depth 1 --jobs 4
+      - name: Build and verify the arm64 device IPA
+        working-directory: telegram-ios
+        env:
+          TELEGRAM_API_ID: ${{ secrets.XGRAM_IOS_TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.XGRAM_IOS_TELEGRAM_API_HASH }}
+        shell: bash
+        run: |
+          python3 -B -m unittest discover -s build-system/xgram -p 'test_*.py'
+          python3 -B build-system/xgram/build_ipa.py --build-number "$GITHUB_RUN_NUMBER"
+          shasum -a 256 build/xgram/XGram.ipa
+      - name: Save the device IPA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: XGram-iOS-AltStore-Classic
+          path: telegram-ios/build/xgram/XGram.ipa
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
