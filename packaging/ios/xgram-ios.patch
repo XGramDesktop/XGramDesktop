@@ -6648,14 +6648,15 @@ index b692e0af..217159fd 100644
  "NSLocationAlwaysUsageDescription" = "친구에게 회원님의 위치를 전송할 경우 위치를 지도에 표시하기 위해 텔레그램이 위치 정보에 접근할 수 있어야 합니다. 애플워치에 위치 전송을 위해서도 필요합니다.";
 diff --git a/build-system/xgram/altstore.bazelrc b/build-system/xgram/altstore.bazelrc
 new file mode 100644
-index 00000000..f250d7fc
+index 00000000..f79d0fa9
 --- /dev/null
 +++ b/build-system/xgram/altstore.bazelrc
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,11 @@
 +# Use the flags already supported by Telegram/BUILD and the pinned rules_apple.
 +build --//Telegram:disableProvisioningProfiles
 +build --//Telegram:disableExtensions
 +build --features=disable_legacy_signing
++build --keep_going
 +# The generated BuildConfig object contains the application's API credentials.
 +build --remote_cache=
 +build --remote_executor=
@@ -7154,7 +7155,7 @@ index 0d32e747..ec874409 100644
                          switch search {
                          case .recentPeers:
 diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
-index 044aa755..88294139 100644
+index 044aa755..ae6cce4d 100644
 --- a/submodules/ChatListUI/Sources/ChatListController.swift
 +++ b/submodules/ChatListUI/Sources/ChatListController.swift
 @@ -101,6 +101,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
@@ -7231,6 +7232,19 @@ index 044aa755..88294139 100644
      override public func updateNavigationBarLayout(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
          super.updateNavigationBarLayout(layout, transition: transition)
      }
+@@ -3948,9 +3971,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+         self.filterDisposable.set((combineLatest(queue: .mainQueue(),
+             filterItems,
+             self.context.account.postbox.peerView(id: self.context.account.peerId),
+-            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false))
++            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false)),
++            XGramAppearancePreferences.hideChatFolderBadgesSignal
+         )
+-        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, peerView, limits in
++        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, peerView, limits, _ in
+             guard let strongSelf = self else {
+                 return
+             }
 diff --git a/submodules/ChatListUI/Sources/ChatListControllerNode.swift b/submodules/ChatListUI/Sources/ChatListControllerNode.swift
 index 12600a57..e239d165 100644
 --- a/submodules/ChatListUI/Sources/ChatListControllerNode.swift
@@ -9504,10 +9518,10 @@ index 00000000..da41091f
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 00000000..42f643e6
+index 00000000..1c3a9856
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,273 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -9539,6 +9553,8 @@ index 00000000..42f643e6
 +    case hideSponsoredMessages
 +    case hideSimilarChannelSuggestions
 +    case hideSimilarChannelsTab
++    case hideDefaultGreetingStickers
++    case hideChatFolderBadges
 +    case quietSends
 +    case channel
 +    case chat
@@ -9646,7 +9662,9 @@ index 00000000..42f643e6
 +            XGramSettingsEntry(section: 4, stableId: 53, title: russian ? "Скрывать рекламу в чатах" : "Hide sponsored messages in chats", content: .toggle(XGramAppearancePreferences.hideSponsoredMessages), command: .hideSponsoredMessages),
 +            XGramSettingsEntry(section: 4, stableId: 54, title: russian ? "Оформление чатов" : "Chat appearance", content: .disclosure(label: nil), command: .appearance),
 +            XGramSettingsEntry(section: 5, stableId: 60, title: russian ? "Скрывать похожие каналы в чатах" : "Hide similar channels in chats", content: .toggle(XGramAppearancePreferences.hideSimilarChannelSuggestions), command: .hideSimilarChannelSuggestions),
-+            XGramSettingsEntry(section: 5, stableId: 61, title: russian ? "Скрывать вкладку похожих каналов" : "Hide the Similar Channels tab", content: .toggle(XGramAppearancePreferences.hideSimilarChannelsTab), command: .hideSimilarChannelsTab)
++            XGramSettingsEntry(section: 5, stableId: 61, title: russian ? "Скрывать вкладку похожих каналов" : "Hide the Similar Channels tab", content: .toggle(XGramAppearancePreferences.hideSimilarChannelsTab), command: .hideSimilarChannelsTab),
++            XGramSettingsEntry(section: 5, stableId: 62, title: russian ? "Скрывать стандартные стикеры приветствия" : "Hide default greeting stickers", content: .toggle(XGramAppearancePreferences.hideDefaultGreetingStickers), command: .hideDefaultGreetingStickers),
++            XGramSettingsEntry(section: 5, stableId: 63, title: russian ? "Скрывать счётчики папок" : "Hide folder unread badges", content: .toggle(XGramAppearancePreferences.hideChatFolderBadges), command: .hideChatFolderBadges)
 +        ]
 +        let controller = ItemListControllerState(presentationData: data, title: .text("XGram"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: strings.Common_Back))
 +        return (controller, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: true), dispatch))
@@ -9750,6 +9768,16 @@ index 00000000..42f643e6
 +        case .hideSimilarChannelsTab:
 +            if let value {
 +                XGramAppearancePreferences.hideSimilarChannelsTab = value
++                refresh()
++            }
++        case .hideDefaultGreetingStickers:
++            if let value {
++                XGramAppearancePreferences.hideDefaultGreetingStickers = value
++                refresh()
++            }
++        case .hideChatFolderBadges:
++            if let value {
++                XGramAppearancePreferences.hideChatFolderBadges = value
 +                refresh()
 +            }
 +        case .quietSends:
@@ -11305,6 +11333,40 @@ index 514c01b9..8055245f 100644
 +        }
 +    }
  }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatEmptyNode/BUILD b/submodules/TelegramUI/Components/Chat/ChatEmptyNode/BUILD
+index cb03992e..56ce0808 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatEmptyNode/BUILD
++++ b/submodules/TelegramUI/Components/Chat/ChatEmptyNode/BUILD
+@@ -17,6 +17,7 @@ swift_library(
+         "//submodules/SSignalKit/SwiftSignalKit",
+         "//submodules/TelegramCore",
+         "//submodules/TelegramPresentationData",
++        "//submodules/TelegramUIPreferences",
+         "//submodules/AppBundle",
+         "//submodules/LocalizedPeerData",
+         "//submodules/TelegramStringFormatting",
+diff --git a/submodules/TelegramUI/Components/Chat/ChatEmptyNode/Sources/ChatEmptyNode.swift b/submodules/TelegramUI/Components/Chat/ChatEmptyNode/Sources/ChatEmptyNode.swift
+index ac7f54bb..5b17fa5a 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatEmptyNode/Sources/ChatEmptyNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatEmptyNode/Sources/ChatEmptyNode.swift
+@@ -5,6 +5,7 @@ import Display
+ import SwiftSignalKit
+ import TelegramCore
+ import TelegramPresentationData
++import TelegramUIPreferences
+ import AppBundle
+ import LocalizedPeerData
+ import TelegramStringFormatting
+@@ -1680,7 +1681,8 @@ public final class ChatEmptyNode: ASDisplayNode {
+                     } else if interfaceState.isPremiumRequiredForMessaging {
+                         contentType = .premiumRequired
+                     } else {
+-                        if peer.isDeleted || peer.botInfo != nil || peer.flags.contains(.isSupport) || peer.isScam || interfaceState.peerIsBlocked {
++                        let hideStandardGreeting = interfaceState.businessIntro == nil && XGramAppearancePreferences.hideDefaultGreetingStickers
++                        if hideStandardGreeting || peer.isDeleted || peer.botInfo != nil || peer.flags.contains(.isSupport) || peer.isScam || interfaceState.peerIsBlocked {
+                             contentType = .regular
+                         } else {
+                             contentType = .greeting
 diff --git a/submodules/TelegramUI/Components/Chat/ChatLoadingNode/Sources/ChatLoadingNode.swift b/submodules/TelegramUI/Components/Chat/ChatLoadingNode/Sources/ChatLoadingNode.swift
 index 727bb350..5d58274b 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatLoadingNode/Sources/ChatLoadingNode.swift
@@ -11907,6 +11969,51 @@ index 846c1f22..4c53d9e2 100644
                      if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
                          dateReactionsAndPeers = ([], [])
                      }
+diff --git a/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/BUILD b/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/BUILD
+index d5a45624..a48b1634 100644
+--- a/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/BUILD
++++ b/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/BUILD
+@@ -14,6 +14,7 @@ swift_library(
+         "//submodules/Display",
+         "//submodules/TelegramCore",
+         "//submodules/TelegramPresentationData",
++        "//submodules/TelegramUIPreferences",
+         "//submodules/TelegramUI/Components/TextNodeWithEntities",
+         "//submodules/AccountContext",
+         "//submodules/ComponentFlow",
+diff --git a/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/Sources/ChatListFilterTabContainerNode.swift b/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/Sources/ChatListFilterTabContainerNode.swift
+index 859cc937..ca8abe89 100644
+--- a/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/Sources/ChatListFilterTabContainerNode.swift
++++ b/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/Sources/ChatListFilterTabContainerNode.swift
+@@ -4,6 +4,7 @@ import AsyncDisplayKit
+ import Display
+ import TelegramCore
+ import TelegramPresentationData
++import TelegramUIPreferences
+ import TextNodeWithEntities
+ import AccountContext
+ import GlassBackgroundComponent
+@@ -796,17 +797,18 @@ public final class ChatListFilterTabContainerNode: ASDisplayNode {
+                 })
+                 self.itemNodes[filter.id] = itemNode
+             }
++            let hideBadge = XGramAppearancePreferences.hideChatFolderBadges
+             let unreadCount: Int
+             let unreadHasUnmuted: Bool
+             var isNoFilter = false
+             var isDisabled = false
+             switch filter {
+             case let .all(count):
+-                unreadCount = count
++                unreadCount = hideBadge ? 0 : count
+                 unreadHasUnmuted = true
+                 isNoFilter = true
+             case let .filter(_, _, unread):
+-                unreadCount = unread.value
++                unreadCount = hideBadge ? 0 : unread.value
+                 unreadHasUnmuted = unread.hasUnmuted
+                 
+                 if let filtersLimit = filtersLimit {
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderHost.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderHost.swift
 index 24871c7b..2cda2ce1 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderHost.swift
@@ -11987,6 +12094,40 @@ index 2166c081..13de7d39 100644
          // A pending delete is sent the moment the user opens a chat, switches tab or pops the screen (CLC:2728-2736).
          self.dismissAllUndoControllers()
          self.lifecycle.featuredFiltersDisposable.set(nil)
+diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift
+index 6f76a9ca..a0e07ed6 100644
+--- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift
++++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift
+@@ -5,6 +5,7 @@ import SwiftSignalKit
+ import ComponentFlow
+ import TelegramCore
+ import TelegramPresentationData
++import TelegramUIPreferences
+ import AccountContext
+ import ChatListUI
+ import ChatListFilterTabContainerNode
+@@ -43,9 +44,10 @@ extension ChatListV2Screen {
+         return (combineLatest(queue: .mainQueue(),
+             filterItems,
+             self.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: accountPeerId)),
+-            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false))
++            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false)),
++            XGramAppearancePreferences.hideChatFolderBadgesSignal
+         )
+-        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, accountPeer, limits in
++        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, accountPeer, limits, _ in
+             guard let self else {
+                 return
+             }
+@@ -260,7 +262,7 @@ extension ChatListV2Screen {
+                 case let .filter(idValue, text, unread):
+                     id = AnyHashable(idValue)
+                     title = HorizontalTabsComponent.Tab.Title(text: text.text, entities: text.entities, enableAnimations: text.enableAnimations)
+-                    if unread.value != 0 {
++                    if !XGramAppearancePreferences.hideChatFolderBadges && unread.value != 0 {
+                         badge = HorizontalTabsComponent.Tab.Badge(title: "\(unread.value)", isAccent: unread.hasUnmuted)
+                         accessibilityValue = presentationData.strings.VoiceOver_Chat_UnreadMessages(Int32(clamping: unread.value))
+                     }
 diff --git a/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftMessageBubbleBackground.swift b/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftMessageBubbleBackground.swift
 index cec87404..934b8c03 100644
 --- a/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftMessageBubbleBackground.swift
@@ -13436,10 +13577,10 @@ index 00000000..fd75cf38
 +}
 diff --git a/submodules/TelegramUIPreferences/Sources/XGramAppearancePreferences.swift b/submodules/TelegramUIPreferences/Sources/XGramAppearancePreferences.swift
 new file mode 100644
-index 00000000..177736cf
+index 00000000..b23c0f1d
 --- /dev/null
 +++ b/submodules/TelegramUIPreferences/Sources/XGramAppearancePreferences.swift
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,83 @@
 +import Foundation
 +import SwiftSignalKit
 +
@@ -13450,6 +13591,9 @@ index 00000000..177736cf
 +    )
 +    private static let similarChannelsTab = ValuePromise<Bool>(
 +        UserDefaults.standard.bool(forKey: "XGram.hideSimilarChannelsTab"), ignoreRepeated: true
++    )
++    private static let chatFolderBadges = ValuePromise<Bool>(
++        UserDefaults.standard.bool(forKey: "XGram.hideChatFolderBadges"), ignoreRepeated: true
 +    )
 +
 +    public static var hideStoryStrip: Bool {
@@ -13474,6 +13618,24 @@ index 00000000..177736cf
 +    public static var hideSponsoredMessages: Bool {
 +        get { UserDefaults.standard.bool(forKey: "XGram.hideSponsoredMessages") }
 +        set { UserDefaults.standard.set(newValue, forKey: "XGram.hideSponsoredMessages") }
++    }
++
++    public static var hideDefaultGreetingStickers: Bool {
++        get { UserDefaults.standard.bool(forKey: "XGram.hideDefaultGreetingStickers") }
++        set { UserDefaults.standard.set(newValue, forKey: "XGram.hideDefaultGreetingStickers") }
++    }
++
++    public static var hideChatFolderBadges: Bool {
++        get { UserDefaults.standard.bool(forKey: "XGram.hideChatFolderBadges") }
++        set {
++            let changes = self.chatFolderBadges
++            UserDefaults.standard.set(newValue, forKey: "XGram.hideChatFolderBadges")
++            changes.set(newValue)
++        }
++    }
++
++    public static var hideChatFolderBadgesSignal: Signal<Bool, NoError> {
++        return self.chatFolderBadges.get()
 +    }
 +
 +    public static var hideSimilarChannelSuggestions: Bool {
