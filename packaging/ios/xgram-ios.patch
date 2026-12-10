@@ -14098,7 +14098,7 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..f5efc42490512f49ece929adc4040d33
                  topMessageReactions(context: self.context, message: topMessage, subPeerId: self.chatLocation.threadId.flatMap(EnginePeer.Id.init), ignoreDefault: canBypassReactionRestrictions),
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..2f42475c3ec80800e8d4125a6381fcfaf9479529
+index 0000000000000000000000000000000000000000..63f4ec989efc1355b8c490db4ca8e44b722f3cbc
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
 @@ -0,0 +1,259 @@
@@ -14168,7 +14168,7 @@ index 0000000000000000000000000000000000000000..2f42475c3ec80800e8d4125a6381fcfa
 +        ]
 +
 +        if hasPreviousEdits {
-+            items.append(.action(ContextMenuActionItem(text: isRussian ? "История изменений" : "Edit History", icon: { theme in
++            items.append(.action(ContextMenuActionItem(text: isRussian ? "История правок" : "Edit History", icon: { theme in
 +                xgramMessageActionIcon("Info", theme: theme)
 +            }, action: { [weak self] menu, _ in
 +                menu?.dismiss(completion: { [weak self] in
@@ -14363,7 +14363,7 @@ index 0000000000000000000000000000000000000000..2f42475c3ec80800e8d4125a6381fcfa
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..22480128da56e727bdf47bfa1c03d7470eededee
+index 0000000000000000000000000000000000000000..2eee8ad91ba63fb948db84b4ab7352ec52800760
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
 @@ -0,0 +1,199 @@
@@ -14559,7 +14559,7 @@ index 0000000000000000000000000000000000000000..22480128da56e727bdf47bfa1c03d747
 +            let preview = message.text.split(whereSeparator: \.isNewline).first.map { String($0.prefix(160)) } ?? message.attachment?.fileName ?? ""
 +            return XGramPreviousEditEntry(message: message, position: position, overview: formatter.string(from: date), caption: preview)
 +        }
-+        let controller = ItemListControllerState(presentationData: data, title: .text(russian ? "История изменений" : "Edit History"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back))
++        let controller = ItemListControllerState(presentationData: data, title: .text(russian ? "История правок" : "Edit History"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back))
 +        return (controller, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: false), open))
 +    }
 +    let controller = ItemListController(context: context, state: state)
@@ -14726,7 +14726,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..de2d8e543e713d6199a6917ae52920be
          return (entries.reversed(), currentState)
      } else {
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
-index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..3f7d8f90a81ab26834c2ed4fb98f9ee7bee841c7 100644
+index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..9177006e7f718a0850d47804f554bf85c27dd6a5 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 @@ -282,6 +282,8 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
@@ -14747,12 +14747,28 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..3f7d8f90a81ab26834c2ed4fb98f9ee7
              case let .ChatInfoEntry(data, presentationData):
                  let item: ListViewItem
                  switch data {
-@@ -2137,6 +2141,22 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -517,6 +521,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+ 
+     private let listView: ChatHistoryListViewBackend
+     public let rotated: Bool
++    private let isChatPreview: Bool
+     // Which backend `makeListView` actually chose. Read by the chat layer for the few behaviors that
+     // are deliberately CoreList-only; re-deriving the policy at those sites would silently drift from
+     // this one the next time the default moves (it already did once, when CoreList became the default
+@@ -1092,6 +1097,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+         self.selectedMessages = selectedMessages
+         self.messageTransitionNode = messageTransitionNode
+         self.mode = mode
++        self.isChatPreview = isChatPreview
+         
+         if let data = context.currentAppConfiguration.with({ $0 }).data {
+             if let _ = data["ios_killswitch_disable_unread_alignment"] {
+@@ -2137,6 +2143,22 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
          )
          
          let contentSettings = self.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ContentSettings())
 +        let archivedDeletedMessages: Signal<[XGramArchivedMessage], NoError>
-+        if rotated, !isChatPreview, case .bubbles = mode, case .default = source, tag == nil,
++        if rotated, !self.isChatPreview, case .bubbles = mode, case .default = source, tag == nil,
 +           subject?.isService != true, let peerId = chatLocation.peerId, peerId.namespace != Namespaces.Peer.SecretChat {
 +            let threadId = chatLocation.threadId
 +            archivedDeletedMessages = .single([])
@@ -14770,7 +14786,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..3f7d8f90a81ab26834c2ed4fb98f9ee7
          
          let maxReadStoryId: Signal<Int32?, NoError>
          if let peerId = self.chatLocation.peerId, peerId.namespace == Namespaces.Peer.CloudUser {
-@@ -2158,7 +2178,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2158,7 +2180,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
          
          let recommendedChannels: Signal<RecommendedChannels?, NoError>
          if let peerId = self.chatLocation.peerId, peerId.namespace == Namespaces.Peer.CloudChannel {
@@ -14783,7 +14799,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..3f7d8f90a81ab26834c2ed4fb98f9ee7
          } else {
              recommendedChannels = .single(nil)
          }
-@@ -2244,10 +2268,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2244,10 +2270,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
              audioTranscriptionTrial |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_audioTranscriptionTrial"),
              chatThemes |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_chatThemes"),
              deviceContactsNumbers |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_deviceContactsNumbers"),
@@ -14797,7 +14813,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..3f7d8f90a81ab26834c2ed4fb98f9ee7
              
              if measure_isFirstTime {
                  measure_isFirstTime = false
-@@ -2572,7 +2597,10 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2572,7 +2599,10 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                      adMessage: allAdMessages.fixed,
                      dynamicAdMessages: allAdMessages.opportunistic,
                      isMusicPlaylist: isMusicPlaylist,
@@ -14809,7 +14825,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..3f7d8f90a81ab26834c2ed4fb98f9ee7
                  )
                  let lastHeaderId = filteredEntries.last.flatMap { listMessageDateHeaderId(timestamp: $0.index.timestamp) } ?? 0
                  let processedView = ChatHistoryView(originalView: view, filteredEntries: filteredEntries, associatedData: associatedData, lastHeaderId: lastHeaderId, id: id, locationInput: update.2, ignoreMessagesInTimestampRange: update.3, ignoreMessageIds: update.4)
-@@ -2869,12 +2897,20 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2869,12 +2899,20 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
      
      private func beginReadHistoryManagement() {
          let previousMaxIncomingMessageIndexByNamespace = Atomic<[MessageId.Namespace: MessageIndex]>(value: [:])
