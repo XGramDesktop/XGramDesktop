@@ -6741,6 +6741,67 @@ index b692e0af6cf3a6e06a55c536cae9cbcc57a9e945..217159fd7503c9b0ca5afc037cc24596
  "NSContactsUsageDescription" = "Telegram will continuously upload your contacts to its heavily encrypted cloud servers to let you connect with your friends across all your devices.";
  "NSLocationWhenInUseUsageDescription" = "친구에게 회원님의 위치를 전송할 경우 위치를 지도에 표시하기 위해 텔레그램이 위치 정보에 접근할 수 있어야 합니다.";
  "NSLocationAlwaysUsageDescription" = "친구에게 회원님의 위치를 전송할 경우 위치를 지도에 표시하기 위해 텔레그램이 위치 정보에 접근할 수 있어야 합니다. 애플워치에 위치 전송을 위해서도 필요합니다.";
+diff --git a/build-system/xgram/ArchiveMediaChecks.swift b/build-system/xgram/ArchiveMediaChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..9122b800efadfb837829e6ff49343845ae65156b
+--- /dev/null
++++ b/build-system/xgram/ArchiveMediaChecks.swift
+@@ -0,0 +1,55 @@
++import CoreGraphics
++import Foundation
++import SwiftSignalKit
++
++@main
++struct ArchiveMediaChecks {
++    private static func check(_ signal: Signal<CGImage?, NoError>, name: String) {
++        let finished = DispatchSemaphore(value: 0)
++        var received = 0
++        let request = signal.start(next: { image in
++            guard let image, image.width > 0, image.height > 0, max(image.width, image.height) <= 720 else {
++                fatalError("Missing or invalid frame for \(name)")
++            }
++            received += 1
++        }, completed: {
++            finished.signal()
++        })
++        defer { request.dispose() }
++        precondition(finished.wait(timeout: .now() + 15.0) == .success, "Timed out on \(name)")
++        precondition(received == 1, "Completion overtook decoding for \(name)")
++    }
++
++    static func main() throws {
++        for path in [
++            "submodules/LegacyComponents/Resources/LegacyComponentsResources.bundle/CameraPlaceholder.jpg",
++            "Telegram/WatchApp/Assets/SampleStickers/sticker_raster.webp"
++        ] {
++            let input = try Data(contentsOf: URL(fileURLWithPath: path))
++            for _ in 0 ..< 12 {
++                let signal = Signal<Data, NoError>.single(input)
++                |> deliverOn(xgramArchivePreviewQueue)
++                |> mapToSignal { data -> Signal<CGImage?, NoError> in
++                    Thread.sleep(forTimeInterval: 0.01)
++                    return .single(xgramArchiveImageThumbnail(data))
++                }
++                check(signal, name: path)
++            }
++        }
++        for file in ["test2.mp4", "test3.mp4"] {
++            let url = URL(fileURLWithPath: "Tests/CallUITest/Resources/" + file)
++            let signal = Signal<URL, NoError>.single(url)
++            |> deliverOn(xgramArchivePreviewQueue)
++            |> mapToSignal { xgramArchiveVideoPoster(url: $0) }
++            check(signal, name: file)
++        }
++        let landscape = CGSize(width: 640.0, height: 480.0)
++        let regular = xgramArchiveMediaSize(contentWidth: 350.0, dimensions: landscape, isRoundVideo: false)
++        precondition(regular == CGSize(width: 260.0, height: 195.0))
++        for width: CGFloat in [100.0, 212.0, 320.0, 600.0] {
++            let round = xgramArchiveMediaSize(contentWidth: width, dimensions: landscape, isRoundVideo: true)
++            precondition(round.width == round.height && round.width <= width && round.width <= 212.0)
++        }
++        print("Archive media checks passed: 24 JPEG/WebP decodes, 2 MP4 posters and 5 layout cases")
++    }
++}
 diff --git a/build-system/xgram/altstore.bazelrc b/build-system/xgram/altstore.bazelrc
 new file mode 100644
 index 0000000000000000000000000000000000000000..f79d0fa96b169329beecc9e3ee1d7c8d5099a347
@@ -6909,6 +6970,42 @@ index 0000000000000000000000000000000000000000..8ab8831607376f1406294f7235e864b3
 +
 +if __name__ == "__main__":
 +    main()
+diff --git a/build-system/xgram/test_archive_media.py b/build-system/xgram/test_archive_media.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..100d6fb4cb6460518a7911c67290ca11eb647ecb
+--- /dev/null
++++ b/build-system/xgram/test_archive_media.py
+@@ -0,0 +1,30 @@
++import platform
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++@unittest.skipUnless(sys.platform == "darwin", "Requires macOS ImageIO and AVFoundation")
++class ArchiveMediaTests(unittest.TestCase):
++    def test_native_decoder_delivery_and_video_layout(self):
++        with tempfile.TemporaryDirectory() as output:
++            build = Path(output)
++            compiler = ["xcrun", "swiftc", "-swift-version", "5", "-target", f"{platform.machine()}-apple-macosx13.0"]
++            signals = sorted((ROOT / "submodules/SSignalKit/SwiftSignalKit/Source").glob("*.swift"))
++            subprocess.run([
++                *compiler, "-emit-module", "-emit-library", "-static", "-module-name", "SwiftSignalKit",
++                "-emit-module-path", build / "SwiftSignalKit.swiftmodule",
++                "-o", build / "libSwiftSignalKit.a", *signals
++            ], cwd=ROOT, check=True, timeout=180)
++            executable = build / "ArchiveMediaChecks"
++            subprocess.run([
++                *compiler, "-I", build, "-L", build, "-lSwiftSignalKit",
++                "submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift",
++                "build-system/xgram/ArchiveMediaChecks.swift", "-o", executable
++            ], cwd=ROOT, check=True, timeout=120)
++            subprocess.run([executable], cwd=ROOT, check=True, timeout=60)
 diff --git a/build-system/xgram/test_build_ipa.py b/build-system/xgram/test_build_ipa.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..e252a31e31d66eba33b69c39a0daa95f791a8393
@@ -10865,10 +10962,10 @@ index 0000000000000000000000000000000000000000..50ddb702c820c76c5b8c63a46e3fc25b
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..38315bfd0821490d279d81d2ad80920d52787de7
+index 0000000000000000000000000000000000000000..fa4287285d74fade9d1077be9053a7f5cd8676b9
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
-@@ -0,0 +1,560 @@
+@@ -0,0 +1,586 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -10908,10 +11005,16 @@ index 0000000000000000000000000000000000000000..38315bfd0821490d279d81d2ad80920d
 +            case videoWebM
 +        }
 +
++        public enum Video: String, Codable, Equatable {
++            case regular
++            case round
++        }
++
 +        public let fileName: String
 +        public let mimeType: String
 +        public let byteCount: Int
 +        public let sticker: Sticker?
++        public let video: Video?
 +        public let pixelWidth: Int32?
 +        public let pixelHeight: Int32?
 +        public let isThumbnail: Bool?
@@ -10919,7 +11022,7 @@ index 0000000000000000000000000000000000000000..38315bfd0821490d279d81d2ad80920d
 +        fileprivate func withByteCount(_ byteCount: Int) -> Attachment {
 +            return Attachment(
 +                fileName: self.fileName, mimeType: self.mimeType, byteCount: byteCount,
-+                sticker: self.sticker, pixelWidth: self.pixelWidth, pixelHeight: self.pixelHeight,
++                sticker: self.sticker, video: self.video, pixelWidth: self.pixelWidth, pixelHeight: self.pixelHeight,
 +                isThumbnail: self.isThumbnail
 +            )
 +        }
@@ -11056,6 +11159,7 @@ index 0000000000000000000000000000000000000000..38315bfd0821490d279d81d2ad80920d
 +        let fileName: String
 +        let mimeType: String
 +        let sticker: XGramArchivedMessage.Attachment.Sticker?
++        let video: XGramArchivedMessage.Attachment.Video?
 +        let reference: AnyMediaReference
 +        let contentType: MediaResourceUserContentType?
 +
@@ -11073,17 +11177,31 @@ index 0000000000000000000000000000000000000000..38315bfd0821490d279d81d2ad80920d
 +                sticker = nil
 +            }
 +
++            if sticker == nil && (file.isVideo || mime.hasPrefix("video/")) {
++                video = file.isInstantVideo ? .round : .regular
++            } else {
++                video = nil
++            }
++            let hasPreview = isImage || sticker != nil || video != nil
 +            resources = [(file.resource, xgramArchiveFileDimensions(file))]
-+            previews = (isImage || sticker != nil) ? file.previewRepresentations.reversed().map { ($0.resource, $0.dimensions) } : []
-+            embeddedPreview = (isImage || sticker != nil) ? file.immediateThumbnailData : nil
++            previews = hasPreview ? file.previewRepresentations.reversed().map { ($0.resource, $0.dimensions) } : []
++            embeddedPreview = hasPreview ? file.immediateThumbnailData : nil
 +            mimeType = file.mimeType
-+            fileName = file.fileName ?? (sticker == .staticImage ? "Sticker.webp" : "Attachment")
++            if let video, mime == "video/mp4", file.fileName?.isEmpty != false {
++                fileName = video == .round ? "VideoMessage.mp4" : "Video.mp4"
++            } else {
++                fileName = file.fileName ?? (sticker == .staticImage ? "Sticker.webp" : "Attachment")
++            }
 +            if sticker != nil, case let .stickerPack(pack, _) = stickerPackFileReference(file) {
 +                reference = .stickerPack(stickerPack: pack, media: file)
 +            } else {
 +                reference = .message(message: MessageReference(message), media: file)
 +            }
-+            contentType = sticker != nil ? .sticker : (isImage ? .image : nil)
++            if let video {
++                contentType = video == .round ? .audioVideoMessage : .video
++            } else {
++                contentType = sticker != nil ? .sticker : (isImage ? .image : nil)
++            }
 +        } else if let image = item as? TelegramMediaImage {
 +            resources = image.representations.reversed().map { ($0.resource, $0.dimensions) }
 +            previews = []
@@ -11091,6 +11209,7 @@ index 0000000000000000000000000000000000000000..38315bfd0821490d279d81d2ad80920d
 +            mimeType = "image/jpeg"
 +            fileName = "Photo.jpg"
 +            sticker = nil
++            video = nil
 +            reference = .message(message: MessageReference(message), media: image)
 +            contentType = .image
 +        } else {
@@ -11098,9 +11217,10 @@ index 0000000000000000000000000000000000000000..38315bfd0821490d279d81d2ad80920d
 +        }
 +
 +        func makeAttachment(byteCount: Int, dimensions: PixelDimensions?, previewMime: String? = nil) -> XGramArchivedMessage.Attachment {
++            let previewName = video != nil ? "VideoPreview.jpg" : (sticker == nil ? "Photo.jpg" : "Sticker.jpg")
 +            return XGramArchivedMessage.Attachment(
-+                fileName: previewMime == nil ? fileName : (sticker == nil ? "Photo.jpg" : "Sticker.jpg"),
-+                mimeType: previewMime ?? mimeType, byteCount: byteCount, sticker: sticker,
++                fileName: previewMime == nil ? fileName : previewName,
++                mimeType: previewMime ?? mimeType, byteCount: byteCount, sticker: sticker, video: video,
 +                pixelWidth: dimensions?.width, pixelHeight: dimensions?.height,
 +                isThumbnail: previewMime != nil
 +            )
@@ -11144,6 +11264,9 @@ index 0000000000000000000000000000000000000000..38315bfd0821490d279d81d2ad80920d
 +        }
 +        if let download {
 +            return (download.attachment.withByteCount(0), nil, download)
++        }
++        if video != nil {
++            return (makeAttachment(byteCount: 0, dimensions: dimensions), nil, nil)
 +        }
 +    }
 +    return nil
@@ -12361,10 +12484,10 @@ index 0000000000000000000000000000000000000000..4158c857f7da72d17a1ba71b521a448d
 +}
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..a98826369909986e535f33e0718b88be4dcfdd51
+index 0000000000000000000000000000000000000000..a559249b74622c2aab9c74c7605b5a2965c13c69
 --- /dev/null
 +++ b/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,293 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -12581,6 +12704,67 @@ index 0000000000000000000000000000000000000000..a98826369909986e535f33e0718b88be
 +        XCTAssertEqual(capture.message.attachment?.pixelHeight, 256)
 +        XCTAssertEqual(capture.attachmentData, bytes)
 +        XCTAssertNil(capture.download)
++    }
++
++    func testDeletedVideoAndRoundVideoKeepTheirShapeAcrossPreviewAndDownload() throws {
++        defer { _ = self.fixture.wait(removeXGramMessageArchive(postbox: self.fixture.postbox)) }
++        let peerId = self.seedUserChat(200)
++        let bytes = Data([0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109])
++        let preview = Data([1, 24, 24, 0x7f])
++        let mediaBox = self.fixture.postbox.mediaBox
++        for round in [false, true] {
++            let id: Int32 = round ? 25 : 24
++            let resource = CloudDocumentMediaResource(datacenterId: 2, fileId: Int64(id), accessHash: 0, size: Int64(bytes.count), fileReference: nil, fileName: nil)
++            let file = TelegramMediaFile(
++                fileId: MediaId(namespace: Namespaces.Media.CloudFile, id: Int64(id)), partialReference: nil,
++                resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: preview,
++                mimeType: "video/mp4", size: Int64(bytes.count),
++                attributes: [.Video(duration: 1.0, size: PixelDimensions(width: round ? 480 : 640, height: 480), flags: round ? [.instantRoundVideo] : [], preloadSize: nil, coverTime: nil, videoCodec: nil)],
++                alternativeRepresentations: []
++            )
++            let message = try self.storedMessage(peerId: peerId, id: id, text: "", media: [file])
++            let capture = self.fixture.transaction { transaction -> XGramArchiveCapture? in
++                updateXGramMessageArchiveSettings(transaction: transaction) { $0.archiveDeleted = true }
++                let settings = xgramMessageArchiveSettings(transaction: transaction)
++                guard let capture = xgramArchiveMessage(message, kind: .deleted, settings: settings, transaction: transaction, mediaBox: mediaBox, attachmentBudget: 1024) else {
++                    return nil
++                }
++                storeXGramArchiveEntries([capture], transaction: transaction)
++                return capture
++            }
++            let saved = try XCTUnwrap(capture ?? nil)
++            let download = try XCTUnwrap(saved.download)
++            XCTAssertEqual(saved.attachmentData, preview)
++            XCTAssertEqual(saved.message.attachment?.isThumbnail, true)
++            XCTAssertEqual(saved.message.attachment?.video, round ? .round : .regular)
++            XCTAssertEqual(download.contentType, round ? .audioVideoMessage : .video)
++            self.fixture.transaction { transaction in
++                storeXGramArchiveDownloadedAttachment(download, data: bytes, transaction: transaction)
++            }
++            let archive = self.fixture.wait(observeXGramMessageArchive(postbox: self.fixture.postbox))
++            let restored = try XCTUnwrap(archive?.entries?.first(where: { $0.id == saved.message.id })?.attachment)
++            XCTAssertEqual(restored.video, round ? .round : .regular)
++            XCTAssertEqual(restored.isThumbnail, false)
++            XCTAssertEqual(restored.mimeType, "video/mp4")
++            XCTAssertEqual(self.fixture.wait(loadXGramArchivedAttachment(postbox: self.fixture.postbox, id: saved.message.id)) ?? nil, bytes)
++            mediaBox.storeResourceData(resource.id, data: bytes, synchronous: true)
++            self.fixture.transaction { transaction in
++                let cached = xgramArchiveMessage(message, kind: .deleted, settings: xgramMessageArchiveSettings(transaction: transaction), transaction: transaction, mediaBox: mediaBox, attachmentBudget: 1024)
++                XCTAssertEqual(cached?.attachmentData, bytes)
++                XCTAssertEqual(cached?.message.attachment?.video, restored.video)
++                XCTAssertNil(cached?.download)
++                let limited = xgramArchiveMessage(message, kind: .deleted, settings: xgramMessageArchiveSettings(transaction: transaction), transaction: transaction, mediaBox: mediaBox, attachmentBudget: 5)
++                XCTAssertEqual(limited?.attachmentData, preview)
++                XCTAssertNil(limited?.download)
++            }
++        }
++    }
++
++    func testPreviousAttachmentSchemaStillDecodes() throws {
++        let json = #"{"fileName":"Photo.jpg","mimeType":"image/jpeg","byteCount":1500,"isThumbnail":false}"#
++        let attachment = try JSONDecoder().decode(XGramArchivedMessage.Attachment.self, from: Data(json.utf8))
++        XCTAssertNil(attachment.video)
++        XCTAssertEqual(attachment.byteCount, 1500)
 +    }
 +
 +    private func storedMessage(peerId: PeerId, id: Int32, threadId: Int64? = nil, text: String? = nil, attributes: [MessageAttribute] = [], flags: StoreMessageFlags = [.Incoming], media: [Media] = []) throws -> Message {
@@ -15770,16 +15954,76 @@ index 0000000000000000000000000000000000000000..63f4ec989efc1355b8c490db4ca8e44b
 +private func xgramMessageActionIcon(_ name: String, theme: PresentationTheme) -> UIImage? {
 +    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/\(name)"), color: theme.actionSheet.primaryTextColor)
 +}
-diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedAttachmentPreview.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedAttachmentPreview.swift
+diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift b/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..2462c2286ad8857ab8722df8bb038af84fd92886
+index 0000000000000000000000000000000000000000..6bd6a871de0412afc812adb02f05f80e83541614
 --- /dev/null
-+++ b/submodules/TelegramUI/Sources/Chat/XGramArchivedAttachmentPreview.swift
-@@ -0,0 +1,219 @@
-+import AnimatedStickerNode
++++ b/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift
+@@ -0,0 +1,54 @@
 +import AVFoundation
++import CoreGraphics
 +import Foundation
 +import ImageIO
++import SwiftSignalKit
++
++// SwiftSignalKit dispatches next and completion separately. A concurrent queue can
++// complete the stream while its image decode is still running.
++let xgramArchivePreviewQueue = Queue(name: "XGram.ArchivePreview", qos: .userInitiated)
++
++func xgramArchiveImageThumbnail(_ data: Data) -> CGImage? {
++    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
++    let options: [CFString: Any] = [
++        kCGImageSourceCreateThumbnailFromImageAlways: true,
++        kCGImageSourceCreateThumbnailWithTransform: true,
++        kCGImageSourceShouldCacheImmediately: true,
++        kCGImageSourceThumbnailMaxPixelSize: 720
++    ]
++    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
++}
++
++func xgramArchiveVideoPoster(url: URL) -> Signal<CGImage?, NoError> {
++    return Signal { subscriber in
++        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
++        generator.appliesPreferredTrackTransform = true
++        generator.maximumSize = CGSize(width: 720.0, height: 720.0)
++        let finish: (CGImage?) -> Void = { image in
++            subscriber.putNext(image)
++            subscriber.putCompletion()
++        }
++        if #available(iOS 16.0, macOS 13.0, *) {
++            generator.generateCGImageAsynchronously(for: .zero) { image, _, _ in
++                finish(image)
++            }
++        } else {
++            generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: .zero)]) { _, image, _, _, _ in
++                finish(image)
++            }
++        }
++        return ActionDisposable {
++            generator.cancelAllCGImageGeneration()
++        }
++    }
++}
++
++func xgramArchiveMediaSize(contentWidth: CGFloat, dimensions: CGSize?, isRoundVideo: Bool) -> CGSize {
++    if isRoundVideo {
++        let side = min(contentWidth, 212.0)
++        return CGSize(width: side, height: side)
++    }
++    let width = min(contentWidth, 260.0)
++    let ratio = dimensions.map { $0.height / $0.width } ?? 0.72
++    return CGSize(width: width, height: min(320.0, max(44.0, floor(width * ratio))))
++}
+diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedAttachmentPreview.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedAttachmentPreview.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..e539d01277ba8e295e18eb1423777bddf570a6a9
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/XGramArchivedAttachmentPreview.swift
+@@ -0,0 +1,214 @@
++import AnimatedStickerNode
++import AVFoundation
++import AVKit
++import Foundation
 +import MediaResources
 +import QuickLook
 +import SwiftSignalKit
@@ -15788,6 +16032,8 @@ index 0000000000000000000000000000000000000000..2462c2286ad8857ab8722df8bb038af8
 +import UIKit
 +import UniformTypeIdentifiers
 +import WebPBinding
++
++private var xgramArchivedVideoFileKey: UInt8 = 0
 +
 +enum XGramArchivedAttachmentKind: Equatable {
 +    case image
@@ -15807,6 +16053,10 @@ index 0000000000000000000000000000000000000000..2462c2286ad8857ab8722df8bb038af8
 +    init(attachment: XGramArchivedMessage.Attachment) {
 +        if let sticker = attachment.sticker {
 +            self = .sticker(sticker)
++            return
++        }
++        if attachment.video != nil {
++            self = .video
 +            return
 +        }
 +        let mimeType = attachment.mimeType.lowercased()
@@ -15891,16 +16141,13 @@ index 0000000000000000000000000000000000000000..2462c2286ad8857ab8722df8bb038af8
 +}
 +
 +private func xgramArchivedAttachmentImage(_ data: Data) -> UIImage? {
-+    let options: [CFString: Any] = [
-+        kCGImageSourceCreateThumbnailFromImageAlways: true,
-+        kCGImageSourceCreateThumbnailWithTransform: true,
-+        kCGImageSourceThumbnailMaxPixelSize: 720
-+    ]
-+    if let source = CGImageSourceCreateWithData(data as CFData, nil),
-+       let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
++    if let image = xgramArchiveImageThumbnail(data) {
 +        return UIImage(cgImage: image)
 +    }
-+    return UIImage(data: data)
++    if let image = UIImage(data: data), image.cgImage != nil {
++        return image
++    }
++    return WebP.convert(fromWebP: data)
 +}
 +
 +private func xgramArchivedAttachmentData(_ data: Data?, attachment: XGramArchivedMessage.Attachment) -> Data? {
@@ -15914,7 +16161,7 @@ index 0000000000000000000000000000000000000000..2462c2286ad8857ab8722df8bb038af8
 +func xgramArchivedAttachmentPreview(account: Account, message: XGramArchivedMessage) -> Signal<XGramArchivedAttachmentPreview, NoError> {
 +    guard let attachment = message.attachment, attachment.byteCount > 0 else { return .single(.unavailable) }
 +    return account.xgramArchivedAttachment(id: message.id)
-+    |> deliverOn(Queue.concurrentDefaultQueue())
++    |> deliverOn(xgramArchivePreviewQueue)
 +    |> mapToSignal { data -> Signal<XGramArchivedAttachmentPreview, NoError> in
 +        guard let data = xgramArchivedAttachmentData(data, attachment: attachment) else { return .single(.unavailable) }
 +        if attachment.isThumbnail == true {
@@ -15924,34 +16171,17 @@ index 0000000000000000000000000000000000000000..2462c2286ad8857ab8722df8bb038af8
 +        case .image:
 +            return .single(xgramArchivedAttachmentImage(data).map { .image($0) } ?? .unavailable)
 +        case .sticker(.staticImage):
-+            let image = xgramArchivedAttachmentImage(data) ?? WebP.convert(fromWebP: data)
++            let image = xgramArchivedAttachmentImage(data)
 +            return .single(image.map { .image($0) } ?? .unavailable)
 +        case let .sticker(format):
 +            let source = XGramArchivedStickerSource(attachment: attachment, data: data, isVideo: format == .videoWebM)
 +            return .single(source.map { .animatedSticker($0) } ?? .unavailable)
 +        case .video:
 +            guard let file = XGramArchivedAttachmentFile(attachment: attachment, data: data) else { return .single(.unavailable) }
-+            return Signal { subscriber in
-+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file.url))
-+                generator.appliesPreferredTrackTransform = true
-+                generator.maximumSize = CGSize(width: 720.0, height: 720.0)
-+                let finish: (CGImage?) -> Void = { image in
-+                    withExtendedLifetime(file) {
-+                        subscriber.putNext(.video(image.map { UIImage(cgImage: $0) }))
-+                        subscriber.putCompletion()
-+                    }
-+                }
-+                if #available(iOS 16.0, *) {
-+                    generator.generateCGImageAsynchronously(for: .zero) { image, _, _ in
-+                        finish(image)
-+                    }
-+                } else {
-+                    generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: .zero)]) { _, image, _, _, _ in
-+                        finish(image)
-+                    }
-+                }
-+                return ActionDisposable {
-+                    generator.cancelAllCGImageGeneration()
++            return xgramArchiveVideoPoster(url: file.url)
++            |> map { image in
++                return withExtendedLifetime(file) {
++                    XGramArchivedAttachmentPreview.video(image.map { UIImage(cgImage: $0) })
 +                }
 +            }
 +        case .file:
@@ -15963,8 +16193,9 @@ index 0000000000000000000000000000000000000000..2462c2286ad8857ab8722df8bb038af8
 +func xgramArchivedAttachmentController(account: Account, message: XGramArchivedMessage) -> Signal<UIViewController?, NoError> {
 +    guard let attachment = message.attachment, attachment.byteCount > 0 else { return .single(nil) }
 +    let fileExtension = attachment.isThumbnail == true ? "jpg" : nil
++    let playVideo = attachment.isThumbnail != true && XGramArchivedAttachmentKind(attachment: attachment) == .video
 +    return account.xgramArchivedAttachment(id: message.id)
-+    |> deliverOn(Queue.concurrentDefaultQueue())
++    |> deliverOn(xgramArchivePreviewQueue)
 +    |> map { data -> XGramArchivedAttachmentFile? in
 +        guard let data = xgramArchivedAttachmentData(data, attachment: attachment) else { return nil }
 +        return XGramArchivedAttachmentFile(attachment: attachment, data: data, fileExtension: fileExtension)
@@ -15972,6 +16203,14 @@ index 0000000000000000000000000000000000000000..2462c2286ad8857ab8722df8bb038af8
 +    |> deliverOnMainQueue
 +    |> map { file -> UIViewController? in
 +        guard let file else { return nil }
++        if playVideo {
++            let player = AVPlayer(url: file.url)
++            objc_setAssociatedObject(player, &xgramArchivedVideoFileKey, file, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
++            let controller = AVPlayerViewController()
++            controller.player = player
++            controller.allowsPictureInPicturePlayback = false
++            return controller
++        }
 +        return XGramArchivedAttachmentPreviewController(file: file)
 +    }
 +}
@@ -15997,11 +16236,13 @@ index 0000000000000000000000000000000000000000..2462c2286ad8857ab8722df8bb038af8
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea503d30e59
+index 0000000000000000000000000000000000000000..5e79721fe1e9fed8303e0fdd71c9b3b1c332f099
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
-@@ -0,0 +1,473 @@
+@@ -0,0 +1,548 @@
 +import Foundation
++import AVFoundation
++import AVKit
 +import UIKit
 +import AccountContext
 +import AnimatedStickerNode
@@ -16028,6 +16269,15 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +
 +private func xgramArchiveUnavailableLabel(_ strings: PresentationStrings) -> String {
 +    return xgramArchiveRussian(strings) ? "Медиа недоступно" : "Media unavailable"
++}
++
++private func xgramArchiveSymbol(_ name: String, size: CGFloat, color: UIColor) -> UIImage? {
++    guard let symbol = UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .medium)) else {
++        return nil
++    }
++    return UIGraphicsImageRenderer(size: symbol.size).image { _ in
++        symbol.withTintColor(color, renderingMode: .alwaysOriginal).draw(at: .zero)
++    }
 +}
 +
 +final class XGramDeletedMessageItem: ListViewItem, ChatHistoryItemWithHeaders {
@@ -16091,6 +16341,7 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +        return xgramArchivedAttachmentController(account: self.context.account, message: self.message).startStrict(next: { [context = self.context] controller in
 +            guard let controller, let window = context.sharedContext.mainWindow else { return }
 +            window.presentNative(controller)
++            (controller as? AVPlayerViewController)?.player?.play()
 +        })
 +    }
 +}
@@ -16121,6 +16372,8 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +    private var previewKey: PreviewKey?
 +    private var preview: XGramArchivedAttachmentPreview?
 +    private var stickerNode: DefaultAnimatedStickerNodeImpl?
++    private var stickerReady = false
++    private var loadingIndicator: UIActivityIndicatorView?
 +
 +    init() {
 +        super.init(layerBacked: false, rotated: true)
@@ -16170,6 +16423,16 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +        self.openDisposable.set(item.openAttachment())
 +    }
 +
++    override func didEnterHierarchy() {
++        super.didEnterHierarchy()
++        self.updatePreview(entering: true)
++    }
++
++    override func didExitHierarchy() {
++        super.didExitHierarchy()
++        self.clearPreview()
++    }
++
 +    override var visibility: ListViewItemNodeVisibility {
 +        didSet {
 +            if self.visibility == .none {
@@ -16186,17 +16449,41 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +        self.stickerNode?.visibility = false
 +        self.stickerNode?.removeFromSupernode()
 +        self.stickerNode = nil
++        self.stickerReady = false
++        self.loadingIndicator?.removeFromSuperview()
++        self.loadingIndicator = nil
 +        self.preview = nil
 +        self.mediaNode.image = nil
 +    }
 +
-+    private func updatePreview() {
-+        guard self.visibility != .none, let item = self.item, let attachment = item.message.attachment else { return }
++    private var isLoadingPreview: Bool {
++        return self.previewKey != nil && (self.preview == nil || (self.stickerNode != nil && !self.stickerReady))
++    }
++
++    private func updatePreview(entering: Bool = false) {
++        guard entering || self.visibility != .none, let item = self.item, let attachment = item.message.attachment else { return }
 +        let kind = XGramArchivedAttachmentKind(attachment: attachment)
 +        let key = PreviewKey(id: item.message.id, attachment: attachment)
 +        guard attachment.byteCount > 0, (kind != .file || attachment.isThumbnail == true), self.previewKey != key else { return }
 +        self.previewKey = key
-+        self.previewDisposable.set((item.attachmentPreview() |> deliverOnMainQueue).startStrict(next: { [weak self] preview in
++        self.updateAttachmentAppearance()
++        Queue.mainQueue().after(0.18) { [weak self] in
++            guard let self, self.previewKey == key, self.isLoadingPreview, self.loadingIndicator == nil else { return }
++            let indicator = UIActivityIndicatorView(style: .medium)
++            indicator.color = .white
++            indicator.backgroundColor = UIColor(white: 0.0, alpha: 0.45)
++            indicator.bounds = CGRect(x: 0, y: 0, width: 36.0, height: 36.0)
++            indicator.layer.cornerRadius = 18.0
++            indicator.center = CGPoint(x: self.mediaNode.frame.midX, y: self.mediaNode.frame.midY)
++            indicator.isUserInteractionEnabled = false
++            self.view.addSubview(indicator)
++            indicator.startAnimating()
++            self.loadingIndicator = indicator
++        }
++        let previewSignal = item.attachmentPreview()
++        |> deliverOnMainQueue
++        |> timeout(8.0, queue: Queue.mainQueue(), alternate: .single(kind == .video && attachment.isThumbnail != true ? .video(nil) : .unavailable))
++        self.previewDisposable.set(previewSignal.startStrict(next: { [weak self] preview in
 +            guard let self, self.previewKey == key else { return }
 +            self.preview = preview
 +            switch preview {
@@ -16208,14 +16495,32 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +                let stickerNode = DefaultAnimatedStickerNodeImpl()
 +                stickerNode.isUserInteractionEnabled = false
 +                self.stickerNode = stickerNode
++                stickerNode.automaticallyLoadFirstFrame = true
++                stickerNode.started = { [weak self, weak stickerNode] in
++                    guard let self, let stickerNode, self.stickerNode === stickerNode else { return }
++                    self.stickerReady = true
++                    self.updateAttachmentAppearance()
++                }
 +                self.insertSubnode(stickerNode, belowSubnode: self.mediaIcon)
 +                self.updateStickerLayout()
 +                let renderSize = self.mediaNode.frame.size.aspectFitted(CGSize(width: 384.0, height: 384.0))
 +                stickerNode.setup(source: source, width: max(2, Int(renderSize.width)), height: max(2, Int(renderSize.height)), playbackMode: item.stickerPlaybackMode, mode: .direct(cachePathPrefix: nil))
 +                stickerNode.visibility = true
++                Queue.mainQueue().after(6.0) { [weak self, weak stickerNode] in
++                    guard let self, let stickerNode, self.stickerNode === stickerNode, !self.stickerReady else { return }
++                    stickerNode.visibility = false
++                    stickerNode.removeFromSupernode()
++                    self.stickerNode = nil
++                    self.preview = .unavailable
++                    self.updateAttachmentAppearance()
++                }
 +            case .unavailable:
 +                break
 +            }
++            self.updateAttachmentAppearance()
++        }, completed: { [weak self] in
++            guard let self, self.previewKey == key, self.preview == nil else { return }
++            self.preview = .unavailable
 +            self.updateAttachmentAppearance()
 +        }))
 +    }
@@ -16239,8 +16544,13 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +        } else {
 +            unavailable = attachment?.byteCount == 0
 +        }
++        if !self.isLoadingPreview {
++            self.loadingIndicator?.removeFromSuperview()
++            self.loadingIndicator = nil
++        }
 +        self.mediaNode.isHidden = !isVisual || unavailable || (isSticker && self.mediaNode.image == nil)
-+        self.mediaIcon.isHidden = attachment == nil || unavailable || (isVisual && kind != .video)
++        let playable = kind == .video && attachment?.isThumbnail != true && !self.isLoadingPreview
++        self.mediaIcon.isHidden = attachment == nil || unavailable || (isVisual && !playable)
 +        self.unavailableBackground.isHidden = !unavailable
 +        self.unavailableNode.isHidden = !unavailable
 +        self.attachmentNameNode.isHidden = attachment == nil || unavailable || isVisual
@@ -16291,11 +16601,12 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +            let attachment = item.message.attachment
 +            let attachmentKind = attachment.map { XGramArchivedAttachmentKind(attachment: $0) }
 +            let isSticker = attachmentKind?.isSticker == true
++            let isRoundVideo = attachment?.video == .round
 +            let isVisual = attachmentKind?.isVisual == true || attachment?.isThumbnail == true
 +            let hasVisualAttachment = isVisual && (attachment?.byteCount ?? 0) > 0
 +            let hasText = !item.message.text.isEmpty
 +            let overlayStatus = hasVisualAttachment && !hasText
-+            let useStatusBackground = overlayStatus || isSticker
++            let useStatusBackground = overlayStatus || isSticker || isRoundVideo
 +            let statusColor = useStatusBackground ? theme.chat.message.mediaDateAndStatusTextColor : colors.secondaryTextColor
 +            let timestamp = stringForMessageTimestamp(timestamp: item.timestamp, dateTimeFormat: presentation.dateTimeFormat, withSeconds: XGramAppearancePreferences.showMessageSeconds)
 +            let unavailableText = xgramArchiveUnavailableLabel(presentation.strings)
@@ -16307,7 +16618,9 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +            let (authorLayout, applyAuthor) = makeAuthorLayout(textArguments(author ?? "", font: Font.semibold(14.0), color: colors.accentTextColor, width: contentWidth, lines: 1))
 +            let messageFont = bubbleStyle.bubbleMode ? presentation.messageFont : presentation.bubblelessIncomingBodyFont
 +            let (textLayout, applyText) = makeTextLayout(textArguments(item.message.text, font: messageFont, color: colors.primaryTextColor, width: contentWidth, lines: 0))
-+            let (timeLayout, applyTime) = makeTimeLayout(textArguments(timestamp, font: Font.regular(11.0), color: statusColor, width: contentWidth, lines: 1))
++            let previewLabel = xgramArchiveRussian(presentation.strings) ? "Превью" : "Preview"
++            let timeLabel = attachment?.isThumbnail == true ? "\(previewLabel) · \(timestamp)" : timestamp
++            let (timeLayout, applyTime) = makeTimeLayout(textArguments(timeLabel, font: Font.regular(11.0), color: statusColor, width: contentWidth, lines: 1))
 +            let (unavailableLayout, applyUnavailable) = makeUnavailableLayout(textArguments(unavailableText, font: Font.regular(13.0), color: theme.chat.message.mediaDateAndStatusTextColor, width: contentWidth - 14.0, lines: 1))
 +            let (nameLayout, applyAttachmentName) = makeAttachmentNameLayout(textArguments(attachment?.fileName ?? "", font: Font.semibold(15.0), color: colors.fileTitleColor, width: contentWidth - 41.0, lines: 1))
 +            let iconWidth: CGFloat = 11.0
@@ -16327,9 +16640,7 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +                    let fitted = (dimensions ?? CGSize(width: 512.0, height: 512.0)).aspectFitted(CGSize(width: side, height: side))
 +                    attachmentSize = CGSize(width: max(1.0, fitted.width), height: max(1.0, fitted.height))
 +                } else {
-+                    let width = min(contentWidth, 260.0)
-+                    let heightRatio = dimensions.map { $0.height / $0.width } ?? 0.72
-+                    attachmentSize = CGSize(width: width, height: min(320.0, max(44.0, floor(width * heightRatio))))
++                    attachmentSize = xgramArchiveMediaSize(contentWidth: contentWidth, dimensions: dimensions, isRoundVideo: isRoundVideo)
 +                }
 +            } else if let attachment {
 +                let width = attachment.byteCount == 0 ? unavailableLayout.size.width + 14.0 : max(120.0, 41.0 + nameLayout.size.width)
@@ -16346,7 +16657,7 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +            let contentX = x + insets.left
 +            let authorFrame = CGRect(origin: CGPoint(x: contentX, y: y), size: authorLayout.size)
 +            if author != nil { y = authorFrame.maxY + 3.0 }
-+            let attachmentX = isSticker && !isIncoming ? x + bubbleWidth - insets.right - attachmentSize.width : contentX
++            let attachmentX = (isSticker || isRoundVideo) && !isIncoming ? x + bubbleWidth - insets.right - attachmentSize.width : contentX
 +            let attachmentFrame = CGRect(x: attachmentX, y: y, width: attachmentSize.width, height: attachmentSize.height)
 +            if attachment != nil { y = attachmentFrame.maxY + (hasText ? 5.0 : 0.0) }
 +            let textFrame = CGRect(origin: CGPoint(x: contentX, y: y), size: textLayout.size)
@@ -16354,7 +16665,7 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +
 +            var statusX = x + bubbleWidth - insets.right - statusWidth
 +            let statusY: CGFloat
-+            if overlayStatus && !isSticker {
++            if overlayStatus && !isSticker && !isRoundVideo {
 +                statusX = max(contentX, attachmentFrame.maxX - statusWidth - 8.0)
 +                statusY = attachmentFrame.maxY - timeLayout.size.height - 7.0
 +            } else if inlineStatus {
@@ -16381,7 +16692,7 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +                }
 +                self.item = item
 +                let graphics = PresentationResourcesChat.principalGraphics(theme: theme, wallpaper: presentation.theme.wallpaper, bubbleCorners: bubbleStyle)
-+                let backgroundType: ChatMessageBackgroundType = bubbleStyle.bubbleMode && !isSticker ? (isIncoming ? .incoming(.None) : .outgoing(.None)) : .none
++                let backgroundType: ChatMessageBackgroundType = bubbleStyle.bubbleMode && !isSticker && !isRoundVideo ? (isIncoming ? .incoming(.None) : .outgoing(.None)) : .none
 +                let background = item.controllerInteraction.presentationContext.backgroundNode
 +                self.bubble.setType(type: backgroundType, highlighted: false, graphics: graphics, maskMode: true, hasWallpaper: presentation.theme.wallpaper.hasWallpaper, transition: .immediate, backgroundNode: background)
 +                self.backdrop.setType(type: backgroundType, theme: presentation.theme, essentialGraphics: graphics, maskMode: true, backgroundNode: background)
@@ -16400,18 +16711,21 @@ index 0000000000000000000000000000000000000000..f865b24fa47726883473ba06ebd3eea5
 +                self.statusBackground.isHidden = !useStatusBackground
 +                self.statusBackground.backgroundColor = theme.chat.message.mediaDateAndStatusFillColor
 +                self.statusBackground.frame = CGRect(x: statusX - 5.0, y: statusY - 2.0, width: statusWidth + 10.0, height: timeLayout.size.height + 4.0)
-+                self.trashNode.image = UIImage(systemName: "trash", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.0, weight: .medium))?.withTintColor(statusColor, renderingMode: .alwaysOriginal)
++                self.trashNode.image = xgramArchiveSymbol("trash", size: 10.0, color: statusColor)
 +                self.trashNode.frame = CGRect(x: statusX, y: statusY + floor((timeLayout.size.height - iconWidth) / 2.0), width: iconWidth, height: iconWidth)
 +                self.timeNode.frame = CGRect(origin: CGPoint(x: statusX + iconWidth + 3.0, y: statusY), size: timeLayout.size)
 +
 +                self.mediaNode.contentMode = isSticker ? .scaleAspectFit : .scaleAspectFill
 +                self.mediaNode.backgroundColor = isSticker ? .clear : colors.mediaPlaceholderColor
-+                self.mediaNode.cornerRadius = isSticker ? 0.0 : min(bubbleStyle.mainRadius, 13.0)
++                self.mediaNode.cornerRadius = isRoundVideo ? attachmentSize.width / 2.0 : (isSticker ? 0.0 : min(bubbleStyle.mainRadius, 13.0))
 +                self.mediaNode.frame = attachmentFrame
++                self.loadingIndicator?.center = CGPoint(x: attachmentFrame.midX, y: attachmentFrame.midY)
 +                self.updateStickerLayout()
 +                let mediaIconName = attachmentKind == .video ? "play.circle.fill" : "doc.circle.fill"
 +                let mediaIconSize: CGFloat = hasVisualAttachment ? 38.0 : 32.0
-+                self.mediaIcon.image = UIImage(systemName: mediaIconName, withConfiguration: UIImage.SymbolConfiguration(pointSize: mediaIconSize, weight: .regular))?.withTintColor(hasVisualAttachment ? .white : colors.accentControlColor, renderingMode: .alwaysOriginal)
++                self.mediaIcon.image = attachment == nil ? nil : xgramArchiveSymbol(mediaIconName, size: mediaIconSize, color: hasVisualAttachment ? .white : colors.accentControlColor)
++                self.mediaIcon.backgroundColor = hasVisualAttachment ? UIColor(white: 0.0, alpha: 0.35) : .clear
++                self.mediaIcon.cornerRadius = mediaIconSize / 2.0
 +                let mediaIconX = hasVisualAttachment ? attachmentFrame.midX - mediaIconSize / 2.0 : attachmentFrame.minX
 +                self.mediaIcon.frame = CGRect(x: mediaIconX, y: attachmentFrame.midY - mediaIconSize / 2.0, width: mediaIconSize, height: mediaIconSize)
 +                self.attachmentNameNode.frame = CGRect(origin: CGPoint(x: attachmentFrame.minX + 41.0, y: attachmentFrame.midY - nameLayout.size.height / 2.0), size: nameLayout.size)
