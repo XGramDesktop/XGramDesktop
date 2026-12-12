@@ -7161,10 +7161,10 @@ index 0000000000000000000000000000000000000000..e252a31e31d66eba33b69c39a0daa95f
 +    unittest.main()
 diff --git a/build-system/xgram/test_chat_tools.py b/build-system/xgram/test_chat_tools.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b308629bfe45562b7fa73a97ddd93f524e945d12
+index 0000000000000000000000000000000000000000..76417abf6faa02796aece323c6c026b38d238901
 --- /dev/null
 +++ b/build-system/xgram/test_chat_tools.py
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,65 @@
 +from pathlib import Path
 +import subprocess
 +import sys
@@ -7180,6 +7180,19 @@ index 0000000000000000000000000000000000000000..b308629bfe45562b7fa73a97ddd93f52
 +
 +
 +class AccountEntryTests(unittest.TestCase):
++    def test_no_obsolete_account_limit_hints(self):
++        profile = UI / "Components/PeerInfo"
++        for path in [
++            profile / "PeerInfoScreen/Sources/PeerInfoSettingsItems.swift",
++            profile / "ProfileScreen/Sources/Settings/SettingsEditPage.swift",
++            MODULES / "SettingsUI/Sources/DeleteAccountOptionsController.swift",
++        ]:
++            with self.subTest(path=path):
++                source = path.read_text(encoding="utf-8")
++                self.assertIn("LogoutOptions_AddAccountText", source)
++                self.assertNotIn("Settings_AddAnotherAccount_", source)
++                self.assertNotIn("DeleteAccount_Options_AddAccountText", source)
++
 +    def test_native_sign_in_at_every_entry(self):
 +        settings = MODULES / "SettingsUI/Sources"
 +        profile = UI / "Components/PeerInfo"
@@ -9210,10 +9223,26 @@ index 0000000000000000000000000000000000000000..46b8e9d555f0b2a943ec43d35b72f49e
 +    }
 +}
 diff --git a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift b/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
-index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..b037ce1a342727c4e6a7a2c299aeab51e8be0084 100644
+index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..1a7e255a7eb4e2c7fe8986f164fe7d034d7c607f 100644
 --- a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
 +++ b/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
-@@ -1193,7 +1193,7 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
+@@ -903,13 +903,14 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
+             }
+             
+             let cameraCellSubject = controller.subject.cameraCellSubject
++            let hideCamera = UserDefaults.standard.bool(forKey: "XGram.hideGalleryCamera") && cameraCellSubject == .chatAssets
+             #if targetEnvironment(simulator)
+             let isSimulator = true
+             #else
+             let isSimulator = false
+             #endif
+             let isIpad = LegacyCameraImpl.shared.isIpad
+-            let cameraCellBranch = mediaPickerCameraCellBranch(
++            let cameraCellBranch: MediaPickerCameraCellBranch = hideCamera ? .none : mediaPickerCameraCellBranch(
+                 flagOn: controller.context.routesToChatMediaEditorV2(.inlineCameraCell) && controller.preparedCompletion != nil && controller.opensChatCameraWithHolder,
+                 subject: cameraCellSubject,
+                 isIpad: isIpad,
+@@ -1193,7 +1194,7 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
          }
          
          func updateIsCameraActive() {
@@ -9222,7 +9251,7 @@ index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..b037ce1a342727c4e6a7a2c299aeab51
              if let cameraView = self.cameraView {
                  if isCameraActive {
                      cameraView.resumePreview()
-@@ -1228,7 +1228,7 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
+@@ -1228,7 +1229,7 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
              guard let camera = self.modernCamera, let cameraView = self.modernCameraView else {
                  return
              }
@@ -9231,6 +9260,37 @@ index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..b037ce1a342727c4e6a7a2c299aeab51
              switch mediaPickerChatCameraCellCaptureAction(isActive: isCameraActive, hasLivePreview: self.modernCameraHasLivePreview, isInvalidated: self.isModernCameraInvalidated, isInWindow: self.cameraWrapperView.window != nil, isHandedOff: self.isModernCameraHandedOff) {
              case .none:
                  break
+@@ -1322,7 +1323,9 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
+                 } else if case let .noAccess(previousCameraAccess) = previousState, previousCameraAccess != cameraAccess {
+                     updateLayout = true
+                 }
+-                if case .notDetermined = cameraAccess, !self.requestedCameraAccess, mediaPickerRequestsCameraAccess(subject: controller.subject.cameraCellSubject) {
++                if case .notDetermined = cameraAccess, !self.requestedCameraAccess,
++                       !(controller.subject.cameraCellSubject == .chatAssets && UserDefaults.standard.bool(forKey: "XGram.hideGalleryCamera")),
++                       mediaPickerRequestsCameraAccess(subject: controller.subject.cameraCellSubject) {
+                     self.requestedCameraAccess = true
+                     self.mediaAssetsContext.requestCameraAccess()
+                 }
+@@ -1369,7 +1372,9 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
+                     }
+                     #endif
+                     
+-                    if !stories, case .notDetermined = cameraAccess, !self.requestedCameraAccess, mediaPickerRequestsCameraAccess(subject: controller.subject.cameraCellSubject) {
++                    if !stories, case .notDetermined = cameraAccess, !self.requestedCameraAccess,
++                       !(controller.subject.cameraCellSubject == .chatAssets && UserDefaults.standard.bool(forKey: "XGram.hideGalleryCamera")),
++                       mediaPickerRequestsCameraAccess(subject: controller.subject.cameraCellSubject) {
+                         self.requestedCameraAccess = true
+                         self.mediaAssetsContext.requestCameraAccess()
+                     }
+@@ -2578,7 +2583,7 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
+             if case let .noAccess(cameraAccess) = self.state {
+                 self.controller?.titleView.isEnabled = false
+                 
+-                var hasCamera = cameraAccess == .authorized
++                var hasCamera = cameraAccess == .authorized && !(controller.subject.cameraCellSubject == .chatAssets && UserDefaults.standard.bool(forKey: "XGram.hideGalleryCamera"))
+                 var story = false
+                 var qrCode = false
+                 if let subject = self.controller?.subject {
 diff --git a/submodules/PasscodeCore/BUILD b/submodules/PasscodeCore/BUILD
 index 82f9adde245071e9336065c4f49374dc260b529e..01f0eb9c7ae1750631ddfccd8de2c21cb80de352 100644
 --- a/submodules/PasscodeCore/BUILD
@@ -9665,7 +9725,7 @@ index c0c1c7241740f2248f147ca868432656bb1c82fa..3055063f1419c67183525aefab1d9a08
          
          let fieldHeight: CGFloat = 44.0
 diff --git a/submodules/SettingsUI/Sources/DeleteAccountOptionsController.swift b/submodules/SettingsUI/Sources/DeleteAccountOptionsController.swift
-index 588fc00b26609ccb26de0e1ef0546e91686da2ac..48c271fce4070f4516cbafdde7602aa8178bfe83 100644
+index 588fc00b26609ccb26de0e1ef0546e91686da2ac..573a0e20940107a2c8b1b5e2d52ab9119fb996d6 100644
 --- a/submodules/SettingsUI/Sources/DeleteAccountOptionsController.swift
 +++ b/submodules/SettingsUI/Sources/DeleteAccountOptionsController.swift
 @@ -146,13 +146,11 @@ private enum DeleteAccountOptionsEntry: ItemListNodeEntry, Equatable {
@@ -9680,7 +9740,7 @@ index 588fc00b26609ccb26de0e1ef0546e91686da2ac..48c271fce4070f4516cbafdde7602aa8
 -    if canAddAccounts {
 -        entries.append(.addAccount(presentationData.theme, presentationData.strings.DeleteAccount_Options_AddAccountTitle, presentationData.strings.DeleteAccount_Options_AddAccountText))
 -    }
-+    entries.append(.addAccount(presentationData.theme, presentationData.strings.DeleteAccount_Options_AddAccountTitle, presentationData.strings.DeleteAccount_Options_AddAccountText))
++    entries.append(.addAccount(presentationData.theme, presentationData.strings.DeleteAccount_Options_AddAccountTitle, presentationData.strings.LogoutOptions_AddAccountText))
  
      entries.append(.changePrivacy(presentationData.theme, presentationData.strings.DeleteAccount_Options_ChangePrivacyTitle, presentationData.strings.DeleteAccount_Options_ChangePrivacyText))
      if !hasTwoStepAuth {
@@ -10537,10 +10597,10 @@ index 0000000000000000000000000000000000000000..10625163b0f49a8b3f3412a710c9b1c9
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..88cc32ef674a761ca61830ed82149960c7a37509
+index 0000000000000000000000000000000000000000..1049bcf088df3da14b27ca6341905096d69b172a
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,507 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -10969,7 +11029,8 @@ index 0000000000000000000000000000000000000000..88cc32ef674a761ca61830ed82149960
 +            ("disableLeftSwipe", "Отключить свайп влево", "Disable left swipe"),
 +            ("disableNextChannel", "Не переходить к следующему каналу", "Disable scroll to next channel"),
 +            ("disableNextTopic", "Не переходить к следующей теме", "Disable scroll to next topic"),
-+            ("hubSearchMessages", "Искать по последним сообщениям в хабе", "Search message previews in the hub")
++            ("hubSearchMessages", "Искать по последним сообщениям в хабе", "Search message previews in the hub"),
++            ("disableDust", "Без эффекта распада при удалении", "Disable disintegration animation")
 +        ]),
 +        ("Приватность и камера", "Privacy and Camera", [
 +            ("hidePhoneInSettings", "Скрыть номер в шапке настроек", "Hide phone in Settings header"),
@@ -10977,7 +11038,8 @@ index 0000000000000000000000000000000000000000..88cc32ef674a761ca61830ed82149960
 +            ("confirmCalls", "Подтверждать исходящие звонки", "Confirm outgoing calls"),
 +            ("rearVideoCamera", "Начинать запись кружков с задней камеры", "Start video messages with rear camera"),
 +            ("pauseGalleryCamera", "Остановить предпросмотр камеры в галерее", "Pause camera preview in gallery"),
-+            ("lockBackground", "Сразу блокировать при сворачивании с код-паролем", "Lock on background when a passcode is set")
++            ("lockBackground", "Сразу блокировать при сворачивании с код-паролем", "Lock on background when a passcode is set"),
++            ("hideGalleryCamera", "Убрать камеру из галереи чата", "Hide camera in chat gallery")
 +        ]),
 +        ("Инструменты сообщений", "Message Tools", [
 +            ("quickTranslate", "Быстрый перевод", "Quick translate"),
@@ -10986,7 +11048,9 @@ index 0000000000000000000000000000000000000000..88cc32ef674a761ca61830ed82149960
 +            ("hidePrivateReply", "Скрыть «Ответить лично»", "Hide Reply Privately"),
 +            ("hideMessageDetails", "Скрыть сведения о сообщении", "Hide Message Details"),
 +            ("hideMessageScreenshot", "Скрыть снимок сообщения", "Hide Message Screenshot"),
-+            ("hideRepeatMessage", "Скрыть повтор сообщения", "Hide Repeat Message")
++            ("hideRepeatMessage", "Скрыть повтор сообщения", "Hide Repeat Message"),
++            ("hideRecordButton", "Скрыть кнопку голосовых и видеосообщений", "Hide voice and video recording button"),
++            ("hideSendAs", "Скрыть кнопку «Отправить от имени», когда пишу от себя", "Hide Send As when posting as myself")
 +        ]),
 +        ("Скрыть в меню сообщения", "Hide in Message Menu", [
 +            ("menuReply", "Ответить", "Reply"),
@@ -10996,7 +11060,10 @@ index 0000000000000000000000000000000000000000..88cc32ef674a761ca61830ed82149960
 +            ("menuForward", "Переслать", "Forward"),
 +            ("menuSelect", "Выбрать", "Select"),
 +            ("menuSave", "Сохранить в файлы", "Save to Files"),
-+            ("menuTranslate", "Стандартный перевод", "Standard Translate")
++            ("menuTranslate", "Стандартный перевод", "Standard Translate"),
++            ("menuReactions", "Панель реакций", "Reactions panel"),
++            ("menuSaveMedia", "Сохранить фото и видео", "Save photo and video"),
++            ("menuSpeak", "Произнести", "Speak")
 +        ]),
 +        ("Вкладки после перезапуска", "Tabs after Restart", [
 +            ("forceContactsTab", "Показывать контакты рядом с новостями", "Show Contacts alongside News"),
@@ -11008,7 +11075,17 @@ index 0000000000000000000000000000000000000000..88cc32ef674a761ca61830ed82149960
 +    let refresh = ValuePromise<Int>(0)
 +    var revision = 0
 +    let update: (String, Bool) -> Void = { name, enabled in
-+        UserDefaults.standard.set(enabled, forKey: "XGram." + name)
++        let defaults = UserDefaults.standard
++        if enabled {
++            switch name {
++            case "hideContactsTab": defaults.set(false, forKey: "XGram.forceContactsTab")
++            case "forceContactsTab": defaults.set(false, forKey: "XGram.hideContactsTab")
++            case "hideGalleryCamera": defaults.set(false, forKey: "XGram.pauseGalleryCamera")
++            case "pauseGalleryCamera": defaults.set(false, forKey: "XGram.hideGalleryCamera")
++            default: break
++            }
++        }
++        defaults.set(enabled, forKey: "XGram." + name)
 +        revision += 1
 +        refresh.set(revision)
 +    }
@@ -14334,6 +14411,59 @@ index 846c1f226aaed3f716bf45402a2789fb211d5857..4c53d9e2f550e9580750048a6c16e4cf
                      if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
                          dateReactionsAndPeers = ([], [])
                      }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
+index 22e73b77c090cb7be5d80cd8308ab6849fc151a7..9c28eba5ec3e8178e93035a833650e35a54e6aef 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
+@@ -1703,7 +1703,8 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
+         }
+         
+         var hasSendAsButton = false
+-        if let sendAsPeers = interfaceState.sendAsPeers, !sendAsPeers.isEmpty && interfaceState.editMessageState == nil {
++        if let sendAsPeers = interfaceState.sendAsPeers, !sendAsPeers.isEmpty && interfaceState.editMessageState == nil,
++           !UserDefaults.standard.bool(forKey: "XGram.hideSendAs") || (interfaceState.currentSendAsPeerId ?? sendAsPeers.first?.peer.id) != interfaceState.accountPeerId {
+             hasSendAsButton = true
+         }
+         
+@@ -2242,7 +2243,8 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
+         
+         var displaySendAsAvatarButton = false
+         let mediaRecordingState = interfaceState.inputTextPanelState.mediaRecordingState
+-        if let sendAsPeers = interfaceState.sendAsPeers, !sendAsPeers.isEmpty && interfaceState.editMessageState == nil {
++        if let sendAsPeers = interfaceState.sendAsPeers, !sendAsPeers.isEmpty && interfaceState.editMessageState == nil,
++           !UserDefaults.standard.bool(forKey: "XGram.hideSendAs") || (interfaceState.currentSendAsPeerId ?? sendAsPeers.first?.peer.id) != interfaceState.accountPeerId {
+             menuButtonExpanded = false
+             displaySendAsAvatarButton = true
+             
+@@ -3771,7 +3773,8 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
+         }
+         
+         var hasSendAsButton = false
+-        if let sendAsPeers = interfaceState.sendAsPeers, !sendAsPeers.isEmpty && interfaceState.editMessageState == nil {
++        if let sendAsPeers = interfaceState.sendAsPeers, !sendAsPeers.isEmpty && interfaceState.editMessageState == nil,
++           !UserDefaults.standard.bool(forKey: "XGram.hideSendAs") || (interfaceState.currentSendAsPeerId ?? sendAsPeers.first?.peer.id) != interfaceState.accountPeerId {
+             hasSendAsButton = true
+         }
+         
+@@ -5409,7 +5412,8 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
+         let blurTransitionOut: ComponentTransition = transition.isAnimated ? .easeInOut(duration: 0.18) : .immediate
+         let sendButtonBlurOut: CGFloat = 4.0
+         
+-        var hideMicButton = false
++        let hideIdleRecorder = UserDefaults.standard.bool(forKey: "XGram.hideRecordButton") && self.presentationInterfaceState?.inputTextPanelState.mediaRecordingState == nil
++        var hideMicButton = hideIdleRecorder
+         var hideMicButtonBackground = false
+         
+         if self.customRightAction != nil {
+@@ -5552,7 +5556,7 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
+         // so a touch that lands on it can arm a recording before the Stop tap resolves —
+         // stacking stopButton on top is not enough on its own.
+         self.mediaActionButtons.stopButton.isHidden = !displayStop
+-        self.mediaActionButtons.micButton.isUserInteractionEnabled = !displayStop
++        self.mediaActionButtons.micButton.isUserInteractionEnabled = !displayStop && !hideIdleRecorder
+ 
+         if displayStop {
+             let alphaTransition = ComponentTransition(alphaTransition)
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/BUILD b/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/BUILD
 index d5a4562416ad1677dd700db42c5a752dd2ce2a09..a48b16346984b22576a80f73ba2c96d92903bd14 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/BUILD
@@ -15462,7 +15592,7 @@ index fc2a50f562900cea4d4ac9125fe6bb09f97110ef..103be0662334a3bceb556aa05b09385d
              if case let .user(user) = self.data?.peer, let phoneNumber = user.phone {
                  if let controller = self.controller, let navigationController = controller.navigationController as? NavigationController {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
-index db6637da5cc38c958d886184f704d3809394be06..d3cd79090f3fbd3e3dced83be43cf8c4427ae856 100644
+index db6637da5cc38c958d886184f704d3809394be06..4f9eaa880245e4c05562b0d720dc5662368c85c8 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
 @@ -2,6 +2,7 @@ import Foundation
@@ -15482,7 +15612,7 @@ index db6637da5cc38c958d886184f704d3809394be06..d3cd79090f3fbd3e3dced83be43cf8c4
      guard let data = data else {
          return []
      }
-@@ -119,41 +120,68 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
+@@ -119,41 +120,70 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
              }))
          }
          
@@ -15557,13 +15687,15 @@ index db6637da5cc38c958d886184f704d3809394be06..d3cd79090f3fbd3e3dced83be43cf8c4
 +            items[.accounts]!.append(PeerInfoScreenActionItem(id: 102, text: presentationData.strings.Common_Done, action: {
 +                interaction.updateAccountSelection(.finish)
 +            }))
-+        } else if !settings.accountsAndPeers.isEmpty {
++        } else {
              items[.accounts]!.append(PeerInfoScreenActionItem(id: 100, text: presentationData.strings.Settings_AddAccount, icon: PresentationResourcesItemList.plusIconImage(presentationData.theme), action: {
                  interaction.openSettings(.addAccount)
              }))
-+            items[.accounts]!.append(PeerInfoScreenActionItem(id: 103, text: presentationData.strings.Common_Edit, action: {
-+                interaction.updateAccountSelection(.begin(nil))
-+            }))
++            if !settings.accountsAndPeers.isEmpty {
++                items[.accounts]!.append(PeerInfoScreenActionItem(id: 103, text: presentationData.strings.Common_Edit, action: {
++                    interaction.updateAccountSelection(.begin(nil))
++                }))
++            }
          }
          
          items[.myProfile]!.append(PeerInfoScreenDisclosureItem(id: 0, text: presentationData.strings.Settings_MyProfile, icon: PresentationResourcesSettings.myProfile, action: {
@@ -15575,6 +15707,30 @@ index db6637da5cc38c958d886184f704d3809394be06..d3cd79090f3fbd3e3dced83be43cf8c4
          
          if WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable {
              let balanceText: NSAttributedString
+@@ -551,22 +581,7 @@ func settingsEditingItems(data: PeerInfoScreenData?, state: PeerInfoState, conte
+         interaction.openSettings(.addAccount)
+     }))
+     
+-    var hasPremiumAccounts = false
+-    if data.peer?.isPremium == true && !context.account.testingEnvironment {
+-        hasPremiumAccounts = true
+-    }
+-    if let settings = data.globalSettings {
+-        for (accountContext, peer, _) in settings.accountsAndPeers {
+-            if !accountContext.account.testingEnvironment {
+-                if peer.isPremium {
+-                    hasPremiumAccounts = true
+-                    break
+-                }
+-            }
+-        }
+-    }
+-    
+-    items[.account]!.append(PeerInfoScreenCommentItem(id: ItemAddAccountHelp, text: hasPremiumAccounts ? presentationData.strings.Settings_AddAnotherAccount_PremiumHelp : presentationData.strings.Settings_AddAnotherAccount_Help))
++    items[.account]!.append(PeerInfoScreenCommentItem(id: ItemAddAccountHelp, text: presentationData.strings.LogoutOptions_AddAccountText))
+     
+     items[.logout]!.append(PeerInfoScreenActionItem(id: ItemLogout, text: presentationData.strings.Settings_Logout, color: .destructive, alignment: .center, action: {
+         interaction.openSettings(.logout)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
 index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..f049e70bec7de33eff31a3bdbf7f03907f6ac571 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
@@ -15903,6 +16059,32 @@ index da76cf789d1696653382c70247a62e3fb9cfe0b6..7ee9935cde2b4eeffe62e06084704fb5
      }
  
      func setupFaqIfNeeded() {
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsEditPage.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsEditPage.swift
+index 05c7f86634435dd6e9d0d30888ea935a4d1caa76..ed357dc4319718fa45fffd955e186888b9dbd94d 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsEditPage.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsEditPage.swift
+@@ -237,20 +237,11 @@ extension SettingsScreenComponent.View {
+                 continue
+             }
+             if section.isEmpty {
+-                // Add Another Account and its comment (Premium-aware, today's), then Log Out.
+-                var hasPremiumAccounts = false
+-                if data.peer?.isPremium == true && !context.account.testingEnvironment {
+-                    hasPremiumAccounts = true
+-                }
+-                for (accountContext, peer, _) in data.globalSettings?.accountsAndPeers ?? [] where !accountContext.account.testingEnvironment && peer.isPremium {
+-                    hasPremiumAccounts = true
+-                    break
+-                }
+                 let addRow = self.centeredActionRow("settings_edit_addAccount", title: strings.Settings_AddAnotherAccount, color: cardColors.accentAction, fontSize: fontSize)
+                 usedContents.insert(addRow.id)
+                 let addFrame = card("addAccount", rows: [addRow], top: minY)
+                 usedComments.insert("addAccountHelp")
+-                bottom = comment("addAccountHelp", text: hasPremiumAccounts ? strings.Settings_AddAnotherAccount_PremiumHelp : strings.Settings_AddAnotherAccount_Help, top: addFrame.maxY, onLink: nil)
++                bottom = comment("addAccountHelp", text: strings.LogoutOptions_AddAccountText, top: addFrame.maxY, onLink: nil)
+                 let logoutRow = self.centeredActionRow("settings_edit_logout", title: strings.Settings_Logout, color: cardColors.destructiveAction, fontSize: fontSize)
+                 usedContents.insert(logoutRow.id)
+                 let logoutFrame = card("logout", rows: [logoutRow], top: bottom + ProfileHeaderMetrics.cardSpacing)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsHeaderTaps.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsHeaderTaps.swift
 index c1d9806f7e04a458c033bb919111b10b3ec3c66c..a8cd8fe6e8037ea75d0280018f0808d16b2e3b9f 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsHeaderTaps.swift
@@ -16502,7 +16684,7 @@ index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..88a535db691a0c2eef1d0f53fec619d2
              
              guard let peerId = self.chatLocation.peerId else {
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
-index fe873b27d659376f4d24fec316805f714ea34d7f..f5efc42490512f49ece929adc4040d33eb491ba8 100644
+index fe873b27d659376f4d24fec316805f714ea34d7f..71136c3b12fb7c3ab8a30671252f539c16d53f06 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
 @@ -48,10 +48,27 @@ extension ChatControllerImpl {
@@ -16534,6 +16716,15 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..f5efc42490512f49ece929adc4040d33
                  peerMessageAllowedReactions(context: self.context, message: topMessage, ignoreDefault: canBypassReactionRestrictions),
                  peerMessageSelectedReactions(context: self.context, message: EngineMessage(topMessage)),
                  topMessageReactions(context: self.context, message: topMessage, subPeerId: self.chatLocation.threadId.flatMap(EnginePeer.Id.init), ignoreDefault: canBypassReactionRestrictions),
+@@ -129,7 +146,7 @@ extension ChatControllerImpl {
+                 actions.context = self.context
+                 actions.animationCache = self.controllerInteraction?.presentationContext.animationCache
+                                                          
+-                if canAddMessageReactions(message: EngineMessage(topMessage)), let allowedReactions = allowedReactions, !topReactions.isEmpty {
++                if !UserDefaults.standard.bool(forKey: "XGram.menuReactions"), canAddMessageReactions(message: EngineMessage(topMessage)), let allowedReactions = allowedReactions, !topReactions.isEmpty {
+                     actions.reactionItems = topReactions.map { ReactionContextItem.reaction(item: $0, icon: .none) }
+                     actions.selectedReactionItems = selectedReactions.reactions
+                     if message.areReactionsTags(accountPeerId: self.context.account.peerId) {
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..54a247826623aa7b509aab595ba13dfe845a8ca1
@@ -17832,7 +18023,7 @@ index 0000000000000000000000000000000000000000..5e79721fe1e9fed8303e0fdd71c9b3b1
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift b/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..683a96453596c5172e084177c3b511177efe372b
+index 0000000000000000000000000000000000000000..40f166ccb26976d22f44caeb1872542b90fe6474
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift
 @@ -0,0 +1,416 @@
@@ -18229,8 +18420,8 @@ index 0000000000000000000000000000000000000000..683a96453596c5172e084177c3b51117
 +                ToolbarItem(placement: .cancellationAction) {
 +                    Button(ru ? "Закрыть" : "Close") { dismiss() }
 +                }
-+                if busy {
-+                    ToolbarItem(placement: .confirmationAction) {
++                ToolbarItem(placement: .confirmationAction) {
++                    if busy {
 +                        Button(ru ? "Отмена" : "Cancel") { task?.cancel() }
 +                    }
 +                }
@@ -18720,7 +18911,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..de2d8e543e713d6199a6917ae52920be
          return (entries.reversed(), currentState)
      } else {
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
-index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..ce8ff7f65133137346abe89108888a4018360c98 100644
+index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..759e906122cb19dc543e264bc4c0feeae4cf3537 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 @@ -282,6 +282,9 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
@@ -18844,8 +19035,21 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..ce8ff7f65133137346abe89108888a40
              if !canRead {
                  return
              }
+@@ -4650,7 +4690,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+                 }
+             }
+         }
+-        self.currentDeleteAnimationCorrelationIds.formUnion(expiredMessageStableIds)
++        if !self.allowDustEffect || UserDefaults.standard.bool(forKey: "XGram.disableDust") {
++            self.currentDeleteAnimationCorrelationIds.removeAll()
++        } else {
++            self.currentDeleteAnimationCorrelationIds.formUnion(expiredMessageStableIds)
++        }
+         
+         var appliedDeleteAnimationCorrelationIds = Set<UInt32>()
+         if !self.currentDeleteAnimationCorrelationIds.isEmpty && self.allowDustEffect {
 diff --git a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
-index 43adb0dd86aca259958daf4f835bc24383ff683d..bc33adc66125586ec458592e5953250d482e0334 100644
+index 43adb0dd86aca259958daf4f835bc24383ff683d..2ce0bd781f9a19977b677493ae12e22d35dad6ae 100644
 --- a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
 +++ b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
 @@ -491,7 +491,7 @@ private func ephemeralReplacementContextMenuItems(chatPresentationInterfaceState
@@ -18875,7 +19079,7 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..bc33adc66125586ec458592e5953250d
          if !actions.isEmpty, case .separator = actions[0] {
              actions.removeFirst()
          }
-@@ -4199,3 +4203,32 @@ private final class ChatRateTranscriptionContextItemNode: ASDisplayNode, Context
+@@ -4199,3 +4203,35 @@ private final class ChatRateTranscriptionContextItemNode: ASDisplayNode, Context
          return self
      }
  }
@@ -18890,6 +19094,9 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..bc33adc66125586ec458592e5953250d
 +        ("menuForward", strings.Conversation_ContextMenuForward),
 +        ("menuSelect", strings.Conversation_ContextMenuSelect),
 +        ("menuSave", strings.Conversation_SaveToFiles),
++        ("menuSaveMedia", strings.Gallery_SaveImage),
++        ("menuSaveMedia", strings.Gallery_SaveVideo),
++        ("menuSpeak", strings.Conversation_ContextMenuSpeak),
 +        ("menuTranslate", strings.Conversation_ContextMenuTranslate)
 +    ]
 +    let hidden = Set(choices.compactMap { name, title in UserDefaults.standard.bool(forKey: "XGram." + name) ? title : nil })
