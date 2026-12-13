@@ -12995,6 +12995,26 @@ index 7feca91713dd0f921c592c1fe53338911f510605..0b16f4c9396d152870a9dfe315deb2c9
          }
          
          public func updateStoriesArePinned(peerId: EnginePeer.Id, ids: [Int32: EngineStoryItem], isPinned: Bool) -> Signal<Never, UpdateStoriesArePinnedError> {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift
+index 066bb84392a0d4870fd90d6da5a535841a0c48ee..3db86df7602f56872772cc98dc425f1c7805385c 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift
+@@ -522,6 +522,15 @@ public extension EnginePeer {
+         return self._asPeer().isSubscription
+     }
+ 
++    /// Only a positive mutual_contact flag supplied by Telegram indicates reciprocity.
++    var xgramIsMutualContact: Bool {
++        guard case let .user(user) = self, user.id.namespace == Namespaces.Peer.CloudUser,
++              !self.isService, user.botInfo == nil, !user.isDeleted, !user.flags.contains(.isSupport) else {
++            return false
++        }
++        return user.flags.contains(.mutualContact)
++    }
++
+     var isService: Bool {
+         if case let .user(peer) = self {
+             if peer.id.isReplies {
 diff --git a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift b/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
 index 01bec102c62b823a0e6196cfe8c1b079c10d1211..3b0068033cf4dd22039a3c09ea620b9cc35251ab 100644
 --- a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
@@ -14989,10 +15009,10 @@ index 31b6b81cf3b38d872701af5615833103bfb24715..7df9ff31f750e79386f7b774a64cf656
                  hasSavedMessageTags,
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b9cf07aefbbf2e091ebdba45b6ca27378065ec4e
+index 0000000000000000000000000000000000000000..1291664b11b9be3143728906f78e377486b307dc
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,61 @@
 +import Foundation
 +import TelegramCore
 +import TelegramPresentationData
@@ -15005,6 +15025,7 @@ index 0000000000000000000000000000000000000000..b9cf07aefbbf2e091ebdba45b6ca2737
 +        public let value: String
 +    }
 +
++    public let mutualContact: String?
 +    public let peerId: Field?
 +    public let registration: Field?
 +
@@ -15024,7 +15045,10 @@ index 0000000000000000000000000000000000000000..b9cf07aefbbf2e091ebdba45b6ca2737
 +            return nil
 +        }
 +
-+        let isRussian = strings.baseLanguageCode == "ru"
++        let isRussian = strings.baseLanguageCode.hasPrefix("ru")
++        self.mutualContact = peer.xgramIsMutualContact
++            ? (isRussian ? "взаимный контакт" : "Mutual contact")
++            : nil
 +        self.peerId = UserDefaults.standard.bool(forKey: "XGram.showPeerIdsInProfiles")
 +            ? Field(label: isRussian ? "ID профиля" : "Peer ID", value: String(peerId))
 +            : nil
@@ -15568,22 +15592,29 @@ index 2dc2851e6e5679a15ce4a0271d807d218c20631e..f4743497d07205da25fa984192034f54
          self.updateNote = updateNote
          self.openDeletePeer = openDeletePeer
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
-index 7dcf0dc078351fe5d565bbcfeb611a12b2f7aead..d0954cc87c1a4a2715f32d7941ed1094975e7018 100644
+index 7dcf0dc078351fe5d565bbcfeb611a12b2f7aead..ea1276b704a8867a790d3992a5810d6b009e8211 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoProfileItems.swift
-@@ -45,6 +45,7 @@ enum InfoSection: Int, CaseIterable {
+@@ -44,7 +44,9 @@ enum InfoSection: Int, CaseIterable {
+     case community
      case calls
      case personalChannel
++    case xGramUserMetadata
      case peerInfo
 +    case xGramMetadata
      case agentProviders
      case balances
      case permissions
-@@ -920,6 +921,8 @@ func infoItems(
+@@ -920,6 +922,13 @@ func infoItems(
          }
      }
      
-+    items[.xGramMetadata] = xGramPeerProfileMetadataItems(data: data, presentationData: presentationData, interaction: interaction)
++    let metadata = xGramPeerProfileMetadataItems(data: data, presentationData: presentationData, interaction: interaction)
++    if case .user = data.peer {
++        items[.xGramUserMetadata] = metadata
++    } else {
++        items[.xGramMetadata] = metadata
++    }
 +
      if let peer = data.peer, let members = data.members, case let .shortList(_, memberList) = members {
          var canAddMembers = false
@@ -15952,10 +15983,10 @@ index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..f049e70bec7de33eff31a3bdbf7f0390
              self.controller?.presentInGlobalOverlay(contextController)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6250ee60585c4c970e1c8ded649ae3f96b7fe795
+index 0000000000000000000000000000000000000000..60298788e4fc9782fff15a0efe8162a2c8d9360b
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,52 @@
 +import Display
 +import PeerInfoData
 +import TelegramPresentationData
@@ -15994,6 +16025,15 @@ index 0000000000000000000000000000000000000000..6250ee60585c4c970e1c8ded649ae3f9
 +            text: registration.value,
 +            action: nil,
 +            requestLayout: { _ in }
++        ))
++    }
++
++    if let mutual = metadata.mutualContact {
++        items.append(PeerInfoScreenDisclosureItem(
++            id: "xGramMutualContact",
++            text: mutual,
++            hasArrow: false,
++            action: nil
 +        ))
 +    }
 +
@@ -16131,10 +16171,10 @@ index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..7e875ee1176aee813ac3291dd7754f94
      }
  
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
-index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..0a235e2fefc66f5fe25349041526f850e864e046 100644
+index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..509e7378b554a473304f31de2fa680f6005851dd 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
-@@ -1358,7 +1358,27 @@ final class ProfileScreenComponent: Component {
+@@ -1358,7 +1358,42 @@ final class ProfileScreenComponent: Component {
                  }
                  // The rows' text is built in the sentinel colours, the same in both looks; the cards draw it in `cardColors`
                  // as layers whose colours animate on the look switch (`ProfileInfoRowView.tinted`).
@@ -16142,8 +16182,9 @@ index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..0a235e2fefc66f5fe25349041526f850
 +                var infoRows = ProfileScreenComponent.infoRows(content.infoRows, rowContext: snapshot.rowContext, textContext: textContext, strings: environment.strings, colors: .textSentinels)
 +                if let data = component.data, let metadata = XGramProfileMetadata(data: data, strings: environment.strings) {
 +                    let colors = ProfileInfoCardView.Colors.textSentinels
++                    var metadataRows: [(row: ProfileInfoCardView.Row, interaction: ProfileRowInteraction)] = []
 +                    if let peerId = metadata.peerId {
-+                        infoRows.append((row: ProfileInfoCardView.Row(
++                        metadataRows.append((row: ProfileInfoCardView.Row(
 +                            id: "xGramPeerId",
 +                            label: peerId.label,
 +                            value: NSAttributedString(string: peerId.value, attributes: ProfileInfoCardView.valueAttributes(color: colors.accentAction)),
@@ -16152,12 +16193,26 @@ index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..0a235e2fefc66f5fe25349041526f850
 +                        ), interaction: ProfileRowInteraction(tap: .perform(.copyPeerId(peerId.value)), menu: [])))
 +                    }
 +                    if let registration = metadata.registration {
-+                        infoRows.append((row: ProfileInfoCardView.Row(
++                        metadataRows.append((row: ProfileInfoCardView.Row(
 +                            id: "xGramRegistrationMonth",
 +                            label: registration.label,
 +                            value: NSAttributedString(string: registration.value, attributes: ProfileInfoCardView.valueAttributes(color: colors.value)),
 +                            accessibilityLabel: "\(registration.label), \(registration.value)"
 +                        ), interaction: ProfileRowInteraction(tap: .none, menu: [])))
++                    }
++                    if let mutual = metadata.mutualContact {
++                        metadataRows.append((row: ProfileInfoCardView.Row(
++                            id: "xGramMutualContact",
++                            label: "",
++                            value: NSAttributedString(string: mutual, attributes: ProfileInfoCardView.valueAttributes(color: colors.value)),
++                            isAction: true,
++                            accessibilityLabel: mutual
++                        ), interaction: ProfileRowInteraction(tap: .none, menu: [])))
++                    }
++                    if case .user = data.peer {
++                        infoRows.insert(contentsOf: metadataRows, at: 0)
++                    } else {
++                        infoRows.append(contentsOf: metadataRows)
 +                    }
 +                }
                  var infoInteractions = Dictionary(infoRows.map { ($0.row.id, $0.interaction) }, uniquingKeysWith: { first, _ in first })
@@ -17062,7 +17117,7 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..0ebd1ca7683db437c1eeb04e2c0c89a6
                      self?.canReadHistory.set(true)
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..5ffbdd055f1c56290cc780312749280f89879c08
+index 0000000000000000000000000000000000000000..9feb65e24da5417a859adb0845b93407b1ab1154
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift
 @@ -0,0 +1,170 @@
@@ -17181,7 +17236,7 @@ index 0000000000000000000000000000000000000000..5ffbdd055f1c56290cc780312749280f
 +              messages.allSatisfy({ $0.id.peerId == first.id.peerId && $0.groupingKey == first.groupingKey && ChannelPostContent($0) != nil }) else {
 +            return []
 +        }
-+        let title = self.xgramMessageActionsUseRussian ? "Переслать копию" : "Forward a Copy"
++        let title = self.presentationData.strings.Conversation_ContextMenuForward
 +        return [.action(ContextMenuActionItem(text: title, icon: { theme in
 +            generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Forward"), color: theme.actionSheet.primaryTextColor)
 +        }, action: { [weak self] menu, _ in
