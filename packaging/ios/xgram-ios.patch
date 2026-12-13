@@ -7391,6 +7391,34 @@ index 0000000000000000000000000000000000000000..128d47e81a3673745fb4e9978ea220e4
 +| Other Desktop behavior | Review every remaining option in the Desktop XGram, Filters, General, Appearance, Chats and Other sections. Desktop tray, global shortcuts, pointer-only gestures and desktop window placement have no direct phone equivalent. Bind behavior that makes sense on the phone to native controls. |
 +
 +Use English as the source language and retain Russian for XGram additions. Respect the stock Telegram account lists and server-side permissions. Verify on a macOS runner and a signed iPhone install before claiming parity. AltStore Classic on a free account can limit app extensions and entitlements. In the main-app-only build, keep data in the private app container when iOS provides no App Group and keep secrets in the app's Keychain.
+diff --git a/submodules/AccountContext/Sources/ShareController.swift b/submodules/AccountContext/Sources/ShareController.swift
+index 6c349ab17ac864bc7465cc1523a764d410fcf544..0924d444484aa5638545b44f0182b1a69be2d515 100644
+--- a/submodules/AccountContext/Sources/ShareController.swift
++++ b/submodules/AccountContext/Sources/ShareController.swift
+@@ -7,7 +7,23 @@ import AnimationCache
+ import MultiAnimationRenderer
+ import Display
+ 
++/// A new post to send from this account. Only content formatting travels with it.
++public struct XGramChannelCopy {
++    public let text: String
++    public let attributes: [EngineMessage.Attribute]
++    public let media: EngineRawMedia?
++
++    public init(text: String, attributes: [EngineMessage.Attribute], media: EngineRawMedia?) {
++        self.text = text
++        self.attributes = attributes.filter {
++            $0 is TextEntitiesMessageAttribute || $0 is MediaSpoilerMessageAttribute || $0 is InvertMediaMessageAttribute
++        }
++        self.media = media
++    }
++}
++
+ public enum ShareScreenSubject {
++    case xgramChannelCopies([XGramChannelCopy])
+     case fromExternal(Int, ([EnginePeer.Id], [EnginePeer.Id: Int64], [EnginePeer.Id: StarsAmount], String, ShareControllerAccountContext, Bool) -> Signal<ShareControllerExternalStatus, ShareControllerError>)
+     case image([ImageRepresentationWithReference])
+     case media(AnyMediaReference)
 diff --git a/submodules/AccountUtils/Sources/AccountUtils.swift b/submodules/AccountUtils/Sources/AccountUtils.swift
 index 44d09f560fa2821705e8ae06d4970d87107f3bab..23bb8cba14ffc3c14885bda273d745724640388c 100644
 --- a/submodules/AccountUtils/Sources/AccountUtils.swift
@@ -9222,6 +9250,55 @@ index 0000000000000000000000000000000000000000..46b8e9d555f0b2a943ec43d35b72f49e
 +        XCTAssertEqual(Font.monospace(16.0).pointSize, expected.pointSize)
 +    }
 +}
+diff --git a/submodules/GalleryUI/Sources/GalleryController.swift b/submodules/GalleryUI/Sources/GalleryController.swift
+index b3baaf55360dbcf02a5856842252c2b76abfb942..f9b0526e6fe7705b80dd9f99e4329452b1b19461 100644
+--- a/submodules/GalleryUI/Sources/GalleryController.swift
++++ b/submodules/GalleryUI/Sources/GalleryController.swift
+@@ -305,7 +305,7 @@ public func galleryItemForEntry(
+     
+     if let image = media as? TelegramMediaImage {
+         if let file = image.video {
+-            let captureProtected = message.isCopyProtected() || message.containsSecretMedia || message.minAutoremoveOrClearTimeout == viewOnceTimeout || message.paidContent != nil || peerIsCopyProtected
++            let captureProtected = message.xgramProtectsScreen(peerIsCopyProtected: peerIsCopyProtected) || message.containsSecretMedia || message.minAutoremoveOrClearTimeout == viewOnceTimeout || message.paidContent != nil
+             
+             var originData = GalleryItemOriginData(title: message.effectiveAuthor.flatMap(EnginePeer.init)?.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder), timestamp: message.timestamp)
+             if Namespaces.Message.allNonRegular.contains(message.id.namespace) {
+@@ -362,7 +362,7 @@ public func galleryItemForEntry(
+     } else if let file = media as? TelegramMediaFile {
+         if file.isVideo {
+             let content: UniversalVideoContent
+-            let captureProtected = message.isCopyProtected() || message.containsSecretMedia || message.minAutoremoveOrClearTimeout == viewOnceTimeout || message.paidContent != nil || peerIsCopyProtected
++            let captureProtected = message.xgramProtectsScreen(peerIsCopyProtected: peerIsCopyProtected) || message.containsSecretMedia || message.minAutoremoveOrClearTimeout == viewOnceTimeout || message.paidContent != nil
+             if file.isAnimated {
+                 content = NativeVideoContent(id: .message(message.stableId, file.fileId), userLocation: .peer(message.id.peerId), fileReference: .message(message: MessageReference(message), media: file), imageReference: mediaImage.flatMap({ ImageMediaReference.message(message: MessageReference(message), media: $0) }), loopVideo: true, enableSound: false, tempFilePath: tempFilePath, captureProtected: captureProtected, storeAfterDownload: generateStoreAfterDownload?(message, file))
+             } else {
+@@ -503,11 +503,11 @@ public func galleryItemForEntry(
+         var content: UniversalVideoContent?
+         switch websiteType(of: webpageContent.websiteName) {
+         case .instagram where webpageContent.file != nil && webpageContent.image != nil && webpageContent.file!.isVideo:
+-            content = NativeVideoContent(id: .message(message.stableId, webpageContent.file?.id ?? webpage.webpageId), userLocation: .peer(message.id.peerId), fileReference: .message(message: MessageReference(message), media: webpageContent.file!), imageReference: webpageContent.image.flatMap({ ImageMediaReference.message(message: MessageReference(message), media: $0) }), streamVideo: .conservative, enableSound: true, captureProtected: message.isCopyProtected() || message.containsSecretMedia || peerIsCopyProtected, storeAfterDownload: nil)
++            content = NativeVideoContent(id: .message(message.stableId, webpageContent.file?.id ?? webpage.webpageId), userLocation: .peer(message.id.peerId), fileReference: .message(message: MessageReference(message), media: webpageContent.file!), imageReference: webpageContent.image.flatMap({ ImageMediaReference.message(message: MessageReference(message), media: $0) }), streamVideo: .conservative, enableSound: true, captureProtected: message.xgramProtectsScreen(peerIsCopyProtected: peerIsCopyProtected) || message.containsSecretMedia, storeAfterDownload: nil)
+         default:
+             if let embedUrl = webpageContent.embedUrl, let image = webpageContent.image {
+                 if let file = webpageContent.file, file.isVideo {
+-                    content = NativeVideoContent(id: .message(message.stableId, file.fileId), userLocation: .peer(message.id.peerId), fileReference: .message(message: MessageReference(message), media: file), imageReference: mediaImage.flatMap({ ImageMediaReference.message(message: MessageReference(message), media: $0) }), streamVideo: .conservative, loopVideo: loopVideos, tempFilePath: tempFilePath, captureProtected: message.isCopyProtected() || message.containsSecretMedia || peerIsCopyProtected, storeAfterDownload: generateStoreAfterDownload?(message, file))
++                    content = NativeVideoContent(id: .message(message.stableId, file.fileId), userLocation: .peer(message.id.peerId), fileReference: .message(message: MessageReference(message), media: file), imageReference: mediaImage.flatMap({ ImageMediaReference.message(message: MessageReference(message), media: $0) }), streamVideo: .conservative, loopVideo: loopVideos, tempFilePath: tempFilePath, captureProtected: message.xgramProtectsScreen(peerIsCopyProtected: peerIsCopyProtected) || message.containsSecretMedia, storeAfterDownload: generateStoreAfterDownload?(message, file))
+                 } else if URL(string: embedUrl)?.pathExtension == "mp4" {
+                     content = SystemVideoContent(userLocation: .peer(message.id.peerId), url: embedUrl, imageReference: .webPage(webPage: WebpageReference(webpage), media: image), dimensions: webpageContent.embedSize?.cgSize ?? CGSize(width: 640.0, height: 640.0), duration: webpageContent.duration.flatMap(Double.init) ?? 0.0)
+                 }
+diff --git a/submodules/GalleryUI/Sources/Items/ChatImageGalleryItem.swift b/submodules/GalleryUI/Sources/Items/ChatImageGalleryItem.swift
+index fb35fc975c54c86110c0c95d1a8652a7eb36b09d..8358e3d2ea09052925593a0aa981102a857ec860 100644
+--- a/submodules/GalleryUI/Sources/Items/ChatImageGalleryItem.swift
++++ b/submodules/GalleryUI/Sources/Items/ChatImageGalleryItem.swift
+@@ -464,7 +464,7 @@ final class ChatImageGalleryItemNode: ZoomableContentGalleryItemNode {
+         self.translateToLanguage = translateToLanguage
+         self.peerIsCopyProtected = peerIsCopyProtected
+         self.isSecret = isSecret
+-        self.imageNode.captureProtected = message.id.peerId.namespace == Namespaces.Peer.SecretChat || message.isCopyProtected() || peerIsCopyProtected || isSecret || message.paidContent != nil
++        self.imageNode.captureProtected = message.id.peerId.namespace == Namespaces.Peer.SecretChat || message.xgramProtectsScreen(peerIsCopyProtected: peerIsCopyProtected) || isSecret || message.paidContent != nil
+         self.updateFooter(animated: false)
+         
+         var title: String?
 diff --git a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift b/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
 index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..1a7e255a7eb4e2c7fe8986f164fe7d034d7c607f 100644
 --- a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
@@ -12918,6 +12995,38 @@ index 7feca91713dd0f921c592c1fe53338911f510605..0b16f4c9396d152870a9dfe315deb2c9
          }
          
          public func updateStoriesArePinned(peerId: EnginePeer.Id, ids: [Int32: EngineStoryItem], isPinned: Bool) -> Signal<Never, UpdateStoriesArePinnedError> {
+diff --git a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift b/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
+index 01bec102c62b823a0e6196cfe8c1b079c10d1211..3b0068033cf4dd22039a3c09ea620b9cc35251ab 100644
+--- a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
++++ b/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
+@@ -559,6 +559,27 @@ public extension Message {
+         }
+     }
+     
++    /// Only channel posts shown in the feed can be shared as local copies.
++    /// Keep the server copy flags intact for native forwards and all other callers.
++    var xgramIsChannelPost: Bool {
++        guard self.id.namespace == Namespaces.Message.Cloud, self.id.id > 0,
++              let channel = self.peers[self.id.peerId] as? TelegramChannel,
++              case .broadcast = channel.info, !channel.isMonoForum,
++              !self.hasMediaViewTimer, self.paidContent == nil,
++              self.adAttribute == nil, self.activeEphemeralReplacementMessage == nil else {
++            return false
++        }
++        return !self.attributes.contains { attribute in
++            attribute is EphemeralMessageAttribute || attribute is EphemeralOutgoingMessageAttribute ||
++                attribute is GuestChatMessageAttribute || attribute is RestrictedContentMessageAttribute
++        }
++    }
++
++    /// Screen capture is independent of permission to forward, copy or archive.
++    func xgramProtectsScreen(peerIsCopyProtected: Bool) -> Bool {
++        return (peerIsCopyProtected || self.isCopyProtected()) && !self.xgramIsChannelPost
++    }
++
+     func isCopyProtected() -> Bool {
+         if self.flags.contains(.CopyProtected) {
+             return true
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramArchiveAttachmentDownloadTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramArchiveAttachmentDownloadTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..b9e66f764051baa46bedc38e0962414863c12c0d
@@ -14044,7 +14153,7 @@ index 879072447d329e0f34259a1ca15172eb67232b71..d653bc15dd7820ff2cf305868f199a7a
                          dateReactionsAndPeers = ([], [])
                      }
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveInstantVideoNode/Sources/ChatMessageInteractiveInstantVideoNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveInstantVideoNode/Sources/ChatMessageInteractiveInstantVideoNode.swift
-index b8e96eaeb96dbd5c62f685471b0f9863bb19f6e4..9be6578cf632a47abc7c2eb7ae0cb4c0892b8e15 100644
+index b8e96eaeb96dbd5c62f685471b0f9863bb19f6e4..9dc72d59d2a2b0ed7b3dfa636ed527c07395b95f 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveInstantVideoNode/Sources/ChatMessageInteractiveInstantVideoNode.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveInstantVideoNode/Sources/ChatMessageInteractiveInstantVideoNode.swift
 @@ -553,7 +553,7 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
@@ -14056,6 +14165,46 @@ index b8e96eaeb96dbd5c62f685471b0f9863bb19f6e4..9be6578cf632a47abc7c2eb7ae0cb4c0
              if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
                  dateReactionsAndPeers = ([], [])
              }
+@@ -810,7 +810,7 @@ public class ChatMessageInteractiveInstantVideoNode: ASDisplayNode {
+                                         }
+                                     }
+                                 }
+-                            }), content: NativeVideoContent(id: .message(item.message.stableId, telegramFile.fileId), userLocation: .peer(item.message.id.peerId), fileReference: .message(message: MessageReference(item.message), media: telegramFile), streamVideo: streamVideo ? .conservative : .none, enableSound: false, fetchAutomatically: false, isAudioVideoMessage: true, captureProtected: item.associatedData.isCopyProtectionEnabled || item.message.isCopyProtected(), storeAfterDownload: nil), priority: item.associatedData.isStandalone ? .overlay : .embedded, autoplay: item.context.sharedContext.energyUsageSettings.autoplayVideo && !isViewOnceMessage)
++                            }), content: NativeVideoContent(id: .message(item.message.stableId, telegramFile.fileId), userLocation: .peer(item.message.id.peerId), fileReference: .message(message: MessageReference(item.message), media: telegramFile), streamVideo: streamVideo ? .conservative : .none, enableSound: false, fetchAutomatically: false, isAudioVideoMessage: true, captureProtected: item.message.xgramProtectsScreen(peerIsCopyProtected: item.associatedData.isCopyProtectionEnabled), storeAfterDownload: nil), priority: item.associatedData.isStandalone ? .overlay : .embedded, autoplay: item.context.sharedContext.energyUsageSettings.autoplayVideo && !isViewOnceMessage)
+                             if let previousVideoNode = previousVideoNode {
+                                 videoNode.bounds = previousVideoNode.bounds
+                                 videoNode.position = previousVideoNode.position
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveMediaNode/Sources/ChatMessageInteractiveMediaNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveMediaNode/Sources/ChatMessageInteractiveMediaNode.swift
+index 48c8b520de304988e4522d26153b90c1221b9717..f2f723b76975447cc7c7ea2749dff03d243ede78 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveMediaNode/Sources/ChatMessageInteractiveMediaNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveMediaNode/Sources/ChatMessageInteractiveMediaNode.swift
+@@ -2059,7 +2059,7 @@ public final class ChatMessageInteractiveMediaNode: ASDisplayNode, GalleryItemTr
+                                             autoFetchFullSizeThumbnail: true,
+                                             // The node made here is the one the gallery takes over: protect it as the
+                                             // gallery would.
+-                                            captureProtected: associatedData.isCopyProtectionEnabled || message.isCopyProtected() || isExtendedMedia || message.paidContent != nil || message.containsSecretMedia || message.minAutoremoveOrClearTimeout == viewOnceTimeout,
++                                            captureProtected: message.xgramProtectsScreen(peerIsCopyProtected: associatedData.isCopyProtectionEnabled) || isExtendedMedia || message.paidContent != nil || message.containsSecretMedia || message.minAutoremoveOrClearTimeout == viewOnceTimeout,
+                                             codecConfiguration: HLSCodecConfiguration(context: context),
+                                             // These three reach only the base-file player used when no quality is
+                                             // playable.
+@@ -2086,7 +2086,7 @@ public final class ChatMessageInteractiveMediaNode: ASDisplayNode, GalleryItemTr
+                                             autoFetchFullSizeThumbnail: true,
+                                             continuePlayingWithoutSoundOnLostAudioSession: isInlinePlayableVideo,
+                                             placeholderColor: emptyColor,
+-                                            captureProtected: associatedData.isCopyProtectionEnabled || message.isCopyProtected() || isExtendedMedia,
++                                            captureProtected: message.xgramProtectsScreen(peerIsCopyProtected: associatedData.isCopyProtectionEnabled) || isExtendedMedia,
+                                             storeAfterDownload: { [weak context] in
+                                                 guard let context, let peerId else {
+                                                     return
+@@ -2388,7 +2388,7 @@ public final class ChatMessageInteractiveMediaNode: ASDisplayNode, GalleryItemTr
+                             }
+                             
+                             if let updateImageSignal = updateImageSignal {
+-                                strongSelf.imageNode.captureProtected = associatedData.isCopyProtectionEnabled || message.isCopyProtected() || isExtendedMedia
++                                strongSelf.imageNode.captureProtected = message.xgramProtectsScreen(peerIsCopyProtected: associatedData.isCopyProtectionEnabled) || isExtendedMedia
+                                 strongSelf.imageNode.setSignal(updateImageSignal(synchronousLoads, false), attemptSynchronously: synchronousLoads)
+ 
+                                 var imageDimensions: CGSize?
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageItemCommon/Sources/ChatHistoryItemNeighbors.swift b/submodules/TelegramUI/Components/Chat/ChatMessageItemCommon/Sources/ChatHistoryItemNeighbors.swift
 index ddf5560fb200fdbfb55cb3384e89b3b64192be10..dd2952a2ef8384571fcd07e436a030cb1b7a774f 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageItemCommon/Sources/ChatHistoryItemNeighbors.swift
@@ -14269,6 +14418,19 @@ index e86d6d9035fb87a2ff434a138c7a9ec578135600..d608d394b17d14c87d41036d28a8ef7f
                  let buttonsUpdate = buttonsNode.prepareUpdate(
                      context: item.context,
                      presentationData: item.presentationData,
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageReplyInfoNode/Sources/ChatMessageReplyInfoNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageReplyInfoNode/Sources/ChatMessageReplyInfoNode.swift
+index 490443fc48020618cc67bd9c1b0cd8580e1a6710..b673035df6503a73a8ee5e7c447c8097be0e9e75 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageReplyInfoNode/Sources/ChatMessageReplyInfoNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageReplyInfoNode/Sources/ChatMessageReplyInfoNode.swift
+@@ -853,7 +853,7 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
+                     node.imageNode = nil
+                 }
+                 if let message = arguments.message {
+-                    node.imageNode?.captureProtected = arguments.associatedData.isCopyProtectionEnabled || message.isCopyProtected()
++                    node.imageNode?.captureProtected = message.xgramProtectsScreen(peerIsCopyProtected: arguments.associatedData.isCopyProtectionEnabled)
+                 }
+                 
+                 titleNode.frame = CGRect(origin: CGPoint(x: leftInset - textInsets.left - 2.0, y: spacing - textInsets.top + 1.0), size: titleLayout.size)
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode/Sources/ChatMessageRestrictedBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode/Sources/ChatMessageRestrictedBubbleContentNode.swift
 index 0dafb5b39a062eec15e69bb01d215ead1ec25365..757cbf3a9f245078e6dc4d1c0ac52c679c4b4664 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode/Sources/ChatMessageRestrictedBubbleContentNode.swift
@@ -14283,9 +14445,18 @@ index 0dafb5b39a062eec15e69bb01d215ead1ec25365..757cbf3a9f245078e6dc4d1c0ac52c67
                      dateReactionsAndPeers = ([], [])
                  }
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageRichDataBubbleContentNode/Sources/ChatMessageRichDataBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageRichDataBubbleContentNode/Sources/ChatMessageRichDataBubbleContentNode.swift
-index a01f2ab8aa690eabdabe74dbc17b49e2ad897f28..a24139958e1a77eb6f7408c1d57ab3cc513f47de 100644
+index a01f2ab8aa690eabdabe74dbc17b49e2ad897f28..44271002a398deb9edf49d9e2a4ea9567da0e9e4 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageRichDataBubbleContentNode/Sources/ChatMessageRichDataBubbleContentNode.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageRichDataBubbleContentNode/Sources/ChatMessageRichDataBubbleContentNode.swift
+@@ -429,7 +429,7 @@ public class ChatMessageRichDataBubbleContentNode: ChatMessageBubbleContentNode
+     /// than captured once: `isCopyProtectionEnabled` is a peer setting that can flip while the
+     /// bubble is on screen.
+     private static func isCaptureProtected(item: ChatMessageBubbleContentItem) -> Bool {
+-        return item.associatedData.isCopyProtectionEnabled || item.message.isCopyProtected()
++        return item.message.xgramProtectsScreen(peerIsCopyProtected: item.associatedData.isCopyProtectionEnabled)
+     }
+ 
+     /// Builds (or reuses) the V2View. Same-message stableVersion bumps (streamed AI chunks) reuse
 @@ -716,7 +716,7 @@ public class ChatMessageRichDataBubbleContentNode: ChatMessageBubbleContentNode
                  let showMoreExpanded = (showMoreExpandedState?.messageId == item.message.id) ? (showMoreExpandedState?.value ?? false) : false
                  let page = (showMoreExpanded ? attribute.fullInstantPage : nil) ?? attribute.instantPage
@@ -16463,6 +16634,157 @@ index 06ae9389a77c8a65b3218a26f06ae6281d096dab..72b8340314b98b7630dba1aecbd98b03
          XCTAssertEqual(self.rows(f, in: .myProfile), [.myProfile])
          XCTAssertEqual(self.rows(f, in: .support), [.askQuestion, .faq, .features])
      }
+diff --git a/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift b/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift
+index 63aff5d4080e33db355b7ca1585987a9c6262686..47b5342601cfa646d1557550c986bf9841ddce04 100644
+--- a/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift
++++ b/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreen.swift
+@@ -389,7 +389,7 @@ public final class ShareScreen: ViewControllerComponentContainer {
+         self.linkPending = false
+         self.copyWhenLinkReady = false
+         switch self.subject {
+-        case .image, .fromExternal, .quote:
++        case .image, .fromExternal, .quote, .xgramChannelCopies:
+             break
+         case let .mapMedia(media):
+             let latLong = "\(media.latitude),\(media.longitude)"
+diff --git a/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreenSendCoordinator.swift b/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreenSendCoordinator.swift
+index d1ee62eda0d8330098a0be02fe5d6b826f2d3136..fc2b540b02756170a0a4b77520b883fc870891ec 100644
+--- a/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreenSendCoordinator.swift
++++ b/submodules/TelegramUI/Components/ShareScreen/Sources/ShareScreenSendCoordinator.swift
+@@ -57,6 +57,8 @@ final class ShareScreenSendCoordinator {
+             return 1 + (Self.forwardSource(reference) != nil && caption.length != 0 ? 1 : 0)
+         case .text:
+             return 1 + (caption.length == 0 ? 0 : 1)
++        case let .xgramChannelCopies(copies):
++            return copies.count + (caption.length == 0 ? 0 : 1)
+         case let .messages(messages):
+             return messages.count + (caption.length == 0 ? 0 : 1)
+         }
+@@ -141,6 +143,20 @@ final class ShareScreenSendCoordinator {
+         case let .mapMedia(media):
+             if caption.length > 0 { messages.append(textMessage(caption)) }
+             messages.append(textMessage(NSAttributedString(string: ""), mediaReference: .standalone(media: media)))
++        case let .xgramChannelCopies(copies):
++            if caption.length > 0 { messages.append(textMessage(caption)) }
++            let group = copies.count > 1 ? Int64.random(in: Int64.min ... Int64.max) : nil
++            let reply = threadId.map { EngineMessageReplySubject(messageId: EngineMessage.Id(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: $0)), quote: nil, innerSubject: nil) }
++            for copy in copies {
++                let correlationId = Int64.random(in: Int64.min ... Int64.max)
++                correlationIds.append(correlationId)
++                messages.append(.message(
++                    text: copy.text, attributes: attributes + copy.attributes, inlineStickers: [:],
++                    mediaReference: copy.media.map { .standalone(media: $0) }, threadId: threadId,
++                    replyToMessageId: reply, replyToStoryId: nil, localGroupingKey: group,
++                    correlationId: correlationId, bubbleUpEmojiOrStickersets: []
++                ))
++            }
+         case let .messages(source):
+             if caption.length > 0 { messages.append(textMessage(caption)) }
+             for message in source {
+@@ -153,6 +169,10 @@ final class ShareScreenSendCoordinator {
+     }
+ 
+     private func isMultipleSlowmodeMessages(caption: NSAttributedString) -> Bool {
++        if case .xgramChannelCopies = self.subject {
++            // One post or an album, plus the optional separate comment.
++            return caption.length > 0
++        }
+         if case let .messages(messages) = self.subject,
+            let groupingKey = messages.first?.groupingKey,
+            messages.allSatisfy({ $0.groupingKey == groupingKey }) {
+@@ -254,6 +274,18 @@ final class ShareScreenSendCoordinator {
+             default: return false
+             }
+         }
++        func mediaIsRestricted(_ media: EngineRawMedia) -> Bool {
++            if media is TelegramMediaImage { return banned(.banSendPhotos) }
++            if let file = media as? TelegramMediaFile {
++                if file.isSticker || file.isAnimated { return banned(.banSendStickers) }
++                if file.isInstantVideo { return banned(.banSendInstantVideos) }
++                if file.isVoice { return banned(.banSendVoice) }
++                if file.isMusic { return banned(.banSendMusic) }
++                if file.isVideo { return banned(.banSendVideos) }
++                return banned(.banSendFiles)
++            }
++            return false
++        }
+         if caption.length > 0 && banned(.banSendText) { return true }
+         switch self.subject {
+         case .fromExternal:
+@@ -264,17 +296,13 @@ final class ShareScreenSendCoordinator {
+             return false
+         case .image:
+             return banned(.banSendPhotos)
+-        case let .media(reference):
+-            if reference.media is TelegramMediaImage { return banned(.banSendPhotos) }
+-            if let file = reference.media as? TelegramMediaFile {
+-                if file.isSticker || file.isAnimated { return banned(.banSendStickers) }
+-                if file.isInstantVideo { return banned(.banSendInstantVideos) }
+-                if file.isVoice { return banned(.banSendVoice) }
+-                if file.isMusic { return banned(.banSendMusic) }
+-                if file.isVideo { return banned(.banSendVideos) }
+-                return banned(.banSendFiles)
++        case let .xgramChannelCopies(copies):
++            return copies.contains { copy in
++                guard let media = copy.media else { return banned(.banSendText) }
++                return mediaIsRestricted(media)
+             }
+-            return false
++        case let .media(reference):
++            return mediaIsRestricted(reference.media)
+         case let .messages(messages):
+             for message in messages {
+                 if message.isCopyProtected() { return true }
+diff --git a/submodules/TelegramUI/Components/ShareScreen/Tests/ShareScreenSendMessagesTests.swift b/submodules/TelegramUI/Components/ShareScreen/Tests/ShareScreenSendMessagesTests.swift
+index 89ff1e116e85f2a8d3ad3c01bf62f0825803b8d3..dfe0b3c61d5931a247e6e74431b45b4bc69c6812 100644
+--- a/submodules/TelegramUI/Components/ShareScreen/Tests/ShareScreenSendMessagesTests.swift
++++ b/submodules/TelegramUI/Components/ShareScreen/Tests/ShareScreenSendMessagesTests.swift
+@@ -34,6 +34,45 @@ final class ShareScreenSendMessagesTests: XCTestCase {
+         return attributes.compactMap { $0 as? ForwardOptionsMessageAttribute }.first
+     }
+ 
++    func testChannelCopyIsANewMessageAndKeepsFormatting() {
++        let copy = XGramChannelCopy(text: "Hello", attributes: [
++            TextEntitiesMessageAttribute(entities: [MessageTextEntity(range: 0 ..< 5, type: .Bold)]),
++            ForwardOptionsMessageAttribute(hideNames: true, hideCaptions: true)
++        ], media: nil)
++        let outgoing = self.messages(.xgramChannelCopies([copy]), hidesSenderNames: false)
++        XCTAssertEqual(outgoing.count, 1)
++        guard case let .message(text, attributes, _, media, _, _, _, grouping, _, _) = outgoing.first else {
++            return XCTFail("Expected a text message")
++        }
++        XCTAssertEqual(text, "Hello")
++        XCTAssertNil(media)
++        XCTAssertNil(grouping)
++        XCTAssertEqual(attributes.count, 1)
++        XCTAssertEqual((attributes.first as? TextEntitiesMessageAttribute)?.entities.first?.type, .Bold)
++    }
++
++    func testChannelAlbumSharesOneNewGroupAndKeepsCommentSeparate() {
++        let image = TelegramMediaImage(imageId: EngineMedia.Id(namespace: Namespaces.Media.LocalImage, id: 8), representations: [], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
++        let subject = ShareScreenSubject.xgramChannelCopies([
++            XGramChannelCopy(text: "Caption", attributes: [], media: image),
++            XGramChannelCopy(text: "", attributes: [], media: image)
++        ])
++        let outgoing = self.messages(subject, caption: "Comment", hidesSenderNames: false)
++        XCTAssertEqual(ShareScreenSendCoordinator.messageCount(subject: subject, caption: NSAttributedString(string: "Comment")), 3)
++        guard outgoing.count == 3,
++              case let .message(comment, _, _, _, _, _, _, commentGroup, _, _) = outgoing[0],
++              case let .message(caption, _, _, first, _, _, _, firstGroup, _, _) = outgoing[1],
++              case let .message(_, _, _, second, _, _, _, secondGroup, _, _) = outgoing[2],
++              case .standalone? = first, case .standalone? = second else {
++            return XCTFail("Expected a comment and two uploads")
++        }
++        XCTAssertEqual(comment, "Comment")
++        XCTAssertNil(commentGroup)
++        XCTAssertEqual(caption, "Caption")
++        XCTAssertNotNil(firstGroup)
++        XCTAssertEqual(firstGroup, secondGroup)
++    }
++
+     func testGalleryGifIsForwardedFromItsSourceMessage() {
+         let messages = self.messages(self.galleryGifSubject(), hidesSenderNames: false)
+         XCTAssertEqual(messages.count, 1)
 diff --git a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryChatContent.swift b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryChatContent.swift
 index 417b37afab1702a1a20590084151454f8b1c34aa..0909babbae496ab86d3f98c5c679288d82624e8f 100644
 --- a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryChatContent.swift
@@ -16684,10 +17006,10 @@ index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..88a535db691a0c2eef1d0f53fec619d2
              
              guard let peerId = self.chatLocation.peerId else {
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
-index fe873b27d659376f4d24fec316805f714ea34d7f..71136c3b12fb7c3ab8a30671252f539c16d53f06 100644
+index fe873b27d659376f4d24fec316805f714ea34d7f..0ebd1ca7683db437c1eeb04e2c0c89a6a75a5712 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
-@@ -48,10 +48,27 @@ extension ChatControllerImpl {
+@@ -48,10 +48,31 @@ extension ChatControllerImpl {
              }
  
              let canBypassReactionRestrictions = canBypassRestrictions(chatPresentationInterfaceState: self.presentationInterfaceState)
@@ -16705,7 +17027,11 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..71136c3b12fb7c3ab8a30671252f539c
 +            |> mapToSignal { [weak self, weak node] hasPreviousEdits -> Signal<ContextController.Items, NoError> in
 +                guard let self else { return .complete() }
 +                return contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState: self.presentationInterfaceState, context: self.context, messages: updatedMessages, controllerInteraction: self.controllerInteraction, selectAll: selectAll, interfaceInteraction: self.interfaceInteraction, messageNode: node as? ChatMessageItemView, additionalMessageActions: { [weak self, weak node] message in
-+                    return self?.xgramMessageContextItems(message: message, messageNode: location == nil ? node as? ChatMessageItemView : nil, hasPreviousEdits: hasPreviousEdits) ?? []
++                    guard let self else { return [] }
++                    if self.presentationInterfaceState.copyProtectionEnabled || message.isCopyProtected() {
++                        return self.xgramChannelPostActions(messages: selectAll ? updatedMessages : [message])
++                    }
++                    return self.xgramMessageContextItems(message: message, messageNode: location == nil ? node as? ChatMessageItemView : nil, hasPreviousEdits: hasPreviousEdits)
 +                })
 +            }
  
@@ -16716,7 +17042,7 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..71136c3b12fb7c3ab8a30671252f539c
                  peerMessageAllowedReactions(context: self.context, message: topMessage, ignoreDefault: canBypassReactionRestrictions),
                  peerMessageSelectedReactions(context: self.context, message: EngineMessage(topMessage)),
                  topMessageReactions(context: self.context, message: topMessage, subPeerId: self.chatLocation.threadId.flatMap(EnginePeer.Id.init), ignoreDefault: canBypassReactionRestrictions),
-@@ -129,7 +146,7 @@ extension ChatControllerImpl {
+@@ -129,7 +150,7 @@ extension ChatControllerImpl {
                  actions.context = self.context
                  actions.animationCache = self.controllerInteraction?.presentationContext.animationCache
                                                           
@@ -16725,6 +17051,191 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..71136c3b12fb7c3ab8a30671252f539c
                      actions.reactionItems = topReactions.map { ReactionContextItem.reaction(item: $0, icon: .none) }
                      actions.selectedReactionItems = selectedReactions.reactions
                      if message.areReactionsTags(accountPeerId: self.context.account.peerId) {
+@@ -330,7 +351,7 @@ extension ChatControllerImpl {
+                     }
+                 }
+                 
+-                let isSecret = self.presentationInterfaceState.copyProtectionEnabled || self.presentationInterfaceState.myCopyProtectionEnabled || self.chatLocation.peerId?.namespace == Namespaces.Peer.SecretChat
++                let isSecret = self.presentationInterfaceState.xgramProtectsChatScreen || updatedMessages.contains { $0.xgramProtectsScreen(peerIsCopyProtected: self.presentationInterfaceState.copyProtectionEnabled) }
+                 let controller = makeContextController(presentationData: self.presentationData, source: source, items: .single(actions), recognizer: recognizer, gesture: gesture, disableScreenshots: isSecret, hideReactionPanelTail: hideReactionPanelTail)
+                 controller.dismissed = { [weak self] in
+                     self?.canReadHistory.set(true)
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ffbdd055f1c56290cc780312749280f89879c08
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift
+@@ -0,0 +1,170 @@
++import Foundation
++import UIKit
++import AccountContext
++import AppBundle
++import ChatControllerInteraction
++import ChatPresentationInterfaceState
++import ContextUI
++import Display
++import OverlayStatusController
++import PresentationDataUtils
++import ShareScreen
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import UndoUI
++
++extension ChatPresentationInterfaceState {
++    /// A channel's feed, long-press preview, zoom and pinned banner share this rule.
++    var xgramProtectsChatScreen: Bool {
++        if self.chatLocation.peerId?.namespace == Namespaces.Peer.SecretChat ||
++            self.chatLocation.peerId?.isVerificationCodes == true || self.myCopyProtectionEnabled {
++            return true
++        }
++        guard self.copyProtectionEnabled else { return false }
++        if let channel = self.renderedPeer?.peer as? TelegramChannel, case .broadcast = channel.info, !channel.isMonoForum {
++            return false
++        }
++        return true
++    }
++}
++
++private enum ChannelCopyError: Error {
++    case unavailable
++}
++
++private enum ChannelPostContent {
++    case text
++    case photo(TelegramMediaImage, TelegramMediaImageRepresentation)
++    case file(TelegramMediaFile)
++
++    init?(_ message: EngineRawMessage) {
++        guard message.xgramIsChannelPost, !message.flags.isSending, !message.flags.contains(.Failed),
++              message.pendingProcessingAttribute == nil, message.richText == nil else { return nil }
++
++        if message.media.allSatisfy({ $0 is TelegramMediaWebpage }), !message.text.isEmpty {
++            self = .text
++        } else if message.media.count == 1, let image = message.media.first as? TelegramMediaImage,
++                  let representation = largestImageRepresentation(image.representations) {
++            self = .photo(image, representation)
++        } else if message.media.count == 1, let file = message.media.first as? TelegramMediaFile {
++            self = .file(file)
++        } else {
++            return nil
++        }
++    }
++
++    /// The cloud file belongs to the source message. Prepare a local upload with a new
++    /// media id, keeping the source resource in the cache for the channel's own viewer.
++    func prepare(message: EngineRawMessage, engine: TelegramEngine) -> Signal<XGramChannelCopy, ChannelCopyError> {
++        let reference: MediaResourceReference
++        let type: MediaResourceUserContentType
++        let makeMedia: (LocalFileMediaResource) -> EngineRawMedia
++        let id = Int64.random(in: Int64.min ... Int64.max)
++        switch self {
++        case .text:
++            return .single(XGramChannelCopy(text: message.text, attributes: message.attributes, media: nil))
++        case let .photo(image, representation):
++            reference = ImageMediaReference.message(message: MessageReference(message), media: image).resourceReference(representation.resource)
++            type = .image
++            makeMedia = { resource in
++                let full = TelegramMediaImageRepresentation(dimensions: representation.dimensions, resource: resource, progressiveSizes: [], immediateThumbnailData: nil)
++                return TelegramMediaImage(
++                    imageId: EngineMedia.Id(namespace: Namespaces.Media.LocalImage, id: id),
++                    representations: [full], immediateThumbnailData: image.immediateThumbnailData,
++                    reference: nil, partialReference: nil, flags: []
++                )
++            }
++        case let .file(file):
++            reference = FileMediaReference.message(message: MessageReference(message), media: file).resourceReference(file.resource)
++            type = MediaResourceUserContentType(file: file)
++            makeMedia = { resource in
++                return TelegramMediaFile(
++                    fileId: EngineMedia.Id(namespace: Namespaces.Media.LocalFile, id: id),
++                    partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [],
++                    immediateThumbnailData: file.immediateThumbnailData, mimeType: file.mimeType,
++                    size: file.size, attributes: file.attributes, alternativeRepresentations: []
++                )
++            }
++        }
++
++        return engine.resources.fetch(reference: reference, userLocation: .peer(message.id.peerId), userContentType: type, reportResultStatus: true)
++        |> mapError { _ in ChannelCopyError.unavailable }
++        |> take(1)
++        |> deliverOn(Queue.concurrentDefaultQueue())
++        |> mapToSignal { _ -> Signal<XGramChannelCopy, ChannelCopyError> in
++            let source = EngineMediaResource.Id(reference.resource.id)
++            guard engine.resources.completedResourceStoragePath(id: source) != nil else { return .fail(.unavailable) }
++            let resource = LocalFileMediaResource(fileId: id, size: reference.resource.size)
++            let local = EngineMediaResource.Id(resource.id)
++            engine.resources.copyResourceData(from: source, to: local, synchronous: true)
++            guard engine.resources.completedResourceStoragePath(id: local) != nil else { return .fail(.unavailable) }
++            return .single(XGramChannelCopy(text: message.text, attributes: message.attributes, media: makeMedia(resource)))
++        }
++    }
++}
++
++extension ChatControllerImpl {
++    func xgramChannelPostActions(messages: [EngineRawMessage]) -> [ContextMenuItem] {
++        guard !UserDefaults.standard.bool(forKey: "XGram.menuForward"),
++              let first = messages.first, self.chatLocation.peerId == first.id.peerId,
++              !self.presentationInterfaceState.isNotAccessible,
++              messages.count == 1 || first.groupingKey != nil,
++              messages.allSatisfy({ $0.id.peerId == first.id.peerId && $0.groupingKey == first.groupingKey && ChannelPostContent($0) != nil }) else {
++            return []
++        }
++        let title = self.xgramMessageActionsUseRussian ? "Переслать копию" : "Forward a Copy"
++        return [.action(ContextMenuActionItem(text: title, icon: { theme in
++            generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Forward"), color: theme.actionSheet.primaryTextColor)
++        }, action: { [weak self] menu, _ in
++            menu?.dismiss(completion: { [weak self] in
++                self?.xgramPrepareChannelPost(messages.sorted { $0.id < $1.id })
++            })
++        }))]
++    }
++
++    private func xgramPrepareChannelPost(_ messages: [EngineRawMessage]) {
++        guard !self.presentAccountFrozenInfoIfNeeded() else { return }
++        let engine = self.context.engine
++        let items = messages.map { TelegramEngine.EngineData.Item.Messages.Message(id: $0.id) }
++        let prepare = engine.data.get(EngineDataMap(items))
++        |> take(1)
++        |> mapToSignalPromotingError { latest -> Signal<[XGramChannelCopy], ChannelCopyError> in
++            var copies: [Signal<XGramChannelCopy, ChannelCopyError>] = []
++            for original in messages {
++                guard let current = (latest[original.id] ?? nil)?._asMessage(),
++                      current.stableVersion == original.stableVersion,
++                      current.groupingKey == original.groupingKey,
++                      let content = ChannelPostContent(current) else { return .fail(.unavailable) }
++                copies.append(content.prepare(message: current, engine: engine))
++            }
++            return combineLatest(copies)
++        }
++
++        let progress = (Signal<Never, NoError> { [weak self] _ in
++            guard let self else { return EmptyDisposable }
++            let controller = OverlayStatusController(theme: self.presentationData.theme, type: .loading(cancelled: { [weak self] in
++                self?.xgramChannelCopyDisposable.set(nil)
++            }))
++            self.present(controller, in: .window(.root))
++            return ActionDisposable { [weak controller] in
++                Queue.mainQueue().async { controller?.dismiss() }
++            }
++        }
++        |> runOn(Queue.mainQueue())
++        |> delay(0.25, queue: Queue.mainQueue())).startStrict()
++
++        self.xgramChannelCopyDisposable.set((prepare
++        |> deliverOnMainQueue
++        |> afterDisposed { progress.dispose() }).startStrict(next: { [weak self] copies in
++            guard let self, self.chatLocation.peerId == messages.first?.id.peerId,
++                  !self.presentationInterfaceState.isNotAccessible, self.isViewLoaded, self.view.window != nil else { return }
++            let screen = ShareScreen(context: self.context, subject: .xgramChannelCopies(copies), externalShare: false, updatedPresentationData: self.updatedPresentationData)
++            self.present(ShareScreenHostController(screen: screen, theme: self.presentationData.theme), in: .window(.root))
++        }, error: { [weak self] _ in
++            guard let self else { return }
++            let text = self.xgramMessageActionsUseRussian ? "Не удалось подготовить копию. Проверьте соединение и откройте публикацию заново." : "Couldn't prepare a copy. Check your connection and reopen the post."
++            self.controllerInteraction?.displayUndo(.copy(text: text))
++        }))
++    }
++}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..54a247826623aa7b509aab595ba13dfe845a8ca1
@@ -18752,10 +19263,35 @@ index 0000000000000000000000000000000000000000..fb2fe70283cd15b69a6903c059ea62de
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
-index 51ea8df48173b5d055124954a6daafd2b450f026..65bc69f3555192b279a21475e6b60bc6d87c4812 100644
+index 51ea8df48173b5d055124954a6daafd2b450f026..8757ef75c10598e737d01c6e54e9c3b88abf0da9 100644
 --- a/submodules/TelegramUI/Sources/ChatController.swift
 +++ b/submodules/TelegramUI/Sources/ChatController.swift
-@@ -8965,9 +8965,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -370,6 +370,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+     let editMessageErrorsDisposable = MetaDisposable()
+     let enqueueMediaMessageDisposable = MetaDisposable()
+     var resolvePeerByNameDisposable: MetaDisposable?
++    let xgramChannelCopyDisposable = MetaDisposable()
+     var shareStatusDisposable: MetaDisposable?
+     var clearCacheDisposable: MetaDisposable?
+     var bankCardDisposable: MetaDisposable?
+@@ -2483,7 +2484,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+                 }
+             }
+ 
+-            let isSecret = strongSelf.presentationInterfaceState.copyProtectionEnabled || strongSelf.chatLocation.peerId?.namespace == Namespaces.Peer.SecretChat
++            let isSecret = strongSelf.presentationInterfaceState.xgramProtectsChatScreen
+             let pinchController = makePinchController(sourceNode: sourceNode, disableScreenshots: isSecret, getContentAreaInScreenSpace: {
+                 guard let strongSelf = self else {
+                     return CGRect()
+@@ -6993,6 +6994,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+         self.editMessageErrorsDisposable.dispose()
+         self.enqueueMediaMessageDisposable.dispose()
+         self.resolvePeerByNameDisposable?.dispose()
++        self.xgramChannelCopyDisposable.dispose()
+         self.shareStatusDisposable?.dispose()
+         self.clearCacheDisposable?.dispose()
+         self.bankCardDisposable?.dispose()
+@@ -8965,9 +8967,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          self.present(tooltipScreen, in: .current)
      }
              
@@ -18771,7 +19307,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..65bc69f3555192b279a21475e6b60bc6
      }
      
      @discardableResult func dismissAllUndoControllers() -> UndoOverlayController? {
-@@ -9422,7 +9426,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9422,7 +9428,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                      mappedMessages.append(message)
                  }
                  
@@ -18782,7 +19318,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..65bc69f3555192b279a21475e6b60bc6
                  let replyMessageSubject = replyToSubject ?? strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject
                  
                  var targetThreadId: Int64?
-@@ -9557,7 +9563,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9557,7 +9565,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }))
      }
  
@@ -18791,7 +19327,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..65bc69f3555192b279a21475e6b60bc6
          if !canSendMessagesToChat(self.presentationInterfaceState) {
              return
          }
-@@ -9608,13 +9614,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9608,13 +9616,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }
          
          if let scheduleTime {
@@ -18807,6 +19343,19 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..65bc69f3555192b279a21475e6b60bc6
          }
      }
      
+diff --git a/submodules/TelegramUI/Sources/ChatControllerNode.swift b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+index ea9b3ab668867a02f2bade8296db21b88cdae45c..ecab187336c251f7d1295fdcc56988b76a79d497 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerNode.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+@@ -1571,7 +1571,7 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+             }
+         }
+         
+-        let isSecret = self.chatPresentationInterfaceState.copyProtectionEnabled || self.chatLocation.peerId?.namespace == Namespaces.Peer.SecretChat || self.chatLocation.peerId?.isVerificationCodes == true
++        let isSecret = self.chatPresentationInterfaceState.xgramProtectsChatScreen
+         if self.historyNodeContainer.isSecret != isSecret {
+             #if DEBUG
+             self.historyNodeContainer.isSecret = false
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 index 0a9ca111af541870b692e80e748ce96e517340a0..de2d8e543e713d6199a6917ae52920be16c60077 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
@@ -19049,7 +19598,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..759e906122cb19dc543e264bc4c0feea
          var appliedDeleteAnimationCorrelationIds = Set<UInt32>()
          if !self.currentDeleteAnimationCorrelationIds.isEmpty && self.allowDustEffect {
 diff --git a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
-index 43adb0dd86aca259958daf4f835bc24383ff683d..2ce0bd781f9a19977b677493ae12e22d35dad6ae 100644
+index 43adb0dd86aca259958daf4f835bc24383ff683d..027055ab543932ce0387d9d75aeacf63c2f86375 100644
 --- a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
 +++ b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
 @@ -491,7 +491,7 @@ private func ephemeralReplacementContextMenuItems(chatPresentationInterfaceState
@@ -19061,7 +19610,17 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..2ce0bd781f9a19977b677493ae12e22d
      guard let interfaceInteraction = interfaceInteraction, let controllerInteraction = controllerInteraction else {
          return .single(ContextController.Items(content: .list([])))
      }
-@@ -1997,6 +1997,9 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+@@ -1989,6 +1989,9 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+             })))
+         }
+ 
++        if isCopyProtected && !isEmbeddedMode && !isScheduled, let additionalMessageActions {
++            actions.append(contentsOf: additionalMessageActions(message))
++        }
+         if data.messageActions.options.contains(.forward) {
+             if !isCopyProtected {
+                 actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuForward, icon: { theme in
+@@ -1997,6 +2000,9 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
                      interfaceInteraction.forwardMessages(selectAll || isImage ? messages : [message])
                      f(.dismissWithoutContent)
                  })))
@@ -19071,7 +19630,7 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..2ce0bd781f9a19977b677493ae12e22d
              }
          }
          
-@@ -2407,6 +2410,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+@@ -2407,6 +2413,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
              actions.insert(contentsOf: infoRows, at: editedRowShowsSentTime ? 1 : 0)
          }
          
@@ -19079,7 +19638,7 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..2ce0bd781f9a19977b677493ae12e22d
          if !actions.isEmpty, case .separator = actions[0] {
              actions.removeFirst()
          }
-@@ -4199,3 +4203,35 @@ private final class ChatRateTranscriptionContextItemNode: ASDisplayNode, Context
+@@ -4199,3 +4206,35 @@ private final class ChatRateTranscriptionContextItemNode: ASDisplayNode, Context
          return self
      }
  }
@@ -19115,6 +19674,19 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..2ce0bd781f9a19977b677493ae12e22d
 +    }
 +    return result
 +}
+diff --git a/submodules/TelegramUI/Sources/ChatPinnedMessageTitlePanelNode.swift b/submodules/TelegramUI/Sources/ChatPinnedMessageTitlePanelNode.swift
+index 697bc72501b1758b17044050e54ae8e8ef79727a..081f884b71dca9f8964d7c88edd18b4dd051c8a0 100644
+--- a/submodules/TelegramUI/Sources/ChatPinnedMessageTitlePanelNode.swift
++++ b/submodules/TelegramUI/Sources/ChatPinnedMessageTitlePanelNode.swift
+@@ -312,7 +312,7 @@ final class ChatPinnedMessageTitlePanelNode: ChatTitleAccessoryPanelNode {
+         // The skeleton is inert: no tap, no long press.
+         self.tapButton.isUserInteractionEnabled = !isSkeleton
+         
+-        self.captureProtected = interfaceState.copyProtectionEnabled || interfaceState.myCopyProtectionEnabled
++        self.captureProtected = interfaceState.xgramProtectsChatScreen
+         
+         self.contextContainer.isGestureEnabled = !isReplyThread && !isSkeleton
+         
 diff --git a/submodules/TelegramUI/Sources/NavigateToChatController.swift b/submodules/TelegramUI/Sources/NavigateToChatController.swift
 index 3d98946a4c557d9a569439d6fe9310a7e7159194..0aaf712a9bf645366fe1c3121e3b96c95cacf3d5 100644
 --- a/submodules/TelegramUI/Sources/NavigateToChatController.swift
