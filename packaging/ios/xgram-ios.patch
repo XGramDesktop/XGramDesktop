@@ -7676,10 +7676,10 @@ index fda06c0cf362cda89da209587540aed9b5c87523..bd4a46082566517e3550c5cd0b7f0003
                  peerLeftRevealOptions = []
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3d34bec1f
+index 0000000000000000000000000000000000000000..3847ef9a7a63b52b525f76eedcc9ae6d7feb8c88
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,733 @@
+@@ -0,0 +1,938 @@
 +import AccountContext
 +import AvatarNode
 +import Display
@@ -7719,6 +7719,30 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +    let archive: EngineChatList
 +}
 +
++enum XGramHubFolder: Int, CaseIterable {
++    case chats
++    case unread
++    case archive
++
++    func includes(archived: Bool, unread: Bool, searching: Bool) -> Bool {
++        switch self {
++        case .chats:
++            return !archived || searching
++        case .unread:
++            return !archived && unread
++        case .archive:
++            return archived
++        }
++    }
++}
++
++private struct XGramHubAccount: Equatable {
++    let id: AccountRecordId
++    let name: String
++    let moreChats: Bool
++    let moreArchived: Bool
++}
++
 +private struct XGramAccountHubRow {
 +    let key: XGramAccountHubChatKey
 +    let accountPosition: Int
@@ -7732,7 +7756,7 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +
 +private final class XGramAccountHubBadge: UILabel {
 +    override var intrinsicContentSize: CGSize {
-+        return CGSize(width: max(18.0, super.intrinsicContentSize.width + 10.0), height: 18.0)
++        return CGSize(width: max(21.0, super.intrinsicContentSize.width + 11.0), height: 21.0)
 +    }
 +
 +    override func layoutSubviews() {
@@ -7761,10 +7785,10 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +        let avatarContainer = self.avatarContainer
 +        avatarContainer.addSubview(self.accountBadge)
 +        self.accountBadge.translatesAutoresizingMaskIntoConstraints = false
-+        self.accountBadge.layer.borderWidth = 1.5
++        self.accountBadge.layer.borderWidth = 2.0
 +
 +        for badge in [self.accountBadge, self.unreadBadge] {
-+            badge.font = .monospacedDigitSystemFont(ofSize: 11.0, weight: .semibold)
++            badge.font = .monospacedDigitSystemFont(ofSize: badge === self.unreadBadge ? 13.0 : 11.0, weight: .semibold)
 +            badge.textAlignment = .center
 +            badge.clipsToBounds = true
 +            badge.setContentHuggingPriority(.required, for: .horizontal)
@@ -7793,12 +7817,14 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +            icon.setContentCompressionResistancePriority(UILayoutPriority(751.0), for: .horizontal)
 +        }
 +
-+        let titleRow = UIStackView(arrangedSubviews: [self.chatTitle, self.mutedIcon, self.archivedIcon, self.timestamp])
++        let spacer = UIView()
++        self.timestamp.setContentCompressionResistancePriority(UILayoutPriority(751.0), for: .horizontal)
++        let titleRow = UIStackView(arrangedSubviews: [self.chatTitle, self.mutedIcon, self.archivedIcon, spacer, self.timestamp])
 +        titleRow.alignment = .center
 +        titleRow.spacing = 5.0
-+        titleRow.setCustomSpacing(8.0, after: self.archivedIcon)
++        spacer.widthAnchor.constraint(greaterThanOrEqualToConstant: 0.0).isActive = true
 +        let previewRow = UIStackView(arrangedSubviews: [self.preview, self.unreadBadge, self.trailingIcon])
-+        previewRow.alignment = .top
++        previewRow.alignment = .center
 +        previewRow.spacing = 8.0
 +        let labels = UIStackView(arrangedSubviews: [titleRow, previewRow])
 +        labels.axis = .vertical
@@ -7877,7 +7903,11 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +    private let accountContext: AccountContext
 +    private let tableView = UITableView(frame: .zero, style: .plain)
 +    private let searchBar = UISearchBar()
++    private let accountButton = UIButton(type: .system)
++    private let folders = UIStackView()
++    private let folderLine = UIView()
 +    private let actions = UIStackView()
++    private var indicators: [UIView] = []
 +    private let readButton = UIButton(type: .system)
 +    private let archiveButton = UIButton(type: .system)
 +    private let deleteButton = UIButton(type: .system)
@@ -7889,7 +7919,20 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +    private let pageSize = ValuePromise<Int>(xgramAccountHubPageSize, ignoreRepeated: true)
 +    private var requestedCount = xgramAccountHubPageSize
 +    private var displayedCount = 0
-+    private var canLoadMore = false
++    private var accountOptions: [XGramHubAccount] = []
++    private var filteredAccount: AccountRecordId?
++    private var folder: XGramHubFolder = .chats
++    private var canLoadMore: Bool {
++        let searching = !(self.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
++        return self.accountOptions.contains { account in
++            guard self.filteredAccount == nil || self.filteredAccount == account.id else { return false }
++            switch self.folder {
++            case .chats: return account.moreChats || (searching && account.moreArchived)
++            case .unread: return account.moreChats
++            case .archive: return account.moreArchived
++            }
++        }
++    }
 +    private var isLoading = true
 +    private var pagesDisposable: Disposable?
 +    private var themeDisposable: Disposable?
@@ -7937,8 +7980,30 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +        })
 +
 +        self.searchBar.delegate = self
-+        self.searchBar.showsBookmarkButton = true
-+        self.searchBar.setImage(UIImage(systemName: "person.badge.plus"), for: .bookmark, state: .normal)
++        self.accountButton.showsMenuAsPrimaryAction = true
++        self.folders.distribution = .fillProportionally
++        for folder in XGramHubFolder.allCases {
++            let button = UIButton(type: .system)
++            button.tag = folder.rawValue
++            button.titleLabel?.font = .systemFont(ofSize: 15.0, weight: .semibold)
++            button.titleLabel?.adjustsFontSizeToFitWidth = true
++            button.titleLabel?.minimumScaleFactor = 0.8
++            button.addTarget(self, action: #selector(self.changeFolder(_:)), for: .touchUpInside)
++            self.folders.addArrangedSubview(button)
++
++            let indicator = UIView()
++            indicator.isUserInteractionEnabled = false
++            indicator.translatesAutoresizingMaskIntoConstraints = false
++            indicator.layer.cornerRadius = 1.5
++            button.addSubview(indicator)
++            NSLayoutConstraint.activate([
++                indicator.heightAnchor.constraint(equalToConstant: 3.0),
++                indicator.widthAnchor.constraint(equalTo: button.widthAnchor, multiplier: 0.8),
++                indicator.centerXAnchor.constraint(equalTo: button.centerXAnchor),
++                indicator.bottomAnchor.constraint(equalTo: button.bottomAnchor)
++            ])
++            self.indicators.append(indicator)
++        }
 +        self.searchBar.searchBarStyle = .minimal
 +        self.searchBar.autocapitalizationType = .none
 +
@@ -7962,7 +8027,7 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +        self.emptyLabel.numberOfLines = 0
 +        self.activity.hidesWhenStopped = true
 +        let view = self.displayNode.view
-+        for subview in [self.tableView, self.searchBar, self.actions, self.emptyLabel, self.activity] {
++        for subview in [self.tableView, self.searchBar, self.accountButton, self.folderLine, self.folders, self.actions, self.emptyLabel, self.activity] {
 +            view.addSubview(subview)
 +        }
 +
@@ -8007,13 +8072,23 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +        let top = self.cleanNavigationHeight
 +        let bottom = max(layout.safeInsets.bottom, layout.insets(options: [.input]).bottom)
 +        let width = max(0.0, layout.size.width - layout.safeInsets.left - layout.safeInsets.right)
-+        let searchHeight: CGFloat = 52.0
++        let searchHeight: CGFloat = self.isSelecting ? 0.0 : 50.0
++        let folderHeight: CGFloat = self.isSelecting ? 0.0 : 44.0
 +        let actionsHeight: CGFloat = self.isSelecting ? 52.0 : 0.0
-+        let tableTop = top + searchHeight
++        let tableTop = top + searchHeight + folderHeight
 +        let tableHeight = max(0.0, layout.size.height - tableTop - bottom - actionsHeight)
 +        let tableFrame = CGRect(x: layout.safeInsets.left, y: tableTop, width: width, height: tableHeight)
 +
-+        transition.updateFrame(view: self.searchBar, frame: CGRect(x: layout.safeInsets.left, y: top, width: width, height: searchHeight))
++        if !self.isSelecting {
++            let rtl = self.displayNode.view.effectiveUserInterfaceLayoutDirection == .rightToLeft
++            let buttonWidth: CGFloat = 48.0
++            let leading = layout.safeInsets.left
++            let barWidth = max(0.0, width - buttonWidth)
++            transition.updateFrame(view: self.searchBar, frame: CGRect(x: leading + (rtl ? buttonWidth : 0.0), y: top, width: barWidth, height: searchHeight))
++            transition.updateFrame(view: self.accountButton, frame: CGRect(x: leading + (rtl ? 0.0 : barWidth), y: top, width: buttonWidth, height: searchHeight))
++            transition.updateFrame(view: self.folders, frame: CGRect(x: leading, y: top + searchHeight, width: width, height: folderHeight))
++            transition.updateFrame(view: self.folderLine, frame: CGRect(x: leading, y: tableTop - UIScreenPixel, width: width, height: UIScreenPixel))
++        }
 +        transition.updateFrame(view: self.tableView, frame: tableFrame)
 +        transition.updateFrame(view: self.actions, frame: CGRect(x: layout.safeInsets.left, y: tableFrame.maxY, width: width, height: actionsHeight))
 +        self.emptyLabel.frame = tableFrame.insetBy(dx: 20.0, dy: 0.0)
@@ -8024,6 +8099,11 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +        let previous = Set(self.accounts.keys)
 +        self.accounts = Dictionary(uniqueKeysWithValues: active.map { ($0.0, $0.1) })
 +        if !previous.isSubset(of: self.accounts.keys) {
++            self.accountOptions.removeAll { self.accounts[$0.id] == nil }
++            if let filteredAccount = self.filteredAccount, self.accounts[filteredAccount] == nil {
++                self.filteredAccount = nil
++            }
++            self.updateAccountMenu()
 +            self.rows = self.rows.filter { self.accounts[$0.key.accountId] != nil }
 +            self.orderedKeys.removeAll(where: { self.accounts[$0.accountId] == nil })
 +            self.selection = self.selection.filter { self.accounts[$0.accountId] != nil }
@@ -8065,7 +8145,15 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +        }.map(\.key)
 +        self.selection = self.selection.filter { self.rows[$0] != nil }
 +        self.displayedCount = count
-+        self.canLoadMore = pages.contains { $0.root.hasEarlier || $0.archive.hasEarlier }
++        let presentation = self.currentPresentationData
++        let options = pages.map { page -> XGramHubAccount in
++            let name = page.accountPeer?.displayTitle(strings: presentation.strings, displayOrder: presentation.nameDisplayOrder) ?? ""
++            return XGramHubAccount(id: page.accountId, name: name, moreChats: page.root.hasEarlier, moreArchived: page.archive.hasEarlier)
++        }
++        if options != self.accountOptions {
++            self.accountOptions = options
++            self.updateAccountMenu()
++        }
 +        self.isLoading = pages.contains { $0.root.isLoading || $0.archive.isLoading }
 +        self.updateSnapshot()
 +    }
@@ -8080,17 +8168,22 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +        let anchorOffset = first.map { tableView.contentOffset.y - tableView.rectForRow(at: $0).minY } ?? 0.0
 +        let query = self.searchBar.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 +        let username = query.hasPrefix("@") ? String(query.dropFirst()) : query
++        let searchMessages = !query.isEmpty && UserDefaults.standard.bool(forKey: "XGram.hubSearchMessages")
++        let terms = query.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
 +        let keys = self.orderedKeys.filter { key in
-+            guard !query.isEmpty, let row = self.rows[key] else {
-+                return true
-+            }
++            guard self.filteredAccount == nil || self.filteredAccount == key.accountId,
++                  let row = self.rows[key],
++                  self.folder.includes(archived: row.archived, unread: row.item.readCounters?.isUnread == true, searching: !query.isEmpty) else { return false }
++            guard !query.isEmpty else { return true }
 +            let peer = row.item.renderedPeer.chatMainPeer
-+            if UserDefaults.standard.bool(forKey: "XGram.hubSearchMessages"), let owner = self.accounts[key.accountId] {
++            if searchMessages, let owner = self.accounts[key.accountId] {
 +                let preview = self.messagePreview(for: row, owner: owner, presentation: self.currentPresentationData)
-+                let terms = query.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
 +                if terms.contains(where: { !$0.isEmpty && preview.localizedStandardContains($0) }) { return true }
 +            }
 +            return self.title(for: row).localizedCaseInsensitiveContains(query) || (!username.isEmpty && peer?.addressName?.localizedCaseInsensitiveContains(username) == true)
++        }
++        if self.isSelecting {
++            self.selection.formIntersection(keys)
 +        }
 +        let former = Set(dataSource.snapshot().itemIdentifiers)
 +        var snapshot = NSDiffableDataSourceSnapshot<Int, XGramAccountHubChatKey>()
@@ -8117,7 +8210,15 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +
 +        self.loadMoreButton.isEnabled = self.requestedCount == self.displayedCount
 +        self.tableView.tableFooterView = self.canLoadMore ? self.loadMoreButton : nil
-+        self.emptyLabel.text = query.isEmpty ? self.currentPresentationData.strings.ChatList_EmptyChatList : self.text("No matching chats", "Подходящих чатов нет")
++        if !query.isEmpty {
++            self.emptyLabel.text = self.text("No matching chats", "Подходящих чатов нет")
++        } else {
++            switch self.folder {
++            case .chats: self.emptyLabel.text = self.currentPresentationData.strings.ChatList_EmptyChatList
++            case .unread: self.emptyLabel.text = self.text("No unread chats", "Нет непрочитанных чатов")
++            case .archive: self.emptyLabel.text = self.text("Archive is empty", "Архив пуст")
++            }
++        }
 +        self.emptyLabel.isHidden = !keys.isEmpty || self.isLoading || self.canLoadMore
 +        if keys.isEmpty && self.isLoading {
 +            self.activity.startAnimating()
@@ -8147,8 +8248,9 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +
 +        cell.setAvatar(context: owner, theme: presentation.theme, peer: peer, key: key, asForum: row.item.displayAsTopicList)
 +        cell.accountBadge.text = "\(row.accountPosition + 1)"
-+        cell.accountBadge.backgroundColor = theme.unreadBadgeInactiveBackgroundColor
-+        cell.accountBadge.textColor = theme.unreadBadgeInactiveTextColor
++        cell.accountBadge.isHidden = self.accountOptions.count < 2 || self.filteredAccount != nil
++        cell.accountBadge.backgroundColor = self.accountColor(at: row.accountPosition)
++        cell.accountBadge.textColor = .white
 +        cell.accountBadge.layer.borderColor = background.cgColor
 +        cell.chatTitle.text = title
 +        cell.chatTitle.textColor = key.peerId.namespace == Namespaces.Peer.SecretChat ? theme.secretTitleColor : theme.titleColor
@@ -8160,7 +8262,7 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +
 +        cell.mutedIcon.isHidden = !isMuted
 +        cell.mutedIcon.tintColor = theme.muteIconColor
-+        cell.archivedIcon.isHidden = !row.archived
++        cell.archivedIcon.isHidden = !row.archived || self.folder == .archive
 +        cell.archivedIcon.tintColor = theme.dateTextColor
 +        cell.unreadBadge.isHidden = self.isSelecting || !isUnread
 +        cell.unreadBadge.text = unread > 0 ? compactNumericCountString(Int(unread), decimalSeparator: presentation.dateTimeFormat.decimalSeparator) : "•"
@@ -8243,13 +8345,17 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +    }
 +
 +    private func text(_ english: String, _ russian: String) -> String {
-+        return self.currentPresentationData.strings.baseLanguageCode == "ru" ? russian : english
++        return self.currentPresentationData.strings.baseLanguageCode.hasPrefix("ru") ? russian : english
 +    }
 +
 +    private func applyTheme() {
 +        let theme = self.currentPresentationData.theme.list
 +        let strings = self.currentPresentationData.strings
-+        self.title = xgramAccountHubTitle(strings)
++        self.folderLine.backgroundColor = self.currentPresentationData.theme.chatList.itemSeparatorColor
++        self.searchBar.tintColor = theme.itemAccentColor
++        self.accountButton.tintColor = theme.itemAccentColor
++        self.updateFolders()
++        self.updateAccountMenu()
 +        self.statusBar.statusBarStyle = self.currentPresentationData.theme.rootController.statusBarStyle.style
 +        let chatListTheme = self.currentPresentationData.theme.chatList
 +        self.displayNode.backgroundColor = chatListTheme.backgroundColor
@@ -8271,14 +8377,102 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +        self.updateActions()
 +    }
 +
++    private static let accountColors: [UIColor] = [UIColor(rgb: 0x2773BD), UIColor(rgb: 0x168268), UIColor(rgb: 0x8054B9), UIColor(rgb: 0xBC4D66), UIColor(rgb: 0x976022)]
++
++    private func accountColor(at position: Int) -> UIColor {
++        return Self.accountColors[position % Self.accountColors.count]
++    }
++
++    private func updateFolders() {
++        let theme = self.currentPresentationData.theme.list
++        for folder in XGramHubFolder.allCases {
++            let index = folder.rawValue
++            guard let button = self.folders.arrangedSubviews[index] as? UIButton else { continue }
++            let title: String
++            switch folder {
++            case .chats: title = self.text("Chats", "Чаты")
++            case .unread: title = self.text("Unread", "Непрочитанные")
++            case .archive: title = self.text("Archive", "Архив")
++            }
++            button.setTitle(title, for: .normal)
++            button.setTitleColor(folder == self.folder ? theme.itemAccentColor : theme.itemSecondaryTextColor, for: .normal)
++            button.accessibilityTraits = folder == self.folder ? [.button, .selected] : .button
++            self.indicators[index].backgroundColor = theme.itemAccentColor
++            self.indicators[index].isHidden = folder != self.folder
++        }
++    }
++
++    @objc private func changeFolder(_ sender: UIButton) {
++        guard !self.isSelecting, let folder = XGramHubFolder(rawValue: sender.tag) else { return }
++        self.folder = folder
++        self.updateFolders()
++        self.updateSnapshot(keepPosition: false)
++    }
++
++    private func filterByAccount(_ id: AccountRecordId?) {
++        guard !self.isSelecting else { return }
++        if let id, self.accounts[id] == nil { return }
++        self.filteredAccount = id
++        self.updateAccountMenu()
++        self.updateSnapshot(keepPosition: false)
++    }
++
++    private func updateAccountMenu() {
++        let strings = self.currentPresentationData.strings
++        let allTitle = self.text("All accounts", "Все аккаунты")
++        var options = [UIAction(title: allTitle, image: UIImage(systemName: "person.2"), state: self.filteredAccount == nil ? .on : .off) { [weak self] _ in
++            self?.filterByAccount(nil)
++        }]
++        var icon = UIImage(systemName: "person.2.circle")
++        var current = allTitle
++        for (index, option) in self.accountOptions.enumerated() {
++            let active = option.id == self.filteredAccount
++            let name = option.name.isEmpty ? self.text("Account", "Аккаунт") : option.name
++            let title = "\(index + 1). \(name)"
++            let symbol = UIImage(systemName: "\(index + 1).circle.fill") ?? UIImage(systemName: "person.circle.fill")
++            let image = symbol?.withTintColor(self.accountColor(at: index), renderingMode: .alwaysOriginal)
++            if active {
++                icon = image
++                current = title
++            }
++            options.append(UIAction(title: title, image: image, state: active ? .on : .off) { [weak self] _ in
++                self?.filterByAccount(option.id)
++            })
++        }
++        let add = UIAction(title: strings.Settings_AddAccount, image: UIImage(systemName: "person.badge.plus")) { [weak self] _ in
++            guard let self, !self.isSelecting else { return }
++            self.searchBar.resignFirstResponder()
++            self.accountContext.sharedContext.beginNewAuth(testingEnvironment: self.accountContext.account.testingEnvironment)
++        }
++        let select = UIAction(title: self.text("Select chats", "Выбрать чаты"), image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in
++            guard let self, !self.isSelecting, self.dataSource?.snapshot().itemIdentifiers.isEmpty == false else { return }
++            self.toggleSelection()
++        }
++        self.accountButton.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: 24.0), forImageIn: .normal)
++        self.accountButton.setImage(icon, for: .normal)
++        self.accountButton.accessibilityLabel = self.text("Filter by account", "Фильтр по аккаунту")
++        self.accountButton.accessibilityValue = current
++        self.accountButton.menu = UIMenu(children: [
++            UIMenu(options: .displayInline, children: options),
++            UIMenu(options: .displayInline, children: [select, add])
++        ])
++    }
++
 +    private func updateActions() {
-+        self.navigationItem.rightBarButtonItem = UIBarButtonItem(
-+            title: self.isSelecting ? self.currentPresentationData.strings.Common_Done : self.currentPresentationData.strings.Common_Edit,
-+            style: .plain,
-+            target: self,
-+            action: #selector(self.toggleSelection)
-+        )
-+        self.navigationItem.rightBarButtonItem?.isEnabled = self.isSelecting || !self.rows.isEmpty
++        let strings = self.currentPresentationData.strings
++        if self.isSelecting {
++            self.title = self.selection.isEmpty ? strings.Conversation_ContextMenuSelect : strings.ChatList_SelectedChats(Int32(self.selection.count))
++            if self.navigationItem.rightBarButtonItem?.title != strings.Common_Done {
++                self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: strings.Common_Done, style: .plain, target: self, action: #selector(self.toggleSelection))
++            }
++        } else {
++            let name = self.accountOptions.first(where: { $0.id == self.filteredAccount })?.name ?? ""
++            self.title = name.isEmpty ? xgramAccountHubTitle(strings) : name
++            self.navigationItem.rightBarButtonItem = nil
++        }
++        for view in [self.searchBar, self.accountButton, self.folders, self.folderLine] {
++            view.isHidden = self.isSelecting
++        }
 +        self.actions.isHidden = !self.isSelecting
 +        self.readButton.isEnabled = !self.selection.isEmpty
 +        self.archiveButton.isEnabled = self.selection.contains(where: self.canArchive)
@@ -8286,8 +8480,13 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +    }
 +
 +    @objc private func toggleSelection() {
-+        self.isSelecting.toggle()
++        self.setSelectionMode(!self.isSelecting, initial: nil)
++    }
++
++    private func setSelectionMode(_ enabled: Bool, initial: XGramAccountHubChatKey?) {
++        self.isSelecting = enabled
 +        self.selection.removeAll()
++        if let initial { self.selection.insert(initial) }
 +        if self.isSelecting {
 +            self.searchBar.resignFirstResponder()
 +        }
@@ -8308,10 +8507,16 @@ index 0000000000000000000000000000000000000000..d98f10f58ef498dbb5ee8e18204d91d3
 +        self.updateSnapshot(keepPosition: false)
 +    }
 +
-+    func searchBarBookmarkButtonClicked(_ searchBar: UISearchBar) {
-+        guard !self.isSelecting else { return }
-+        searchBar.resignFirstResponder()
-+        self.accountContext.sharedContext.beginNewAuth(testingEnvironment: self.accountContext.account.testingEnvironment)
++    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
++        guard !self.isSelecting, let key = self.dataSource?.itemIdentifier(for: indexPath) else { return nil }
++        let title = self.currentPresentationData.strings.Conversation_ContextMenuSelect
++        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
++            let select = UIAction(title: title, image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in
++                guard let self, !self.isSelecting, self.dataSource?.indexPath(for: key) != nil else { return }
++                self.setSelectionMode(true, initial: key)
++            }
++            return UIMenu(children: [select])
++        }
 +    }
 +
 +    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
@@ -8842,15 +9047,28 @@ index 0000000000000000000000000000000000000000..105b00fe7023cf6393d0dec68fcc8484
 +}
 diff --git a/submodules/ChatListUI/Tests/XGramAccountHubTests.swift b/submodules/ChatListUI/Tests/XGramAccountHubTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..2508596dc0c38a92d6ce7e074fcc6493e8644ecc
+index 0000000000000000000000000000000000000000..6cf057af3a41b537918c2724147a10c88b2b8a62
 --- /dev/null
 +++ b/submodules/ChatListUI/Tests/XGramAccountHubTests.swift
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,36 @@
 +import TelegramCore
 +import XCTest
 +@testable import ChatListUI
 +
 +final class XGramAccountHubTests: XCTestCase {
++    func testFolderMembershipAndSearch() {
++        for unread in [false, true] {
++            for archived in [false, true] {
++                XCTAssertEqual(XGramHubFolder.chats.includes(archived: archived, unread: unread, searching: false), !archived)
++                XCTAssertTrue(XGramHubFolder.chats.includes(archived: archived, unread: unread, searching: true))
++                for searching in [false, true] {
++                    XCTAssertEqual(XGramHubFolder.unread.includes(archived: archived, unread: unread, searching: searching), unread && !archived)
++                    XCTAssertEqual(XGramHubFolder.archive.includes(archived: archived, unread: unread, searching: searching), archived)
++                }
++            }
++        }
++    }
++
 +    func testSamePeerIdInTwoAccountsRemainsTwoIndependentActionTargets() {
 +        let first = AccountRecordId(rawValue: 1)
 +        let second = AccountRecordId(rawValue: 2)
@@ -8949,6 +9167,19 @@ index 956187f91d6c55529a9bba24c31de4d0e57c9fa6..82a3ec1194a91bb78ed7f1aa253952ef
              guard var corners = self.currentCornersWithTail(bubbleCorners: bubbleCorners) else {
                  return nil
              }
+diff --git a/submodules/ContactListUI/Sources/ContactListNode.swift b/submodules/ContactListUI/Sources/ContactListNode.swift
+index 65047bf5075ee18565d81b7e258b9475bfaccbb2..5af0e3a3d6ef1e61b8428a4d520f4eb5800b9245 100644
+--- a/submodules/ContactListUI/Sources/ContactListNode.swift
++++ b/submodules/ContactListUI/Sources/ContactListNode.swift
+@@ -245,7 +245,7 @@ private enum ContactListNodeEntry: Comparable, Identifiable {
+                 if case .blocks = listStyle, let id = header?.id.id.base as? Int64 {
+                     sectionId = Int32(clamping: id)
+                 }
+-                return ContactsPeerItem(presentationData: ItemListPresentationData(presentationData), style: listStyle, systemStyle: .glass, sectionId: listStyle == .blocks ? sectionId : 0, sortOrder: nameSortOrder, displayOrder: nameDisplayOrder, context: context, peerMode: isSearch ? .generalSearch(isSavedMessages: false) : .peer, peer: itemPeer, status: status, requiresPremiumForMessaging: requiresPremiumForMessaging, enabled: enabled, selection: selection, selectionPosition: .left, editing: ContactsPeerItemEditing(editable: false, editing: false, revealed: false), additionalActions: additionalActions, index: nil, header: listStyle == .blocks ? nil : header, action: { _ in
++                return ContactsPeerItem(presentationData: ItemListPresentationData(presentationData), style: listStyle, systemStyle: .glass, sectionId: listStyle == .blocks ? sectionId : 0, sortOrder: nameSortOrder, displayOrder: nameDisplayOrder, context: context, peerMode: isSearch ? .generalSearch(isSavedMessages: false) : .peer, peer: itemPeer, status: status, showMutualContact: customSubtitle == nil, requiresPremiumForMessaging: requiresPremiumForMessaging, enabled: enabled, selection: selection, selectionPosition: .left, editing: ContactsPeerItemEditing(editable: false, editing: false, revealed: false), additionalActions: additionalActions, index: nil, header: listStyle == .blocks ? nil : header, action: { _ in
+                         interaction.openPeer(peer, .generic, nil, nil)
+                 }, disabledAction: { _ in
+                     if case let .peer(peer, _, _) = peer {
 diff --git a/submodules/ContactListUI/Sources/ContactsController.swift b/submodules/ContactListUI/Sources/ContactsController.swift
 index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..8cefdd538d030356aebe999151d027e5e7fe6024 100644
 --- a/submodules/ContactListUI/Sources/ContactsController.swift
@@ -9088,6 +9319,19 @@ index 18893567b3cb9620f4184a20593131e3d66994e6..73f25793724f34487fe5c17c85df34a1
      }
      let displaysSort = hasContacts ?? true
      switch mode {
+diff --git a/submodules/ContactListUI/Sources/ContactsSearchContainerNode.swift b/submodules/ContactListUI/Sources/ContactsSearchContainerNode.swift
+index f35d0e3ba0ff2fdcff8eaa6dc2785d5e8aa936c4..17f2c5b30606885c524aa473b910b1f9480c0554 100644
+--- a/submodules/ContactListUI/Sources/ContactsSearchContainerNode.swift
++++ b/submodules/ContactListUI/Sources/ContactsSearchContainerNode.swift
+@@ -178,7 +178,7 @@ private enum ContactListSearchEntry: Comparable, Identifiable {
+                         openPeer(peer, .videoCall)
+                     })]
+                 }
+-                return ContactsPeerItem(presentationData: ItemListPresentationData(presentationData), sortOrder: nameSortOrder, displayOrder: nameDisplayOrder, context: context, peerMode: .peer, peer: peerItem, status: status, requiresPremiumForMessaging: requiresPremiumForMessaging, enabled: enabled && isPeerEnabled(peer), selection: .none, editing: ContactsPeerItemEditing(editable: false, editing: false, revealed: false), additionalActions: additionalActions, index: nil, header: header, titleHighlightQuery: highlightQuery, action: { _ in
++                return ContactsPeerItem(presentationData: ItemListPresentationData(presentationData), sortOrder: nameSortOrder, displayOrder: nameDisplayOrder, context: context, peerMode: .peer, peer: peerItem, status: status, showMutualContact: true, requiresPremiumForMessaging: requiresPremiumForMessaging, enabled: enabled && isPeerEnabled(peer), selection: .none, editing: ContactsPeerItemEditing(editable: false, editing: false, revealed: false), additionalActions: additionalActions, index: nil, header: header, titleHighlightQuery: highlightQuery, action: { _ in
+                     openPeer(peer, .generic)
+                 }, disabledAction: { _ in
+                     if case let .peer(peer, _, _) = peer {
 diff --git a/submodules/ContactListUI/Tests/ContactsNavigationButtonsTests.swift b/submodules/ContactListUI/Tests/ContactsNavigationButtonsTests.swift
 index c55c52ec772b77250fce14029f3f06431fe1e3ef..aec519f9ab148daa04282a5d7729c3e0682c5ec5 100644
 --- a/submodules/ContactListUI/Tests/ContactsNavigationButtonsTests.swift
@@ -9107,6 +9351,80 @@ index c55c52ec772b77250fce14029f3f06431fe1e3ef..aec519f9ab148daa04282a5d7729c3e0
          }
      }
  }
+diff --git a/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift b/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift
+index 4f26ac620c842704e97fb128b57a9ed734e17c47..20346e5dcead3e741fd1193d84aa8db64ff2c02d 100644
+--- a/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift
++++ b/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift
+@@ -256,6 +256,7 @@ public class ContactsPeerItem: ItemListItem, ListViewItemWithHeader {
+     let aliasHandling: ContactsPeerItemAliasHandling
+     public let peer: ContactsPeerItemPeer
+     let status: ContactsPeerItemStatus
++    let showMutualContact: Bool
+     let badge: ContactsPeerItemBadge?
+     let rightLabelText: LabelText?
+     let requiresPremiumForMessaging: Bool
+@@ -319,6 +320,7 @@ public class ContactsPeerItem: ItemListItem, ListViewItemWithHeader {
+         aliasHandling: ContactsPeerItemAliasHandling = .treatSelfAsSaved,
+         peer: ContactsPeerItemPeer,
+         status: ContactsPeerItemStatus,
++        showMutualContact: Bool = false,
+         badge: ContactsPeerItemBadge? = nil,
+         rightLabelText: LabelText? = nil,
+         requiresPremiumForMessaging: Bool = false,
+@@ -362,6 +364,11 @@ public class ContactsPeerItem: ItemListItem, ListViewItemWithHeader {
+         self.aliasHandling = aliasHandling
+         self.peer = peer
+         self.status = status
++        if case .generalSearch = peerMode {
++            self.showMutualContact = true
++        } else {
++            self.showMutualContact = showMutualContact
++        }
+         self.badge = badge
+         self.rightLabelText = rightLabelText
+         self.requiresPremiumForMessaging = requiresPremiumForMessaging
+@@ -1297,6 +1304,32 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
+                 maxStatusWidth -= 10.0
+             }
+             
++            var spokenStatus = statusAttributedString?.string ?? ""
++            if item.showMutualContact, case let .peer(peer?, _) = item.peer,
++               peer.id != item.context.account.peerId, peer.xgramIsMutualContact {
++                let russian = item.presentationData.strings.baseLanguageCode.hasPrefix("ru")
++                let label = russian ? "Взаимный контакт" : "Mutual contact"
++                let accent = item.presentationData.theme.list.itemAccentColor
++                let value = NSMutableAttributedString()
++                if let presence = statusAttributedString, !spokenStatus.isEmpty {
++                    let available = maxStatusWidth - presence.size().width - 3.0
++                    let full = NSAttributedString(string: label + " · ", font: statusFont, textColor: accent)
++                    let short = NSAttributedString(string: russian ? "Взаимный · " : "Mutual · ", font: statusFont, textColor: accent)
++                    if full.size().width <= available {
++                        value.append(full)
++                    } else if short.size().width <= available {
++                        value.append(short)
++                    } else {
++                        value.append(NSAttributedString(string: "↔ ", font: Font.semibold(statusFont.pointSize), textColor: accent))
++                    }
++                    value.append(presence)
++                } else {
++                    value.append(NSAttributedString(string: label, font: statusFont, textColor: accent))
++                }
++                statusAttributedString = value
++                spokenStatus = spokenStatus.isEmpty ? label : label + ", " + spokenStatus
++            }
++            let accessibilityStatus = spokenStatus
+             let tintedStatus = TextNodeTint.white(statusAttributedString, enabled: item.tintsText)
+             let statusArguments = TextNodeLayoutArguments(attributedString: tintedStatus.text, backgroundColor: nil, maximumNumberOfLines: multilineStatus ? 3 : 1, truncationType: .end, constrainedSize: CGSize(width: max(0.0, maxStatusWidth), height: CGFloat.infinity), alignment: .natural, cutout: nil, insets: UIEdgeInsets())
+             let (statusLayout, statusApply) = makeStatusLayout(statusArguments)
+@@ -1389,7 +1422,7 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
+                             strongSelf.layoutParams = (item, params, first, last, firstWithHeader, neighbors)
+                             
+                             strongSelf.accessibilityLabel = titleAttributedString?.string
+-                            var accessibilityValue = statusAttributedString?.string ?? ""
++                            var accessibilityValue = accessibilityStatus
+                             if let badge = item.badge, badge.count > 0 {
+                                 // The unread badge: a number on screen, "7 unread messages" for VoiceOver.
+                                 let unreadString = item.presentationData.strings.VoiceOver_Chat_UnreadMessages(badge.count)
 diff --git a/submodules/Display/Source/Font.swift b/submodules/Display/Source/Font.swift
 index e53d8ae64da88e4b48b7c430496cd3d74d279ee0..86a404f5a6ef3bafb33c693d757c3408f9928c87 100644
 --- a/submodules/Display/Source/Font.swift
@@ -15794,7 +16112,7 @@ index fc2a50f562900cea4d4ac9125fe6bb09f97110ef..103be0662334a3bceb556aa05b09385d
              if case let .user(user) = self.data?.peer, let phoneNumber = user.phone {
                  if let controller = self.controller, let navigationController = controller.navigationController as? NavigationController {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
-index db6637da5cc38c958d886184f704d3809394be06..4f9eaa880245e4c05562b0d720dc5662368c85c8 100644
+index db6637da5cc38c958d886184f704d3809394be06..396d61a231ae7ee6ad3b70c414732b9f2809f524 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
 @@ -2,6 +2,7 @@ import Foundation
@@ -15814,7 +16132,7 @@ index db6637da5cc38c958d886184f704d3809394be06..4f9eaa880245e4c05562b0d720dc5662
      guard let data = data else {
          return []
      }
-@@ -119,41 +120,70 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
+@@ -119,33 +120,54 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
              }))
          }
          
@@ -15893,13 +16211,7 @@ index db6637da5cc38c958d886184f704d3809394be06..4f9eaa880245e4c05562b0d720dc5662
              items[.accounts]!.append(PeerInfoScreenActionItem(id: 100, text: presentationData.strings.Settings_AddAccount, icon: PresentationResourcesItemList.plusIconImage(presentationData.theme), action: {
                  interaction.openSettings(.addAccount)
              }))
-+            if !settings.accountsAndPeers.isEmpty {
-+                items[.accounts]!.append(PeerInfoScreenActionItem(id: 103, text: presentationData.strings.Common_Edit, action: {
-+                    interaction.updateAccountSelection(.begin(nil))
-+                }))
-+            }
-         }
-         
+@@ -154,6 +176,9 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
          items[.myProfile]!.append(PeerInfoScreenDisclosureItem(id: 0, text: presentationData.strings.Settings_MyProfile, icon: PresentationResourcesSettings.myProfile, action: {
              interaction.openSettings(.profile)
          }))
@@ -15909,7 +16221,7 @@ index db6637da5cc38c958d886184f704d3809394be06..4f9eaa880245e4c05562b0d720dc5662
          
          if WalletConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isAvailable {
              let balanceText: NSAttributedString
-@@ -551,22 +581,7 @@ func settingsEditingItems(data: PeerInfoScreenData?, state: PeerInfoState, conte
+@@ -551,22 +576,7 @@ func settingsEditingItems(data: PeerInfoScreenData?, state: PeerInfoState, conte
          interaction.openSettings(.addAccount)
      }))
      
@@ -16325,15 +16637,13 @@ index c1d9806f7e04a458c033bb919111b10b3ec3c66c..a8cd8fe6e8037ea75d0280018f0808d1
                  guard let self else {
                      return
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
-index 83cf8fda967fea2e64dee609393222f0de26c953..bd4dd5dd2a9de959244e5f02f1a31ce185365489 100644
+index 83cf8fda967fea2e64dee609393222f0de26c953..fd84de50603eb9606f6b55bceb097665cbb16c88 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
-@@ -19,6 +19,18 @@ extension SettingsScreen {
+@@ -19,6 +19,16 @@ extension SettingsScreen {
          switch action {
          case let .open(destination):
              self.openSettings(destination)
-+        case .beginAccountSelection:
-+            self.pageView?.beginAccountSelection()
 +        case .finishAccountSelection:
 +            self.pageView?.finishAccountSelection()
 +        case .logoutSelectedAccounts:
@@ -16347,7 +16657,7 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..bd4dd5dd2a9de959244e5f02f1a31ce1
          case let .switchAccount(id):
              #if DEBUG
              if settingsV2DebugFakeRows && id == self.context.account.id {
-@@ -66,6 +78,8 @@ extension SettingsScreen {
+@@ -66,6 +76,8 @@ extension SettingsScreen {
          let chatListController = accountContext.sharedContext.makeChatListController(context: accountContext, location: .chatList(groupId: EngineChatList.Group(.root)), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
          let items = settingsAccountMenuItems(context: accountContext, logout: { [weak self] in
              self?.logoutAccount(id: id)
@@ -16356,7 +16666,7 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..bd4dd5dd2a9de959244e5f02f1a31ce1
          })
          let contextController = makeContextController(presentationData: presentationData, source: .controller(ProfilePreviewContentSource(controller: chatListController, sourceView: sourceView)), items: items |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
          self.presentInGlobalOverlay(contextController)
-@@ -227,7 +241,7 @@ extension SettingsScreen {
+@@ -227,7 +239,7 @@ extension SettingsScreen {
  }
  
  /// Today's account menu items (`accountContextMenuItems`).
@@ -16365,7 +16675,7 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..bd4dd5dd2a9de959244e5f02f1a31ce1
      let strings = context.sharedContext.currentPresentationData.with({ $0 }).strings
      return context.engine.messages.unreadChatListPeerIds(groupId: .root, filterPredicate: nil)
      |> map { unreadChatListPeerIds -> [ContextMenuItem] in
-@@ -240,6 +254,12 @@ private func settingsAccountMenuItems(context: AccountContext, logout: @escaping
+@@ -240,6 +252,12 @@ private func settingsAccountMenuItems(context: AccountContext, logout: @escaping
                  })
              })))
          }
@@ -16379,7 +16689,7 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..bd4dd5dd2a9de959244e5f02f1a31ce1
              logout()
              f(.default)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift
-index d1f97fdcacb2f734aa90cc8e54dad622a4a4709c..3c0262b5457ab03f4a88f2948221257a03ea4798 100644
+index d1f97fdcacb2f734aa90cc8e54dad622a4a4709c..0079f84871355232d2e5b4273af3d7296a608bde 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift
 @@ -6,6 +6,7 @@ import TelegramCore
@@ -16390,17 +16700,16 @@ index d1f97fdcacb2f734aa90cc8e54dad622a4a4709c..3c0262b5457ab03f4a88f2948221257a
  import PeerInfoData
  import ItemListUI
  import ItemListPeerItem
-@@ -19,6 +20,9 @@ import DeviceAccess
+@@ -19,6 +20,8 @@ import DeviceAccess
  enum SettingsRowAction {
      case open(SettingsDestination)
      case switchAccount(AccountRecordId)
-+    case beginAccountSelection
 +    case finishAccountSelection
 +    case logoutSelectedAccounts
      case dismissSuggestion(ServerProvidedSuggestion)
      case openBot(AttachMenuBot)
  }
-@@ -51,7 +55,7 @@ enum SettingsRowBuilder {
+@@ -51,7 +54,7 @@ enum SettingsRowBuilder {
          return balanceText(formatted, fontSize: fontSize, color: color, dateTimeFormat: dateTimeFormat)
      }
  
@@ -16409,7 +16718,7 @@ index d1f97fdcacb2f734aa90cc8e54dad622a4a4709c..3c0262b5457ab03f4a88f2948221257a
          let strings = presentationData.strings
          let theme = c.theme
          let dateTimeFormat = presentationData.dateTimeFormat
-@@ -59,9 +63,9 @@ enum SettingsRowBuilder {
+@@ -59,9 +62,9 @@ enum SettingsRowBuilder {
          var accountMenus: [String: AccountRecordId] = [:]
          var sections: [ProfileSectionStackView.Section] = []
  
@@ -16421,7 +16730,7 @@ index d1f97fdcacb2f734aa90cc8e54dad622a4a4709c..3c0262b5457ab03f4a88f2948221257a
          }
          func action(_ id: String, title: String, image: UIImage?, destination: SettingsDestination) -> ProfileInfoCardView.Row {
              return actionRow(id, title: title, image: image, action: .open(destination))
-@@ -120,10 +124,15 @@ enum SettingsRowBuilder {
+@@ -120,10 +123,15 @@ enum SettingsRowBuilder {
                          cardRows.append(notice("phone.notice", title: strings.Settings_SuggestSetupPasswordTitle, text: strings.Settings_SuggestSetupPasswordText, isWarning: false, linkAction: { _ in }))
                          cardRows.append(actionRow("phone.action2", title: strings.Settings_SuggestSetupPasswordAction, image: nil, action: .open(.passwordSetup)))
                      }
@@ -16437,7 +16746,7 @@ index d1f97fdcacb2f734aa90cc8e54dad622a4a4709c..3c0262b5457ab03f4a88f2948221257a
                      #if DEBUG
                      if found == nil, settingsV2DebugFakeRows, account.id == context.account.id.int64, let peer = data.peer {
                          found = (context, peer, 3)
-@@ -148,13 +157,25 @@ enum SettingsRowBuilder {
+@@ -148,13 +156,22 @@ enum SettingsRowBuilder {
                      contents[id] = content
                      // Today's: a tap switches and a long press opens the account's menu over its chat list (the row's),
                      // the swipe reveals Log Out (the item's).
@@ -16461,14 +16770,11 @@ index d1f97fdcacb2f734aa90cc8e54dad622a4a4709c..3c0262b5457ab03f4a88f2948221257a
 +                        cardRows.append(actionRow("finishAccountSelection", title: strings.Common_Done, image: nil, action: .finishAccountSelection))
 +                    } else {
 +                        cardRows.append(actionRow("addAccount", title: strings.Settings_AddAccount, image: PresentationResourcesItemList.plusIconImage(theme), action: .open(.addAccount)))
-+                        if !accountsAndPeers.isEmpty {
-+                            cardRows.append(actionRow("beginAccountSelection", title: strings.Common_Edit, image: nil, action: .beginAccountSelection))
-+                        }
 +                    }
                  case let .bot(settingsBot):
                      // Today's bot rows: the app's settings icon (loaded by the view), its short name, "NEW" while not
                      // activated or showing its disclaimer.
-@@ -167,6 +188,7 @@ enum SettingsRowBuilder {
+@@ -167,6 +184,7 @@ enum SettingsRowBuilder {
                      cardRows.append(ProfileScreenComponent.disclosureRow(id: id, icon: botIcons[bot.peer.id] ?? UIImage(), title: bot.shortName, value: .none, titleBadge: titleBadge, rowsContext: c, contents: &contents))
                  case .myProfile:
                      cardRows.append(disclosure("myProfile", icon: PresentationResourcesSettings.myProfile, title: strings.Settings_MyProfile, destination: .profile))
@@ -17117,10 +17423,10 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..0ebd1ca7683db437c1eeb04e2c0c89a6
                      self?.canReadHistory.set(true)
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9feb65e24da5417a859adb0845b93407b1ab1154
+index 0000000000000000000000000000000000000000..9d1f473e58248aafe0062137bd096f081b59373c
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,187 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -17211,14 +17517,28 @@ index 0000000000000000000000000000000000000000..9feb65e24da5417a859adb0845b93407
 +            }
 +        }
 +
-+        return engine.resources.fetch(reference: reference, userLocation: .peer(message.id.peerId), userContentType: type, reportResultStatus: true)
++        let source = EngineMediaResource.Id(reference.resource.id)
++        let queue = Queue.concurrentDefaultQueue()
++        let load = engine.resources.fetch(reference: reference, userLocation: .peer(message.id.peerId), userContentType: type, reportResultStatus: true)
 +        |> mapError { _ in ChannelCopyError.unavailable }
 +        |> take(1)
-+        |> deliverOn(Queue.concurrentDefaultQueue())
-+        |> mapToSignal { _ -> Signal<XGramChannelCopy, ChannelCopyError> in
-+            let source = EngineMediaResource.Id(reference.resource.id)
-+            guard engine.resources.completedResourceStoragePath(id: source) != nil else { return .fail(.unavailable) }
-+            let resource = LocalFileMediaResource(fileId: id, size: reference.resource.size)
++        |> mapToSignal { _ -> Signal<EngineMediaResource.ResourceData, ChannelCopyError> in
++            // Wait for the complete file, including on the first uncached download.
++            return engine.resources.data(id: source)
++            |> filter { $0.isComplete && $0.availableSize > 0 }
++            |> take(1)
++            |> castError(ChannelCopyError.self)
++            |> timeout(3.0, queue: queue, alternate: .fail(.unavailable))
++        }
++
++        // Retry only the affected download once. Never repeat the share or the upload.
++        return load
++        |> `catch` { _ -> Signal<EngineMediaResource.ResourceData, ChannelCopyError> in
++            return load |> delay(0.3, queue: queue)
++        }
++        |> deliverOn(queue)
++        |> mapToSignal { data -> Signal<XGramChannelCopy, ChannelCopyError> in
++            let resource = LocalFileMediaResource(fileId: id, size: data.availableSize)
 +            let local = EngineMediaResource.Id(resource.id)
 +            engine.resources.copyResourceData(from: source, to: local, synchronous: true)
 +            guard engine.resources.completedResourceStoragePath(id: local) != nil else { return .fail(.unavailable) }
@@ -17255,9 +17575,12 @@ index 0000000000000000000000000000000000000000..9feb65e24da5417a859adb0845b93407
 +        |> mapToSignalPromotingError { latest -> Signal<[XGramChannelCopy], ChannelCopyError> in
 +            var copies: [Signal<XGramChannelCopy, ChannelCopyError>] = []
 +            for original in messages {
++                // View counts and reactions can change stableVersion while the menu is open.
++                // Recheck the selected content against the latest eligible post instead.
 +                guard let current = (latest[original.id] ?? nil)?._asMessage(),
-+                      current.stableVersion == original.stableVersion,
-+                      current.groupingKey == original.groupingKey,
++                      current.id == original.id, current.groupingKey == original.groupingKey,
++                      current.text == original.text,
++                      current.media.map({ $0.id }) == original.media.map({ $0.id }),
 +                      let content = ChannelPostContent(current) else { return .fail(.unavailable) }
 +                copies.append(content.prepare(message: current, engine: engine))
 +            }
