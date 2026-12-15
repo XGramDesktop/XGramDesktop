@@ -6804,10 +6804,10 @@ index 0000000000000000000000000000000000000000..9122b800efadfb837829e6ff49343845
 +}
 diff --git a/build-system/xgram/ArchivePolicyChecks.swift b/build-system/xgram/ArchivePolicyChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..20b61661f511b34e1583fa27f299a32a19ad79cd
+index 0000000000000000000000000000000000000000..c634cb2b6fe25bb63a6a334b6e94e844c9428f99
 --- /dev/null
 +++ b/build-system/xgram/ArchivePolicyChecks.swift
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,66 @@
 +import CryptoKit
 +import Foundation
 +
@@ -6854,6 +6854,11 @@ index 0000000000000000000000000000000000000000..20b61661f511b34e1583fa27f299a32a
 +    }
 +
 +    static func main() throws {
++        precondition(XGramArchivePolicy.replyExcerpt(text: "  \n", attachmentName: "Photo.jpg") == "Photo.jpg")
++        precondition(XGramArchivePolicy.replyExcerpt(text: "  текст\nстрока  ", attachmentName: nil) == "текст\nстрока")
++        let full = String(repeating: "👨‍👩‍👧‍👦", count: 100)
++        precondition(XGramArchivePolicy.replyExcerpt(text: full, attachmentName: nil) == full)
++        precondition(XGramArchivePolicy.replyExcerpt(text: full + "!", attachmentName: nil) == String(full.dropLast()) + "…")
 +        let legacy = Data(#"{"archiveDeleted":true,"archiveEdits":true,"includeBots":false}"#.utf8)
 +        var prefs = try JSONDecoder().decode(XGramMessageArchiveSettings.self, from: legacy)
 +        precondition(prefs.archiveDeleted && prefs.archiveEdits && !prefs.includeBots)
@@ -7421,6 +7426,24 @@ index 0000000000000000000000000000000000000000..a7ab5128c3729961dd4ee6bc1c518d39
 +
 +if __name__ == "__main__":
 +    main()
+diff --git a/docs/state-sync.md b/docs/state-sync.md
+index 13f4df681756ee547fff35508c9311b77e815ff3..5c6c74ff8505035777d35f924abd19c7045fb876 100644
+--- a/docs/state-sync.md
++++ b/docs/state-sync.md
+@@ -1,5 +1,13 @@
+ # Account state sync (TelegramCore)
+ 
++XGram uses the replay's account-specific archive batch for cloud deletions and view-once expiry. A remote
++content read, an in-order expired replacement or an edit can replace the original before the local autoclear
++timer runs. Each path captures the original before replacement. The local timer commits its own batch.
++The archive uses the original message id to deduplicate copies and starts attachment transfers after commit.
++The read acknowledgement, expiry operation and message stored in history are unchanged. Only the chat
++presentation replaces a matching expired placeholder with the archived copy. Secret chats, protected
++content, other timer values and extension processes are excluded.
++
+ State sync is how an account's local Postbox keeps up with the server. Four mechanisms feed it: pushed updates
+ (`Api.Updates` from the network, or returned as an RPC result), `updates.getDifference` (the poll), channel recovery
+ (`updates.getChannelDifference`, `messages.getPeerDialogs`) and the account reset that follows
 diff --git a/docs/superpowers/plans/2026-12-09-xgram-ios.md b/docs/superpowers/plans/2026-12-09-xgram-ios.md
 new file mode 100644
 index 0000000000000000000000000000000000000000..3d95fe5ae9fd43231e01d4b0f4cc7647af1514c3
@@ -10313,10 +10336,18 @@ index c0c1c7241740f2248f147ca868432656bb1c82fa..3055063f1419c67183525aefab1d9a08
          
          let fieldHeight: CGFloat = 44.0
 diff --git a/submodules/SettingsUI/BUILD b/submodules/SettingsUI/BUILD
-index 026ef03be29b0bf54a3222f893fc7c2431dff044..85717dbc44a0068f3040c4d02944ff4ca960adb8 100644
+index 026ef03be29b0bf54a3222f893fc7c2431dff044..6c0a2695e83369db63db461659545d225e48f0d9 100644
 --- a/submodules/SettingsUI/BUILD
 +++ b/submodules/SettingsUI/BUILD
-@@ -92,6 +92,8 @@ swift_library(
+@@ -46,6 +46,7 @@ swift_library(
+         "//submodules/LocalAuth:LocalAuth",
+         "//submodules/MapResourceToAvatarSizes:MapResourceToAvatarSizes",
+         "//submodules/MediaResources:MediaResources",
++        "//submodules/Media/ConvertOpusToAAC:ConvertOpusToAAC",
+         "//submodules/MergeLists:MergeLists",
+         "//submodules/NotificationSoundSelectionUI:NotificationSoundSelectionUI",
+         "//submodules/OverlayStatusController:OverlayStatusController",
+@@ -92,6 +93,8 @@ swift_library(
          "//submodules/DebugSettingsUI:DebugSettingsUI",
          "//submodules/WallpaperBackgroundNode:WallpaperBackgroundNode",
          "//submodules/WebPBinding:WebPBinding",
@@ -10822,15 +10853,16 @@ index 0000000000000000000000000000000000000000..5d79971935b7bde9057f9a14bbfe02ee
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramArchiveViewer.swift b/submodules/SettingsUI/Sources/XGramArchiveViewer.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..de0c13dd60b0ae03e86b4414da2e287eda22b1ad
+index 0000000000000000000000000000000000000000..4e02b24ea8e7612293dd079100a3ff2d495f40f8
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramArchiveViewer.swift
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,382 @@
 +import AVFoundation
 +import AVKit
 +import AccountContext
 +import AlertUI
 +import AnimatedStickerNode
++import ConvertOpusToAAC
 +import Display
 +import Foundation
 +import MediaResources
@@ -10849,6 +10881,8 @@ index 0000000000000000000000000000000000000000..de0c13dd60b0ae03e86b4414da2e287e
 +public enum XGramArchiveAction: String, Equatable {
 +    case open
 +    case copyText
++    case copyImage
++    case copyFileName
 +    case forward
 +    case photos
 +    case files
@@ -10858,6 +10892,8 @@ index 0000000000000000000000000000000000000000..de0c13dd60b0ae03e86b4414da2e287e
 +        switch self {
 +        case .open: return "eye"
 +        case .copyText: return "doc.on.doc"
++        case .copyImage: return "photo.on.rectangle"
++        case .copyFileName: return "doc.on.doc"
 +        case .forward: return "arrowshape.turn.up.right"
 +        case .photos: return "square.and.arrow.down"
 +        case .files: return "folder"
@@ -10869,6 +10905,8 @@ index 0000000000000000000000000000000000000000..de0c13dd60b0ae03e86b4414da2e287e
 +        switch self {
 +        case .open: return russian ? "Открыть" : "Open"
 +        case .copyText: return russian ? "Скопировать текст" : "Copy text"
++        case .copyImage: return russian ? "Скопировать изображение" : "Copy Image"
++        case .copyFileName: return russian ? "Скопировать имя файла" : "Copy File Name"
 +        case .forward: return russian ? "Переслать" : "Forward"
 +        case .photos: return russian ? "Сохранить в Фото" : "Save to Photos"
 +        case .files: return russian ? "Сохранить в Файлы" : "Save to Files"
@@ -10881,8 +10919,13 @@ index 0000000000000000000000000000000000000000..de0c13dd60b0ae03e86b4414da2e287e
 +        if let file = message.attachment, file.byteCount > 0 { actions.append(.open) }
 +        if !message.text.isEmpty { actions.append(.copyText) }
 +        if let file = message.attachment, file.byteCount > 0, file.isThumbnail != true {
-+            actions.append(.forward)
 +            let mime = file.mimeType.lowercased()
++            if mime.hasPrefix("image/"), let type = UTType(mimeType: mime), type.conforms(to: .image) {
++                actions.append(.copyImage)
++            } else if file.video == nil && file.sticker == nil && file.isVoice != true {
++                actions.append(.copyFileName)
++            }
++            actions.append(.forward)
 +            if file.sticker == nil && (mime.hasPrefix("image/") || mime.hasPrefix("video/")) {
 +                actions.append(.photos)
 +            }
@@ -11007,6 +11050,38 @@ index 0000000000000000000000000000000000000000..de0c13dd60b0ae03e86b4414da2e287e
 +private var archiveFileKey: UInt8 = 0
 +private var archiveLooperKey: UInt8 = 0
 +
++/// AVPlayer needs an AAC playback copy for Telegram's Ogg/Opus voice notes.
++/// Files, forwarding and sharing keep using the original bytes.
++private final class ArchiveVoicePlayback {
++    let output = EngineTempBox.shared.tempFile(fileName: "VoiceMessage.m4a")
++
++    deinit {
++        EngineTempBox.shared.dispose(self.output)
++    }
++}
++
++private func xgramArchivePlayVoice(context: AccountContext, file: XGramArchiveExport) {
++    let playback = ArchiveVoicePlayback()
++    let conversion = convertOpusToAAC(sourcePath: file.url.path, allocateTempFile: { playback.output.path })
++    |> deliverOnMainQueue
++    let _ = conversion.startStandalone(next: { [file] path in
++        withExtendedLifetime(file) {}
++        guard let window = context.sharedContext.mainWindow else { return }
++        guard let path, path == playback.output.path, FileManager.default.fileExists(atPath: path) else {
++            let ru = context.sharedContext.currentPresentationData.with { $0.strings.baseLanguageCode.hasPrefix("ru") }
++            xgramArchiveNotice(context: context, text: ru ? "Не удалось воспроизвести голосовое сообщение." : "Couldn't play the voice message.")
++            return
++        }
++        let controller = AVPlayerViewController()
++        let player = AVPlayer(url: URL(fileURLWithPath: path))
++        controller.player = player
++        controller.allowsPictureInPicturePlayback = false
++        objc_setAssociatedObject(controller, &archiveFileKey, playback, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
++        window.presentNative(controller)
++        player.play()
++    })
++}
++
 +private func xgramArchiveNotice(context: AccountContext, text: String) {
 +    let strings = context.sharedContext.currentPresentationData.with { $0.strings }
 +    let alert = textAlertController(context: context, title: nil, text: text, actions: [
@@ -11062,10 +11137,12 @@ index 0000000000000000000000000000000000000000..de0c13dd60b0ae03e86b4414da2e287e
 +private func xgramArchiveOpen(context: AccountContext, file: XGramArchiveExport, attachment: XGramArchivedMessage.Attachment) {
 +    guard let window = context.sharedContext.mainWindow else { return }
 +    let mime = attachment.mimeType.lowercased()
-+    if attachment.isThumbnail != true, attachment.sticker == .animatedTGS || attachment.sticker == .videoWebM || mime == "application/x-tgsticker" || (attachment.isThumbnail == nil && mime == "video/webm") {
++    if attachment.isVoice == true, mime.contains("ogg") || mime.contains("opus") || file.url.pathExtension.lowercased() == "ogg" {
++        xgramArchivePlayVoice(context: context, file: file)
++    } else if attachment.isThumbnail != true, attachment.sticker == .animatedTGS || attachment.sticker == .videoWebM || mime == "application/x-tgsticker" || (attachment.isThumbnail == nil && mime == "video/webm") {
 +        let source = XGramArchiveStickerSource(file: file, isVideo: attachment.sticker == .videoWebM || mime == "video/webm")
 +        window.presentNative(ArchiveStickerViewer(source: source, image: nil, attachment: attachment))
-+    } else if attachment.isThumbnail != true, attachment.video != nil || mime.hasPrefix("video/") {
++    } else if attachment.isThumbnail != true, attachment.video != nil || attachment.isVoice == true || mime.hasPrefix("video/") {
 +        let controller = AVPlayerViewController()
 +        let player = AVQueuePlayer()
 +        let item = AVPlayerItem(url: file.url)
@@ -11102,6 +11179,10 @@ index 0000000000000000000000000000000000000000..de0c13dd60b0ae03e86b4414da2e287e
 +        UIPasteboard.general.string = message.text
 +        return
 +    }
++    if action == .copyFileName, let attachment = message.attachment {
++        UIPasteboard.general.string = xgramArchiveFileName(attachment)
++        return
++    }
 +    guard let attachment = message.attachment, attachment.byteCount > 0, action == .open || attachment.isThumbnail != true else {
 +        if action == .share { xgramArchiveShare(context: context, message: message, file: nil) }
 +        if action == .forward { xgramArchiveForward(context: context, message: message, media: nil) }
@@ -11109,6 +11190,22 @@ index 0000000000000000000000000000000000000000..de0c13dd60b0ae03e86b4414da2e287e
 +    }
 +    let ru = context.sharedContext.currentPresentationData.with { $0.strings.baseLanguageCode.hasPrefix("ru") }
 +    let account = context.account
++    if action == .copyImage, let type = UTType(mimeType: attachment.mimeType.lowercased()) {
++        let bytes = account.xgramArchiveExport(message: message, fileName: xgramArchiveFileName(attachment))
++        |> map { file -> Data? in
++            guard let file else { return nil }
++            return try? Data(contentsOf: file.url, options: .mappedIfSafe)
++        }
++        |> deliverOnMainQueue
++        let _ = bytes.startStandalone(next: { data in
++            guard let data, data.count == attachment.byteCount else {
++                xgramArchiveNotice(context: context, text: ru ? "Не удалось скопировать изображение." : "Couldn't copy the image.")
++                return
++            }
++            UIPasteboard.general.setData(data, forPasteboardType: type.identifier)
++        })
++        return
++    }
 +    let prepare = account.xgramArchiveExport(message: message, fileName: xgramArchiveFileName(attachment))
 +    |> map { file -> (XGramArchiveExport, EngineRawMedia?)? in
 +        guard let file else { return nil }
@@ -11137,17 +11234,17 @@ index 0000000000000000000000000000000000000000..de0c13dd60b0ae03e86b4414da2e287e
 +            let picker = UIDocumentPickerViewController(forExporting: [file.url], asCopy: true)
 +            objc_setAssociatedObject(picker, &archiveFileKey, file, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
 +            context.sharedContext.mainWindow?.presentNative(picker)
-+        case .copyText:
++        case .copyText, .copyFileName, .copyImage:
 +            break
 +        }
 +    })
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..3f729ba7ca767037ff74ffbe270ede89caf46765
+index 0000000000000000000000000000000000000000..4ea6d0d7af7e5cc15f73d0452650cdaa06f05aa1
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,327 @@
 +import AccountContext
 +import AlertUI
 +import Display
@@ -11229,8 +11326,9 @@ index 0000000000000000000000000000000000000000..3f729ba7ca767037ff74ffbe270ede89
 +    return language == "ru" || language.hasPrefix("ru-")
 +}
 +
-+private func xgramArchiveEventName(_ kind: XGramArchivedMessage.Kind, russian: Bool) -> String {
-+    switch kind {
++private func xgramArchiveEventName(_ message: XGramArchivedMessage, russian: Bool) -> String {
++    if message.isViewOnce { return russian ? "Одноразовое медиа" : "View-once media" }
++    switch message.kind {
 +    case .deleted:
 +        return russian ? "Удалено" : "Deleted"
 +    case .edited:
@@ -11274,7 +11372,8 @@ index 0000000000000000000000000000000000000000..3f729ba7ca767037ff74ffbe270ede89
 +    return result
 +}
 +
-+private func xgramConfirmArchiveRemoval(context: AccountContext, owner: ItemListController, ids: Set<UUID>, scope: String, closeDetail: Bool) {
++/// Confirms deletion of local copies only, from either a chat or the archive browser.
++public func xgramConfirmArchiveRemoval(context: AccountContext, owner: ViewController, ids: Set<UUID>, scope: String, closeDetail: Bool) {
 +    guard !ids.isEmpty else { return }
 +    let strings = context.sharedContext.currentPresentationData.with { $0.strings }
 +    let ru = xgramArchiveUsesRussian(strings)
@@ -11341,7 +11440,7 @@ index 0000000000000000000000000000000000000000..3f729ba7ca767037ff74ffbe270ede89
 +        } else {
 +            entries.append(XGramArchiveDetailEntry(section: 0, stableId: "missing", title: ru ? "Запись недоступна." : "This record is unavailable."))
 +        }
-+        let title = xgramArchiveEventName(message.kind, russian: ru)
++        let title = xgramArchiveEventName(message, russian: ru)
 +        let state = ItemListControllerState(presentationData: presentation, title: .text(title), leftNavigationButton: nil, rightNavigationButton: remove, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: false)
 +        let list = ItemListNodeState(presentationData: presentation, entries: entries, style: .blocks, animateChanges: false)
 +        let actions = XGramArchiveDetailActions(context: context, perform: { action in
@@ -11451,7 +11550,7 @@ index 0000000000000000000000000000000000000000..3f729ba7ca767037ff74ffbe270ede89
 +            let name = [message.chatTitle, author].filter { !$0.isEmpty }.joined(separator: " · ")
 +            let preview = message.text.split(whereSeparator: \.isNewline).first.map { String($0.prefix(160)) } ?? message.attachment?.fileName ?? ""
 +            let stamp = message.kind == .edited ? message.source.map { Date(timeIntervalSince1970: Double($0.versionTimestamp)) } ?? message.messageDate : message.messageDate
-+            let detail = xgramArchiveEventName(message.kind, russian: ru) + " · " + formatter.string(from: stamp)
++            let detail = xgramArchiveEventName(message, russian: ru) + " · " + formatter.string(from: stamp)
 +            entries.append(XGramArchiveBrowserEntry(section: 1, position: position, stableId: message.id.uuidString, title: name, subtitle: preview, detail: detail, message: message))
 +        }
 +        let ids = Set(matches.map(\.id))
@@ -11723,7 +11822,7 @@ index 0000000000000000000000000000000000000000..10625163b0f49a8b3f3412a710c9b1c9
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a2cddde1fb60e310448b043f2d553f660d73440
+index 0000000000000000000000000000000000000000..22f18fb09ef6b8c4de5fe518f17987ce6628a910
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 @@ -0,0 +1,559 @@
@@ -11927,8 +12026,8 @@ index 0000000000000000000000000000000000000000..7a2cddde1fb60e310448b043f2d553f6
 +        }
 +        entries.append(XGramSettingsEntry(section: 1, stableId: 16, title: russian ? "Архив сообщений" : "Message archive", content: .disclosure(label: nil), command: .messageArchive))
 +        let archiveNote = russian
-+            ? "Записи и вложения хранятся на этом устройстве до ручного удаления. Размер архива зависит от свободного места. Отключение сохранения не очищает архив."
-+            : "Records and attachments stay on this device until you delete them. The archive uses available device storage. Turning off saving keeps existing records."
++            ? "Если включено сохранение удалённых сообщений и вложений, одноразовые фото, видео, кружки и голосовые остаются в чате после просмотра. Архив хранится на этом устройстве до ручного удаления. Отключение сохранения не очищает архив."
++            : "When saving deleted messages and attachments is on, view-once photos, videos, video messages and voice messages stay in the chat after opening. The archive stays on this device until you delete it. Turning off saving keeps existing records."
 +        entries.append(XGramSettingsEntry(section: 1, stableId: 17, title: archiveNote, content: .explanation, command: nil))
 +        entries.append(contentsOf: [
 +            XGramSettingsEntry(section: 2, stableId: 20, title: russian ? "Другое" : "Other", content: .header, command: nil),
@@ -12780,10 +12879,10 @@ index 0000000000000000000000000000000000000000..2c600ca87affcf347cf0fe1e999fc85f
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramArchivePolicy.swift b/submodules/TelegramCore/Sources/Settings/XGramArchivePolicy.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d736332092eb4d7af8846ffec9005a880447a2de
+index 0000000000000000000000000000000000000000..e1a1d7bd875c0b5b104c99eb7affe30ef051cb60
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramArchivePolicy.swift
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,39 @@
 +import Foundation
 +
 +/// Local archive options for one signed-in account. New installations start with collection off.
@@ -12810,6 +12909,14 @@ index 0000000000000000000000000000000000000000..d736332092eb4d7af8846ffec9005a88
 +}
 +
 +enum XGramArchivePolicy {
++    // Desktop puts a short excerpt in the draft when the original id can no longer be replied to.
++    static func replyExcerpt(text: String, attachmentName: String?) -> String {
++        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
++        let value = trimmed.isEmpty ? (attachmentName ?? "") : trimmed
++        let prefix = value.prefix(100)
++        return prefix.endIndex == value.endIndex ? value : String(prefix.prefix(99)) + "…"
++    }
++
 +    static func matches(_ term: String, text: String, chat: String, author: String?, fileName: String?) -> Bool {
 +        return term.isEmpty || text.localizedStandardContains(term) || chat.localizedStandardContains(term)
 +            || author?.localizedStandardContains(term) == true || fileName?.localizedStandardContains(term) == true
@@ -13011,10 +13118,10 @@ index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530cdf522006
+index 0000000000000000000000000000000000000000..caf03077edb21f1bce4c09288752dcd9d03c0750
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
-@@ -0,0 +1,846 @@
+@@ -0,0 +1,914 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -13025,7 +13132,7 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +private let xgramArchivePayloadKey = ValueBoxKey("xgram.messageArchive.payload.v1")
 +private let xgramArchiveKeychainService = "XGram.LocalMessageArchive.v1"
 +
-+/// A copy of text and message metadata available at the time of a server edit or deletion.
++/// A local copy of content available at deletion, edit or view-once expiry.
 +public struct XGramArchivedMessage: Codable, Equatable {
 +    public enum Kind: String, Codable, Equatable {
 +        case deleted
@@ -13053,6 +13160,9 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +        public let pixelHeight: Int32?
 +        public let isThumbnail: Bool?
 +        public fileprivate(set) var isAnimation: Bool? = nil
++        public fileprivate(set) var isVoice: Bool? = nil
++        fileprivate var voiceDuration: Int? = nil
++        fileprivate var waveform: Data? = nil
 +        fileprivate var duration: Double? = nil
 +        fileprivate var blobId: UUID? = nil
 +
@@ -13070,6 +13180,9 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +                isThumbnail: self.isThumbnail
 +            )
 +            copy.isAnimation = self.isAnimation
++            copy.isVoice = self.isVoice
++            copy.voiceDuration = self.voiceDuration
++            copy.waveform = self.waveform
 +            copy.duration = self.duration
 +            return copy
 +        }
@@ -13093,6 +13206,30 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +    public fileprivate(set) var formatting: [MessageTextEntity]? = nil
 +    /// Older archive copies do not carry a trusted chat or message identity.
 +    public let source: Source?
++    // Keep the existing deletion kind so earlier installations can still decode the entire archive.
++    fileprivate var viewOnce: Bool? = nil
++    public var isViewOnce: Bool { self.viewOnce == true }
++
++    /// Prepends a real quote block while keeping the existing draft and its rich text intact.
++    public func replying(in draft: ChatInputContent, includeAuthor: Bool) -> ChatInputContent? {
++        guard self.kind == .deleted, self.source != nil else { return nil }
++        let excerpt = XGramArchivePolicy.replyExcerpt(text: self.text, attachmentName: self.attachment?.fileName)
++        guard !excerpt.isEmpty else { return nil }
++        var quote = ChatInputContent()
++        if includeAuthor, let author = self.author, !author.isEmpty {
++            let name = ChatInputRun(text: author, attributes: ChatInputInlineAttributes(bold: true))
++            quote.blocks.append(.paragraph(ChatInputParagraph(runs: [name])))
++        }
++        for line in excerpt.components(separatedBy: "\n") {
++            quote.blocks.append(.paragraph(ChatInputParagraph(runs: [ChatInputRun(text: line)])))
++        }
++        var result = draft
++        if result.blocks.isEmpty {
++            result.blocks.append(.paragraph(ChatInputParagraph()))
++        }
++        result.blocks.insert(.blockQuote(ChatInputBlockQuote(content: quote, collapsed: false)), at: 0)
++        return result
++    }
 +
 +    fileprivate func withAttachment(_ attachment: Attachment) -> XGramArchivedMessage {
 +        var copy = self
@@ -13153,12 +13290,15 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +    transaction.setPreferencesEntry(key: xgramArchiveSettingsKey, value: PreferencesEntry(settings))
 +}
 +
-+private func xgramArchiveAllowsContent(_ attributes: [MessageAttribute], media: [Media]) -> Bool {
++private func xgramArchiveAllowsContent(_ attributes: [MessageAttribute], media: [Media], allowViewOnce: Bool = false) -> Bool {
 +    return !attributes.contains { attribute in
++        if let timer = attribute as? AutoclearTimeoutMessageAttribute {
++            return !allowViewOnce || timer.timeout != viewOnceTimeout
++        }
 +        if let entities = attribute as? TextEntitiesMessageAttribute, entities.entities.contains(where: { $0.type == .Spoiler }) {
 +            return true
 +        }
-+        return attribute is AutoclearTimeoutMessageAttribute || attribute is AutoremoveTimeoutMessageAttribute || attribute is EphemeralMessageAttribute || attribute is EphemeralOutgoingMessageAttribute || attribute is EphemeralReplacementMessageAttribute || attribute is RestrictedContentMessageAttribute || attribute is GuestChatMessageAttribute || attribute is MediaSpoilerMessageAttribute
++        return attribute is AutoremoveTimeoutMessageAttribute || attribute is EphemeralMessageAttribute || attribute is EphemeralOutgoingMessageAttribute || attribute is EphemeralReplacementMessageAttribute || attribute is RestrictedContentMessageAttribute || attribute is GuestChatMessageAttribute || attribute is MediaSpoilerMessageAttribute
 +    } && !media.contains { media in
 +        return media is TelegramMediaExpiredContent || media is TelegramMediaPaidContent || media is TelegramMediaAction
 +    }
@@ -13243,7 +13383,9 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +            previews = hasPreview ? file.previewRepresentations.reversed().map { ($0.resource, $0.dimensions) } : []
 +            embeddedPreview = hasPreview ? file.immediateThumbnailData : nil
 +            mimeType = file.mimeType
-+            if let video, mime == "video/mp4", file.fileName?.isEmpty != false {
++            if file.isVoice, file.fileName?.isEmpty != false {
++                fileName = "VoiceMessage.ogg"
++            } else if let video, mime == "video/mp4", file.fileName?.isEmpty != false {
 +                fileName = video == .round ? "VideoMessage.mp4" : "Video.mp4"
 +            } else {
 +                let fallback: String
@@ -13260,7 +13402,9 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +            } else {
 +                reference = .message(message: MessageReference(message), media: file)
 +            }
-+            if let video {
++            if file.isVoice {
++                contentType = .audioVideoMessage
++            } else if let video {
 +                contentType = video == .round ? .audioVideoMessage : .video
 +            } else {
 +                contentType = sticker != nil ? .sticker : (isImage ? .image : nil)
@@ -13291,6 +13435,11 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +                attachment.isAnimation = true
 +            }
 +            if let file = item as? TelegramMediaFile {
++                for case let .Audio(true, duration, _, _, waveform) in file.attributes {
++                    attachment.isVoice = true
++                    attachment.voiceDuration = duration
++                    attachment.waveform = waveform
++                }
 +                for case let .Video(duration, _, _, _, _, _) in file.attributes where duration.isFinite {
 +                    attachment.duration = duration
 +                }
@@ -13362,13 +13511,20 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +}
 +
 +func xgramArchiveMessage(_ message: Message, replacingWith updated: StoreMessage? = nil, kind: XGramArchivedMessage.Kind, settings: XGramMessageArchiveSettings, transaction: Transaction, mediaBox: MediaBox? = nil) -> XGramArchiveCapture? {
++    let viewOnce = message.autoclearAttribute?.timeout == viewOnceTimeout
++    if viewOnce {
++        guard kind == .deleted, settings.saveAttachments, mediaBox != nil, message.media.count == 1,
++              let item = message.media.first else { return nil }
++        let file = item as? TelegramMediaFile
++        guard item is TelegramMediaImage || file?.isVideo == true || file?.isInstantVideo == true || file?.isVoice == true else { return nil }
++    }
 +    guard (kind == .deleted ? settings.archiveDeleted : settings.archiveEdits),
 +          message.id.namespace == Namespaces.Message.Cloud, message.id.id > 0,
 +          isXGramCloudChat(message.id.peerId), !message.id.peerId.isVerificationCodes,
 +          !message.id.peerId.isTelegramNotifications, message.adAttribute == nil,
 +          let chat = transaction.getPeer(message.id.peerId),
 +          !chat.isCopyProtectionEnabled, !message.isCopyProtected(),
-+          xgramArchiveAllowsContent(message.attributes, media: message.media) else {
++          xgramArchiveAllowsContent(message.attributes, media: message.media, allowViewOnce: viewOnce) else {
 +        return nil
 +    }
 +    if let cached = transaction.getPeerCachedData(peerId: message.id.peerId) as? CachedUserData,
@@ -13417,12 +13573,13 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +    let media = (settings.saveAttachments ? mediaBox : nil).flatMap {
 +        xgramArchiveMedia(message, archiveId: archiveId, mediaBox: $0, canDownload: kind == .deleted && settings.downloadAttachments)
 +    }
-+    guard !message.text.isEmpty || media != nil else {
++    guard media != nil || (!viewOnce && !message.text.isEmpty) else {
 +        return nil
 +    }
 +    let source = XGramArchivedMessage.Source(index: message.index, threadId: message.threadId, wasIncoming: message.flags.contains(.Incoming), versionTimestamp: previousVersion)
 +    var archived = XGramArchivedMessage(id: archiveId, kind: kind, chatTitle: chat.debugDisplayTitle, author: message.author?.debugDisplayTitle, text: message.text, messageDate: Date(timeIntervalSince1970: Double(message.timestamp)), attachment: media?.attachment, source: source)
 +    archived.formatting = previousFormatting.isEmpty ? nil : previousFormatting
++    if viewOnce { archived.viewOnce = true }
 +    return XGramArchiveCapture(message: archived, attachmentData: media?.data, download: media?.download, mediaPath: mediaBox?.basePath)
 +}
 +
@@ -13430,6 +13587,22 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +    private(set) var captures: [XGramArchiveCapture] = []
 +
 +    init() {
++    }
++
++    mutating func captureViewOnce(_ message: Message, settings: XGramMessageArchiveSettings, transaction: Transaction, mediaBox: MediaBox) {
++        guard settings.archiveDeleted, settings.saveAttachments, message.autoclearAttribute?.timeout == viewOnceTimeout else { return }
++        self.capture(message, kind: .deleted, settings: settings, transaction: transaction, mediaBox: mediaBox)
++    }
++
++    func commit(transaction: Transaction, postbox: Postbox) {
++        guard !self.captures.isEmpty else { return }
++        storeXGramArchiveEntries(self.captures, transaction: transaction)
++        let downloads = self.captures.compactMap(\.download)
++        if !downloads.isEmpty {
++            transaction.afterCommit {
++                scheduleXGramArchiveAttachmentDownloads(postbox: postbox, downloads: downloads)
++            }
++        }
 +    }
 +
 +    mutating func capture(_ message: Message, replacingWith updated: StoreMessage? = nil, kind: XGramArchivedMessage.Kind, settings: XGramMessageArchiveSettings, transaction: Transaction, mediaBox: MediaBox) {
@@ -13841,7 +14014,9 @@ index 0000000000000000000000000000000000000000..bf447758e3a8312a554f4e5a36d1530c
 +            return TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.LocalImage, id: id), representations: [full], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
 +        }
 +        var attributes: [TelegramMediaFileAttribute] = [.FileName(fileName: export.url.lastPathComponent)]
-+        if attachment.sticker != nil {
++        if attachment.isVoice == true {
++            attributes.append(.Audio(isVoice: true, duration: attachment.voiceDuration ?? 0, title: nil, performer: nil, waveform: attachment.waveform))
++        } else if attachment.sticker != nil {
 +            attributes.append(.Sticker(displayText: "", packReference: nil, maskData: nil))
 +            attributes.append(.ImageSize(size: dimensions))
 +        } else if let video = attachment.video {
@@ -14132,6 +14307,22 @@ index 7256668bf953823b2c324642f04290174fbf3825..2a2905e9a7144db5784513eba3a89604
      
      func isPerformingUpdate() -> Signal<Bool, NoError> {
          return Signal { subscriber in
+diff --git a/submodules/TelegramCore/Sources/State/ManagedAutoremoveMessageOperations.swift b/submodules/TelegramCore/Sources/State/ManagedAutoremoveMessageOperations.swift
+index 580977cf6a089d6722c243d0b87e838038fe9a7c..807a92133449439b934441fd687102cfb2098468 100644
+--- a/submodules/TelegramCore/Sources/State/ManagedAutoremoveMessageOperations.swift
++++ b/submodules/TelegramCore/Sources/State/ManagedAutoremoveMessageOperations.swift
+@@ -85,6 +85,11 @@ func managedAutoremoveMessageOperations(network: Network, postbox: Postbox, isRe
+                         if message.id.peerId.namespace == Namespaces.Peer.SecretChat || isRemove {
+                             _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: [entry.messageId])
+                         } else {
++                            if message.autoclearAttribute?.timeout == viewOnceTimeout {
++                                var batch = XGramArchiveBatch()
++                                batch.captureViewOnce(message, settings: activeXGramMessageArchiveSettings(transaction: transaction), transaction: transaction, mediaBox: postbox.mediaBox)
++                                batch.commit(transaction: transaction, postbox: postbox)
++                            }
+                             transaction.updateMessage(message.id, update: { currentMessage in
+                                 var storeForwardInfo: StoreMessageForwardInfo?
+                                 if let forwardInfo = currentMessage.forwardInfo {
 diff --git a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift b/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
 index e8e08874bb16f409fa0ab474b127f76726745a98..e535c43cc90d8f2e0e64f3ed4002fc81da595c26 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
@@ -14216,22 +14407,28 @@ index a3ff5108901a495d75314db61d63960d94e3d4d1..bf96e1c0e2a0aa823b73e3e865bd0c98
                          for subscriber in context.messageDeliveredSubscribers.copyItems() {
                              subscriber(pendingMessagesDelivered)
 diff --git a/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift b/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
-index 5244f7b51f129609dabde94b66ae2766878c6915..115f3153f96c4f0458779be0e22701a59a63f0cc 100644
+index 5244f7b51f129609dabde94b66ae2766878c6915..00c1feada6004dee9add816d4b302170239646a2 100644
 --- a/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
 +++ b/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
-@@ -63,7 +63,11 @@ extension ReplayContext {
+@@ -63,7 +63,16 @@ extension ReplayContext {
          // stores it in its older answer's place (`recordMessageEdit`, as `applyEditMessage`). Only in-order delivery: a
          // dialog's top (`.UpperHistoryBlock`) or a `.Random` copy may be older than an edit recorded meanwhile.
          if location == .InOrder {
+-            for message in messages where message.attributes.contains(where: { $0 is EditedMessageAttribute }) {
 +            let archiveSettings = self.xgramArchiveSettings
-             for message in messages where message.attributes.contains(where: { $0 is EditedMessageAttribute }) {
++            for message in messages {
++                if archiveSettings.archiveDeleted, message.media.contains(where: { $0 is TelegramMediaExpiredContent }),
++                   case let .Id(id) = message.id, let previous = transaction.getMessage(id) {
++                    self.xgramArchiveBatch.captureViewOnce(previous, settings: archiveSettings, transaction: transaction, mediaBox: mediaBox)
++                }
++                guard message.attributes.contains(where: { $0 is EditedMessageAttribute }) else { continue }
 +                if archiveSettings.archiveEdits, case let .Id(id) = message.id, let previous = transaction.getMessage(id) {
 +                    self.xgramArchiveBatch.capture(previous, replacingWith: message, kind: .edited, settings: archiveSettings, transaction: transaction, mediaBox: mediaBox)
 +                }
                  transaction.recordMessageEdit(message)
              }
          }
-@@ -326,7 +330,9 @@ extension ReplayContext {
+@@ -326,7 +335,9 @@ extension ReplayContext {
      
      func applyDeleteMessagesWithGlobalIds(_ ids: [Int32]) {
          // An id that names no stored message names no chat: the counters that could count it are forgotten.
@@ -14242,7 +14439,7 @@ index 5244f7b51f129609dabde94b66ae2766878c6915..115f3153f96c4f0458779be0e22701a5
          var resourceIds: [MediaResourceId] = []
          transaction.deleteMessagesWithGlobalIds(ids, forEachMedia: { media in
              addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
-@@ -335,18 +341,20 @@ extension ReplayContext {
+@@ -335,18 +346,20 @@ extension ReplayContext {
              let _ = mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).start()
          }
          deletedMessageIds.append(contentsOf: ids.map { .global($0) })
@@ -14265,20 +14462,55 @@ index 5244f7b51f129609dabde94b66ae2766878c6915..115f3153f96c4f0458779be0e22701a5
      func applyUpdateMinAvailableMessage(_ id: MessageId) {
          if let message = transaction.getMessage(id) {
              updatePeerChatInclusionWithMinTimestamp(transaction: transaction, id: id.peerId, minTimestamp: message.timestamp, forceRootGroupIfNotExists: false)
-@@ -362,7 +370,11 @@ extension ReplayContext {
+@@ -362,7 +375,13 @@ extension ReplayContext {
      
      func applyEditMessage(_ id: MessageId, _ message: StoreMessage) {
          var generatedEvent: (reactionAuthor: Peer, reaction: MessageReaction.Reaction, message: Message, timestamp: Int32)?
 +        let archiveSettings = self.xgramArchiveSettings
          transaction.updateMessage(id, update: { previousMessage in
-+            if archiveSettings.archiveEdits {
++            if message.media.contains(where: { $0 is TelegramMediaExpiredContent }) {
++                self.xgramArchiveBatch.captureViewOnce(previousMessage, settings: archiveSettings, transaction: transaction, mediaBox: self.mediaBox)
++            } else if archiveSettings.archiveEdits {
 +                self.xgramArchiveBatch.capture(previousMessage, replacingWith: message, kind: .edited, settings: archiveSettings, transaction: transaction, mediaBox: self.mediaBox)
 +            }
              let peers: [PeerId:Peer] = previousMessage.peers.reduce([:], { current, value in
                  var current = current
                  current[value.0] = value.1
+diff --git a/submodules/TelegramCore/Sources/State/Sync/StateReplay+ReadStates.swift b/submodules/TelegramCore/Sources/State/Sync/StateReplay+ReadStates.swift
+index f0fb1d560c3d4d35a09061b9909f1619bd030b9c..d2dda52de02d7e9e090faefe925b623b2b587dc9 100644
+--- a/submodules/TelegramCore/Sources/State/Sync/StateReplay+ReadStates.swift
++++ b/submodules/TelegramCore/Sources/State/Sync/StateReplay+ReadStates.swift
+@@ -127,11 +127,18 @@ extension ReplayContext {
+     func applyReadMessageContents(_ peerIdAndMessageIds: (PeerId?, Int64?, [Int32]), _ date: Int32?) {
+         let (peerId, threadId, messageIds) = peerIdAndMessageIds
+ 
++        func consume(_ messageId: MessageId) {
++            markMessageContentAsConsumedRemotely(transaction: transaction, messageId: messageId, consumeDate: date, beforeMediaExpiry: { original in
++                let settings = self.xgramArchiveSettings
++                self.xgramArchiveBatch.captureViewOnce(original, settings: settings, transaction: self.transaction, mediaBox: self.mediaBox)
++            })
++        }
++
+         if let peerId = peerId {
+             for id in messageIds {
+                 let messageId = MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: id)
+                 if transaction.messageExists(id: messageId) {
+-                    markMessageContentAsConsumedRemotely(transaction: transaction, messageId: messageId, consumeDate: date)
++                    consume(messageId)
+                 } else {
+                     // A channel's read of a message that is not stored: no unseen mention, reaction or vote any more
+                     // (a read of contents clears all three), in the chat's key and its topic's.
+@@ -143,7 +150,7 @@ extension ReplayContext {
+             // counters that could count it are forgotten.
+             let attributed = transaction.messageIdsForGlobalIds(messageIds)
+             for messageId in attributed {
+-                markMessageContentAsConsumedRemotely(transaction: transaction, messageId: messageId, consumeDate: date)
++                consume(messageId)
+             }
+             if attributed.count < Set(messageIds).count {
+                 forgetMessageCountersOfUnattributedIds(transaction: transaction)
 diff --git a/submodules/TelegramCore/Sources/State/Sync/StateReplay.swift b/submodules/TelegramCore/Sources/State/Sync/StateReplay.swift
-index dba5b155c850e249ff9ee62ebc01357bbddbb9fc..9d7fa6589cea37f6a7b97bb517f0d37b68bcb518 100644
+index dba5b155c850e249ff9ee62ebc01357bbddbb9fc..be0135eeb1925422d1694ad02e268db0217e0c51 100644
 --- a/submodules/TelegramCore/Sources/State/Sync/StateReplay.swift
 +++ b/submodules/TelegramCore/Sources/State/Sync/StateReplay.swift
 @@ -258,6 +258,8 @@ final class ReplayContext {
@@ -14290,18 +14522,11 @@ index dba5b155c850e249ff9ee62ebc01357bbddbb9fc..9d7fa6589cea37f6a7b97bb517f0d37b
      /// Event.
      var updateConfig = false
      /// Event.
-@@ -655,6 +657,14 @@ final class ReplayContext {
+@@ -655,6 +657,7 @@ final class ReplayContext {
          self.synchronizeStoriesOfFeedPeers()
          self.applyStarsReactionsDefaultPrivacy()
          self.applyLiveTypingDraftUpdates()
-+        storeXGramArchiveEntries(self.xgramArchiveBatch.captures, transaction: self.transaction)
-+        let mediaDownloads = self.xgramArchiveBatch.captures.compactMap(\.download)
-+        if !mediaDownloads.isEmpty {
-+            let postbox = self.postbox
-+            self.transaction.afterCommit {
-+                scheduleXGramArchiveAttachmentDownloads(postbox: postbox, downloads: mediaDownloads)
-+            }
-+        }
++        self.xgramArchiveBatch.commit(transaction: self.transaction, postbox: self.postbox)
      }
  
      /// The replay's result: the final state and the events that the operations and `finalize` collected. Built last,
@@ -14355,7 +14580,7 @@ index 9a03eaba5a64f286c3a8d756485ff153b16c22fd..85917edf96742588094cd6f3b083131c
          }
          // A channel the account is not a member of has no read state to apply to.
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift
-index e32a434f3e6bcbd30fe0d80479c30eb57ae5636a..8c19bdf3c4b15408b25b050e4d808023d9b625ea 100644
+index e32a434f3e6bcbd30fe0d80479c30eb57ae5636a..5d873bc2a1dfb4dcd6ccb8fb1787e10fe0c79826 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift
 @@ -37,7 +37,7 @@ func _internal_deleteMessagesInteractively(account: Account, messageIds: [Messag
@@ -14376,7 +14601,7 @@ index e32a434f3e6bcbd30fe0d80479c30eb57ae5636a..8c19bdf3c4b15408b25b050e4d808023
      var messageIds: [MessageAndThreadId] = []
      if deleteAllInGroup {
          var tempIds: [MessageId] = initialMessageIds
-@@ -171,9 +171,22 @@ func deleteMessagesInteractively(transaction: Transaction, stateManager: Account
+@@ -171,9 +171,16 @@ func deleteMessagesInteractively(transaction: Transaction, stateManager: Account
              }
          }
      }
@@ -14386,13 +14611,7 @@ index e32a434f3e6bcbd30fe0d80479c30eb57ae5636a..8c19bdf3c4b15408b25b050e4d808023
 +        let archiveSettings = activeXGramMessageArchiveSettings(transaction: transaction)
 +        var archiveBatch = XGramArchiveBatch()
 +        archiveBatch.captureDeletions(ids, settings: archiveSettings, transaction: transaction, mediaBox: postbox.mediaBox)
-+        storeXGramArchiveEntries(archiveBatch.captures, transaction: transaction)
-+        let downloads = archiveBatch.captures.compactMap(\.download)
-+        if !downloads.isEmpty {
-+            transaction.afterCommit {
-+                scheduleXGramArchiveAttachmentDownloads(postbox: postbox, downloads: downloads)
-+            }
-+        }
++        archiveBatch.commit(transaction: transaction, postbox: postbox)
 +    }
 +    _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: ids)
      
@@ -14422,6 +14641,29 @@ index 949bad168bd5890c21deea9c4ce37c73a2875965..2ed6ba55b9d8de1b367e8a2f6d4ce109
                      let index = MessageIndex(id: id, timestamp: message.timestamp)
                      let current = readMessageIndexByNamespace[id.namespace]
                      if current == nil || current! < index {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift
+index 5180a009d786fe348801e2bb39852b0fc9b79b7c..44431f6520dde2491f83985668786a871157dec8 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift
+@@ -167,7 +167,7 @@ func _internal_markReactionsOrPollVotesAsSeenInteractively(postbox: Postbox, mes
+ 
+ /// The server's read of a message's contents. A cloud read clears its unseen reactions and votes too (the owner); a
+ /// secret chat's read only consumes.
+-func markMessageContentAsConsumedRemotely(transaction: Transaction, messageId: MessageId, consumeDate: Int32?) {
++func markMessageContentAsConsumedRemotely(transaction: Transaction, messageId: MessageId, consumeDate: Int32?, beforeMediaExpiry: (Message) -> Void = { _ in }) {
+     if let message = transaction.getMessage(messageId) {
+         let clearsReactionsAndVotes = messageId.peerId.namespace != Namespaces.Peer.SecretChat
+         var updateMessage = false
+@@ -257,6 +257,9 @@ func markMessageContentAsConsumedRemotely(transaction: Transaction, messageId: M
+         }
+         
+         if updateMessage {
++            if message.autoclearAttribute?.timeout == viewOnceTimeout, updatedMedia.contains(where: { $0 is TelegramMediaExpiredContent }) {
++                beforeMediaExpiry(message)
++            }
+             transaction.updateMessage(message.id, update: { currentMessage in
+                 var storeForwardInfo: StoreMessageForwardInfo?
+                 if let forwardInfo = currentMessage.forwardInfo {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ReplyThreadHistory.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ReplyThreadHistory.swift
 index c4251b94faf872d37f111c0c0e12d908a55dbd6b..a971efe1c87a4f492abd2195803ae1510955ac2c 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ReplyThreadHistory.swift
@@ -14902,10 +15144,10 @@ index 0000000000000000000000000000000000000000..67c50922910b2ab1a185806d29cc5686
 +}
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..3dce6d8594bd6f5e9dd3a2e48e04a5eb99663035
+index 0000000000000000000000000000000000000000..c349f2caea60677b0b78be0a6e5b66aefda41921
 --- /dev/null
 +++ b/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,506 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -14913,6 +15155,97 @@ index 0000000000000000000000000000000000000000..3dce6d8594bd6f5e9dd3a2e48e04a5eb
 +@testable import TelegramCore
 +
 +final class XGramMessageArchiveTests: StateSyncTestCase {
++    func testViewOncePhotoUsesDeletionAndAttachmentSettingsAndSurvivesExpiry() throws {
++        defer { _ = self.fixture.wait(removeXGramMessageArchive(postbox: self.fixture.postbox)) }
++        let chat = self.seedUserChat(200)
++        let bytes = Data([0xff, 0xd8, 0xff, 0xd9])
++        let resource = LocalFileMediaResource(fileId: 701, size: Int64(bytes.count))
++        let image = TelegramMediaImage(imageId: MediaId(namespace: Namespaces.Media.CloudImage, id: 701), representations: [
++            TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 4, height: 4), resource: resource, progressiveSizes: [], immediateThumbnailData: nil)
++        ], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: [])
++        let once = AutoclearTimeoutMessageAttribute(timeout: viewOnceTimeout, countdownBeginTime: nil)
++        let message = try self.storedMessage(peerId: chat, id: 71, text: "", attributes: [once], media: [image])
++        let timer = try self.storedMessage(peerId: chat, id: 72, attributes: [AutoclearTimeoutMessageAttribute(timeout: 10, countdownBeginTime: nil)], media: [image])
++        let protected = try self.storedMessage(peerId: chat, id: 73, attributes: [once], flags: [.Incoming, .CopyProtected], media: [image])
++        let box = self.fixture.postbox.mediaBox
++        box.storeResourceData(resource.id, data: bytes, synchronous: true)
++        self.fixture.transaction { transaction in
++            var settings = XGramMessageArchiveSettings()
++            settings.archiveEdits = true
++            XCTAssertNil(xgramArchiveMessage(message, kind: .deleted, settings: settings, transaction: transaction, mediaBox: box))
++            settings.archiveDeleted = true
++            settings.saveAttachments = false
++            XCTAssertNil(xgramArchiveMessage(message, kind: .deleted, settings: settings, transaction: transaction, mediaBox: box))
++            settings.saveAttachments = true
++            settings.downloadAttachments = false
++            for other in [timer, protected] {
++                XCTAssertNil(xgramArchiveMessage(other, kind: .deleted, settings: settings, transaction: transaction, mediaBox: box))
++            }
++            XCTAssertNil(xgramArchiveMessage(message, replacingWith: self.replacement(for: message), kind: .edited, settings: settings, transaction: transaction, mediaBox: box))
++            updateXGramMessageArchiveSettings(transaction: transaction) { $0 = settings }
++            var batch = XGramArchiveBatch()
++            markMessageContentAsConsumedRemotely(transaction: transaction, messageId: message.id, consumeDate: nil, beforeMediaExpiry: { original in
++                batch.captureViewOnce(original, settings: settings, transaction: transaction, mediaBox: box)
++            })
++            XCTAssertTrue(transaction.getMessage(message.id)?.media.first is TelegramMediaExpiredContent)
++            batch.captureDeletions([message.id], settings: settings, transaction: transaction, mediaBox: box)
++            XCTAssertEqual(batch.captures.count, 1)
++            batch.commit(transaction: transaction, postbox: self.fixture.postbox)
++        }
++        let archive = try XCTUnwrap(self.fixture.wait(observeXGramMessageArchive(postbox: self.fixture.postbox)))
++        let copy = try XCTUnwrap(archive.deletedMessages(peerId: chat, threadId: nil).first)
++        XCTAssertTrue(copy.isViewOnce)
++        XCTAssertEqual(copy.source?.index, message.index)
++        XCTAssertEqual(self.fixture.wait(loadXGramArchivedAttachment(postbox: self.fixture.postbox, id: copy.id)) ?? nil, bytes)
++        XCTAssertEqual(self.fixture.wait(removeXGramArchiveSelection(postbox: self.fixture.postbox, ids: [copy.id])), true)
++        XCTAssertEqual(self.fixture.wait(observeXGramMessageArchive(postbox: self.fixture.postbox))?.entries, [])
++    }
++
++    func testOnceOnlyVoiceAndVideoMessagesKeepTheirType() throws {
++        let chat = self.seedUserChat(200)
++        let timer = AutoclearTimeoutMessageAttribute(timeout: viewOnceTimeout, countdownBeginTime: 123)
++        let box = self.fixture.postbox.mediaBox
++        var settings = XGramMessageArchiveSettings()
++        settings.archiveDeleted = true
++        for id: Int32 in [74, 75, 76] {
++            let voice = id == 74
++            let resource = CloudDocumentMediaResource(datacenterId: 2, fileId: Int64(id), accessHash: 0, size: 20, fileReference: nil, fileName: nil)
++            let attribute: TelegramMediaFileAttribute = voice
++                ? .Audio(isVoice: true, duration: 4, title: nil, performer: nil, waveform: nil)
++                : .Video(duration: 4.0, size: PixelDimensions(width: 240, height: 240), flags: id == 75 ? [.instantRoundVideo] : [], preloadSize: nil, coverTime: nil, videoCodec: nil)
++            let file = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.CloudFile, id: Int64(id)), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: voice ? "audio/ogg" : "video/mp4", size: 20, attributes: [attribute], alternativeRepresentations: [])
++            let message = try self.storedMessage(peerId: chat, id: id, text: "", attributes: [timer], media: [file])
++            self.fixture.transaction { transaction in
++                var batch = XGramArchiveBatch()
++                batch.captureViewOnce(message, settings: settings, transaction: transaction, mediaBox: box)
++                let capture = batch.captures.first
++                XCTAssertEqual(capture?.message.isViewOnce, true)
++                XCTAssertEqual(capture?.download?.attachment.isVoice == true, voice)
++                XCTAssertEqual(capture?.download?.attachment.video, voice ? nil : (id == 75 ? .round : .regular))
++                XCTAssertEqual(capture?.download?.attachment.byteCount, 20)
++            }
++        }
++    }
++
++    func testReplyAddsAQuoteAndKeepsExistingRichDraft() throws {
++        let chat = self.seedUserChat(200)
++        let original = try self.storedMessage(peerId: chat, id: 80, text: "one\ntwo")
++        let captured = self.fixture.transaction { transaction -> XGramArchivedMessage? in
++            var settings = XGramMessageArchiveSettings()
++            settings.archiveDeleted = true
++            return xgramArchiveMessage(original, kind: .deleted, settings: settings, transaction: transaction)?.message
++        }
++        let message = try XCTUnwrap(captured ?? nil)
++        let paragraph = ChatInputParagraph(runs: [ChatInputRun(text: "draft", attributes: ChatInputInlineAttributes(italic: true))])
++        let draft = ChatInputContent(blocks: [.paragraph(paragraph)])
++        let result = try XCTUnwrap(message.replying(in: draft, includeAuthor: true))
++        XCTAssertEqual(Array(result.blocks.dropFirst()), draft.blocks)
++        guard case let .blockQuote(quote) = result.blocks.first else { return XCTFail("Missing quote") }
++        let author = try XCTUnwrap(message.author)
++        XCTAssertEqual(quote.content.plainText, author + "\none\ntwo")
++        XCTAssertEqual(message.replying(in: ChatInputContent(), includeAuthor: false)?.plainText, "one\ntwo\n")
++    }
++
 +    func testInlineArchiveKeepsOriginalIndexAndDeduplicatesWithinTheTopic() throws {
 +        let chat = self.seedUserChat(200)
 +        let otherChat = self.seedUserChat(201)
@@ -16406,6 +16739,20 @@ index 22e73b77c090cb7be5d80cd8308ab6849fc151a7..9c28eba5ec3e8178e93035a833650e35
  
          if displayStop {
              let alphaTransition = ComponentTransition(alphaTransition)
+diff --git a/submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift b/submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift
+index 8ebe8b4a4b2f7ee59200a200010de76400b17915..370557f3236b839aeb614e42aeea027a52283ce9 100644
+--- a/submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift
++++ b/submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift
+@@ -381,6 +381,9 @@ public final class ChatControllerInteraction: ChatControllerInteractionProtocol
+     public var canReadHistory: Bool = false
+     public var summarizedMessageIds: Set<EngineMessage.Id> = Set()
+     public var focusedTextInputIsMedia: Bool = false
++    /// Local archive rows have no live message id for the normal reply and delete commands.
++    public var xgramArchiveReply: ((XGramArchivedMessage, Bool) -> (() -> Void)?)?
++    public var xgramRemoveArchivedMessage: ((XGramArchivedMessage) -> Void)?
+     public var focusedPollAddOptionMessageId: EngineMessage.Id?
+     public var isAwaitingWalletTransferFlight: ((EngineRawMessage) -> Bool)?
+     /// A mention in this message was tapped (reads.md §5: an in-app `open_link` of a channel post).
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/BUILD b/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/BUILD
 index d5a4562416ad1677dd700db42c5a752dd2ce2a09..a48b16346984b22576a80f73ba2c96d92903bd14 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/BUILD
@@ -20026,10 +20373,10 @@ index 0000000000000000000000000000000000000000..f3f48935920987a9fb020dc1260e3e33
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..eff50c2b4a677b752bc202038cc328f4b92de3ff
+index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a13b8ed35
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
-@@ -0,0 +1,561 @@
+@@ -0,0 +1,637 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -20037,10 +20384,12 @@ index 0000000000000000000000000000000000000000..eff50c2b4a677b752bc202038cc328f4
 +import AsyncDisplayKit
 +import AvatarNode
 +import ChatControllerInteraction
++import ChatInterfaceState
 +import ChatMessageBackground
 +import ChatMessageItem
 +import ChatMessageItemCommon
 +import ChatMessageItemImpl
++import ChatPresentationInterfaceState
 +import Display
 +import ItemListUI
 +import SettingsUI
@@ -20065,6 +20414,39 @@ index 0000000000000000000000000000000000000000..eff50c2b4a677b752bc202038cc328f4
 +    }
 +    return UIGraphicsImageRenderer(size: symbol.size).image { _ in
 +        symbol.withTintColor(color, renderingMode: .alwaysOriginal).draw(at: .zero)
++    }
++}
++
++extension ChatControllerImpl {
++    private func canReplyToArchive(_ message: XGramArchivedMessage) -> Bool {
++        let state = self.presentationInterfaceState
++        guard let source = message.source, source.index.id.peerId == self.chatLocation.peerId,
++              self.chatLocation.threadId == nil || self.chatLocation.threadId == source.threadId,
++              state.mode == .standard(.default), !state.isNotAccessible, state.subject?.isService != true,
++              !state.copyProtectionEnabled, !state.myCopyProtectionEnabled, canSendMessagesToChat(state),
++              state.interfaceState.editMessage == nil, state.interfaceState.selectionState == nil,
++              state.interfaceState.forwardMessageIds?.isEmpty != false else { return false }
++        return !message.text.isEmpty || message.attachment != nil
++    }
++
++    func xgramArchiveReplyAction(_ message: XGramArchivedMessage, includeAuthor: Bool) -> (() -> Void)? {
++        guard self.canReplyToArchive(message) else { return nil }
++        return { [weak self] in
++            guard let self else { return }
++            let _ = self.presentVoiceMessageDiscardAlert(action: { [weak self] in
++                guard let self, self.canReplyToArchive(message) else { return }
++                let draft = self.presentationInterfaceState.interfaceState.composeInputState
++                guard let content = message.replying(in: draft.content, includeAuthor: includeAuthor) else { return }
++                let shift = content.length - draft.content.length
++                let range = draft.selectionRange
++                let input = ChatTextInputState(content: content, selectionRange: (range.lowerBound + shift) ..< (range.upperBound + shift))
++                self.updateChatPresentationInterfaceState(animated: true, interactive: true, { state in
++                    return state.updatedInterfaceState {
++                        $0.withUpdatedReplyMessageSubject(nil).withUpdatedComposeInputState(input)
++                    }.updatedInputMode({ _ in .text })
++                })
++            })
++        }
 +    }
 +}
 +
@@ -20131,6 +20513,49 @@ index 0000000000000000000000000000000000000000..eff50c2b4a677b752bc202038cc328f4
 +
 +    fileprivate func openDetails() {
 +        self.controllerInteraction.navigationController()?.pushViewController(xgramArchiveMessageController(context: self.context, message: self.message))
++    }
++
++    fileprivate func replyAction() -> (() -> Void)? {
++        return self.controllerInteraction.xgramArchiveReply?(self.message, self.showsGroupAuthor)
++    }
++
++    fileprivate func menu() -> UIMenu {
++        let ru = xgramArchiveRussian(self.presentationData.strings)
++        var actions: [UIMenuElement] = []
++        if let reply = self.replyAction() {
++            actions.append(UIAction(title: ru ? "Ответить цитатой" : "Reply with Quote", image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
++                reply()
++            })
++        }
++        for action in XGramArchiveAction.available(for: self.message) {
++            actions.append(UIAction(title: action.title(russian: ru), image: UIImage(systemName: action.symbol)) { _ in
++                self.perform(action)
++            })
++        }
++        if let id = self.message.source?.index.id, !self.message.isViewOnce {
++            actions.append(UIDeferredMenuElement.uncached { completion in
++                let _ = (self.context.account.xgramMessageArchive
++                |> take(1)
++                |> deliverOnMainQueue).startStandalone(next: { view in
++                    guard !view.previousEdits(messageId: id).isEmpty else {
++                        completion([])
++                        return
++                    }
++                    completion([UIAction(title: ru ? "История правок" : "Edit History", image: UIImage(systemName: "clock.arrow.circlepath")) { _ in
++                        self.controllerInteraction.navigationController()?.pushViewController(xgramEditHistoryController(context: self.context, messageId: id))
++                    }])
++                })
++            })
++        }
++        actions.append(UIAction(title: ru ? "Запись в архиве" : "Archive details", image: UIImage(systemName: "archivebox")) { _ in
++            self.openDetails()
++        })
++        if let remove = self.controllerInteraction.xgramRemoveArchivedMessage {
++            actions.append(UIAction(title: ru ? "Удалить из архива" : "Delete from Archive", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
++                remove(self.message)
++            })
++        }
++        return UIMenu(title: "", children: actions)
 +    }
 +}
 +
@@ -20201,22 +20626,19 @@ index 0000000000000000000000000000000000000000..eff50c2b4a677b752bc202038cc328f4
 +    override func didLoad() {
 +        super.didLoad()
 +        self.attachmentButton.view.addInteraction(UIContextMenuInteraction(delegate: self))
++        let swipe = UISwipeGestureRecognizer(target: self, action: #selector(self.reply))
++        swipe.direction = .left
++        self.attachmentButton.view.addGestureRecognizer(swipe)
++    }
++
++    @objc private func reply() {
++        guard let action = self.item?.replyAction() else { return }
++        action()
 +    }
 +
 +    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
 +        guard let item = self.item else { return nil }
-+        let ru = xgramArchiveRussian(item.presentationData.strings)
-+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-+            var actions = XGramArchiveAction.available(for: item.message).map { action in
-+                UIAction(title: action.title(russian: ru), image: UIImage(systemName: action.symbol)) { _ in
-+                    item.perform(action)
-+                }
-+            }
-+            actions.append(UIAction(title: ru ? "Запись в архиве" : "Archive details", image: UIImage(systemName: "archivebox")) { _ in
-+                item.openDetails()
-+            })
-+            return UIMenu(title: "", children: actions)
-+        }
++        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in item.menu() }
 +    }
 +
 +    override func accessibilityActivate() -> Bool {
@@ -20371,7 +20793,8 @@ index 0000000000000000000000000000000000000000..eff50c2b4a677b752bc202038cc328f4
 +        let presentation = item.presentationData
 +        let author = (item.message.source?.wasIncoming ?? true) && item.showsGroupAuthor ? item.message.author : nil
 +        let attachmentLabel = unavailable ? xgramArchiveUnavailableLabel(presentation.strings) : attachment?.fileName
-+        let deleted = xgramArchiveRussian(presentation.strings) ? "Удалено" : "Deleted"
++        let ru = xgramArchiveRussian(presentation.strings)
++        let deleted = item.message.isViewOnce ? (ru ? "Одноразовое медиа" : "View-once media") : (ru ? "Удалено" : "Deleted")
 +        let timestamp = stringForMessageTimestamp(timestamp: item.timestamp, dateTimeFormat: presentation.dateTimeFormat, withSeconds: XGramAppearancePreferences.showMessageSeconds)
 +        self.accessibilityLabel = [author, item.message.text, attachmentLabel, deleted, timestamp].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
 +    }
@@ -20514,7 +20937,7 @@ index 0000000000000000000000000000000000000000..eff50c2b4a677b752bc202038cc328f4
 +                self.statusBackground.isHidden = !useStatusBackground
 +                self.statusBackground.backgroundColor = theme.chat.message.mediaDateAndStatusFillColor
 +                self.statusBackground.frame = CGRect(x: statusX - 5.0, y: statusY - 2.0, width: statusWidth + 10.0, height: timeLayout.size.height + 4.0)
-+                self.trashNode.image = xgramArchiveSymbol("trash", size: 10.0, color: statusColor)
++                self.trashNode.image = xgramArchiveSymbol(item.message.isViewOnce ? "1.circle" : "trash", size: 10.0, color: statusColor)
 +                self.trashNode.frame = CGRect(x: statusX, y: statusY + floor((timeLayout.size.height - iconWidth) / 2.0), width: iconWidth, height: iconWidth)
 +                self.timeNode.frame = CGRect(origin: CGPoint(x: statusX + iconWidth + 3.0, y: statusY), size: timeLayout.size)
 +
@@ -20524,7 +20947,7 @@ index 0000000000000000000000000000000000000000..eff50c2b4a677b752bc202038cc328f4
 +                self.mediaNode.frame = attachmentFrame
 +                self.loadingIndicator?.center = CGPoint(x: attachmentFrame.midX, y: attachmentFrame.midY)
 +                self.updateStickerLayout()
-+                let mediaIconName = attachmentKind == .video ? "play.circle.fill" : "doc.circle.fill"
++                let mediaIconName = attachmentKind == .video || attachment?.isVoice == true ? "play.circle.fill" : "doc.circle.fill"
 +                let mediaIconSize: CGFloat = hasVisualAttachment ? 38.0 : 32.0
 +                self.mediaIcon.image = attachment == nil ? nil : xgramArchiveSymbol(mediaIconName, size: mediaIconSize, color: hasVisualAttachment ? .white : colors.accentControlColor)
 +                self.mediaIcon.backgroundColor = hasVisualAttachment ? UIColor(white: 0.0, alpha: 0.35) : .clear
@@ -21322,7 +21745,7 @@ index 0000000000000000000000000000000000000000..fb2fe70283cd15b69a6903c059ea62de
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
-index 51ea8df48173b5d055124954a6daafd2b450f026..70bea49897513038cd025742f3d34c1e0a3dc0c1 100644
+index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da63366e2e 100644
 --- a/submodules/TelegramUI/Sources/ChatController.swift
 +++ b/submodules/TelegramUI/Sources/ChatController.swift
 @@ -293,6 +293,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
@@ -21359,7 +21782,21 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..70bea49897513038cd025742f3d34c1e
                          if let sourceNode = sourceView?.asyncdisplaykit_node as? ChatMediaInputStickerGridItemNode {
                              strongSelf.chatDisplayNode.messageTransitionNode.add(correlationId: correlationId, source: .stickerMediaInput(input: .inputPanel(itemNode: sourceNode), replyPanel: replyPanel), initiated: {
                                  guard let strongSelf = self else {
-@@ -6417,7 +6419,25 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6049,6 +6051,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+         controllerInteraction.enableFullTranslucency = context.sharedContext.energyUsageSettings.fullTranslucency
+         
+         self.controllerInteraction = controllerInteraction
++        controllerInteraction.xgramArchiveReply = { [weak self] message, showAuthor in
++            return self?.xgramArchiveReplyAction(message, includeAuthor: showAuthor)
++        }
++        controllerInteraction.xgramRemoveArchivedMessage = { [weak self] message in
++            guard let self, message.source?.index.id.peerId == self.chatLocation.peerId else { return }
++            xgramConfirmArchiveRemoval(context: self.context, owner: self, ids: [message.id], scope: message.chatTitle, closeDetail: false)
++        }
+         controllerInteraction.feedMentionTapped = { [weak self] messageId in
+             self?.chatDisplayNode.historyNode.beginFeedVisitAction(.openLink(.inApp), messageId: messageId)
+         }
+@@ -6417,7 +6426,25 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                      source = .reference(ChatControllerContextReferenceContentSource(controller: strongSelf, sourceView: node.view, insets: .zero))
                  }
                  
@@ -21386,7 +21823,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..70bea49897513038cd025742f3d34c1e
                  contextController.dismissed = { [weak self] in
                      self?.canReadHistory.set(true)
                  }
-@@ -6900,6 +6920,12 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6900,6 +6927,12 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          })
          
          self.networkStateDisposable = (context.account.networkState |> deliverOnMainQueue).startStrict(next: { [weak self] state in
@@ -21399,7 +21836,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..70bea49897513038cd025742f3d34c1e
              if let strongSelf = self, case .standard(.default) = strongSelf.presentationInterfaceState.mode {
                  strongSelf.chatTitleView?.updateNetworkState(networkState: state, transition: .spring(duration: 0.4))
              }
-@@ -6993,6 +7019,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6993,6 +7026,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          self.editMessageErrorsDisposable.dispose()
          self.enqueueMediaMessageDisposable.dispose()
          self.resolvePeerByNameDisposable?.dispose()
@@ -21407,7 +21844,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..70bea49897513038cd025742f3d34c1e
          self.shareStatusDisposable?.dispose()
          self.clearCacheDisposable?.dispose()
          self.bankCardDisposable?.dispose()
-@@ -8965,9 +8992,64 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -8965,9 +8999,64 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          self.present(tooltipScreen, in: .current)
      }
              
@@ -21474,7 +21911,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..70bea49897513038cd025742f3d34c1e
      }
      
      @discardableResult func dismissAllUndoControllers() -> UndoOverlayController? {
-@@ -9241,7 +9323,17 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9241,7 +9330,17 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
              if commit || !isScheduledMessages {
                  self.commitPurposefulAction()
                  
@@ -21493,7 +21930,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..70bea49897513038cd025742f3d34c1e
                  |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
                      if let strongSelf = self, strongSelf.presentationInterfaceState.subject != .scheduledMessages {
                          strongSelf.chatDisplayNode.historyNode.scrollToEndOfHistory()
-@@ -9252,6 +9344,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9252,6 +9351,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                  
                  self.updateChatPresentationInterfaceState(interactive: true, { $0.updatedShowCommands(false) })
                  
@@ -21503,7 +21940,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..70bea49897513038cd025742f3d34c1e
                  if !isScheduledMessages && shouldOpenScheduledMessages {
                      if let layoutActionOnViewTransitionAction = self.layoutActionOnViewTransitionAction {
                          self.layoutActionOnViewTransitionAction = nil
-@@ -9355,7 +9450,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9355,7 +9457,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                  
                  var skipAddingTransitions = false
                  
@@ -21512,7 +21949,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..70bea49897513038cd025742f3d34c1e
                      skipAddingTransitions = true
                  }
                  if !animateTransition {
-@@ -9422,7 +9517,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9422,7 +9524,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                      mappedMessages.append(message)
                  }
                  
@@ -21523,7 +21960,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..70bea49897513038cd025742f3d34c1e
                  let replyMessageSubject = replyToSubject ?? strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject
                  
                  var targetThreadId: Int64?
-@@ -9557,7 +9654,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9557,7 +9661,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }))
      }
  
@@ -21532,7 +21969,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..70bea49897513038cd025742f3d34c1e
          if !canSendMessagesToChat(self.presentationInterfaceState) {
              return
          }
-@@ -9608,13 +9705,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9608,13 +9712,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }
          
          if let scheduleTime {
@@ -21580,7 +22017,7 @@ index ea9b3ab668867a02f2bade8296db21b88cdae45c..ca21aa92918a4db492abbedf9acba6e2
                              
                              usedCorrelationId = correlationId
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
-index 0a9ca111af541870b692e80e748ce96e517340a0..de2d8e543e713d6199a6917ae52920be16c60077 100644
+index 0a9ca111af541870b692e80e748ce96e517340a0..9b15f2c7198c63e10ebc5cfb8853712d723d50a4 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 @@ -6,6 +6,7 @@ import TemporaryCachedPeerDataManager
@@ -21646,7 +22083,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..de2d8e543e713d6199a6917ae52920be
              if !entries.isEmpty, case let .MessageEntry(lastMessage, _, _, _, _, _) = entries[entries.count - 1], let message = adMessage {
                  var nextAdMessageId: Int32 = 10000
                  let updatedMessage = Message(
-@@ -925,6 +940,35 @@ func chatHistoryEntriesForView(
+@@ -925,6 +940,53 @@ func chatHistoryEntriesForView(
          return ([], currentState)
      }
      
@@ -21655,13 +22092,22 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..de2d8e543e713d6199a6917ae52920be
 +        let earlierIsLimited = view.earlierId != nil || view.holeEarlier
 +        let laterIsLimited = view.laterId != nil || view.holeLater
 +        let liveIds = Set(view.entries.map { $0.message.id })
++        // Expiry keeps the cloud row. Replace only a rendered placeholder, never an unopened
++        // original, an album, a filtered message or a different incarnation of the same id.
++        var expiredCopies: [MessageId: XGramArchivedMessage] = [:]
 +        for archived in archivedDeletedMessages {
-+            guard let source = archived.source, !liveIds.contains(source.index.id),
++            guard let source = archived.source, !pendingRemovedMessages.contains(source.index.id),
 +                  !ignoreMessageIds.contains(source.index.id),
 +                  ignoreMessagesInTimestampRange?.contains(source.index.timestamp) != true,
 +                  !earlierIsLimited || view.entries.first.map({ source.index >= $0.message.index }) == true,
 +                  !laterIsLimited || view.entries.last.map({ source.index <= $0.message.index }) == true,
 +                  !source.wasIncoming || !localFilters.contains(where: { $0.matches(archived.text) }) else { continue }
++            if liveIds.contains(source.index.id) {
++                if archived.isViewOnce, (archived.attachment?.byteCount ?? 0) > 0 {
++                    expiredCopies[source.index.id] = archived
++                }
++                continue
++            }
 +            let insertionIndex = entries.firstIndex { entry in
 +                switch entry {
 +                case let .MessageEntry(message, _, _, _, _, _):
@@ -21676,6 +22122,15 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..de2d8e543e713d6199a6917ae52920be
 +                }
 +            } ?? entries.endIndex
 +            entries.insert(.XGramArchivedDeletedEntry(archived, source.index, presentationData), at: insertionIndex)
++        }
++        if !expiredCopies.isEmpty {
++            for index in entries.indices {
++                guard case let .MessageEntry(message, _, _, _, _, _) = entries[index],
++                      let copy = expiredCopies[message.id], copy.source?.index == message.index,
++                      message.media.count == 1, message.media.first is TelegramMediaExpiredContent,
++                      !message.isCopyProtected() else { continue }
++                entries[index] = .XGramArchivedDeletedEntry(copy, message.index, presentationData)
++            }
 +        }
 +    }
 +
