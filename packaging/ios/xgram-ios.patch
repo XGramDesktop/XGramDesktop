@@ -6743,10 +6743,10 @@ index b692e0af6cf3a6e06a55c536cae9cbcc57a9e945..217159fd7503c9b0ca5afc037cc24596
  "NSLocationAlwaysUsageDescription" = "친구에게 회원님의 위치를 전송할 경우 위치를 지도에 표시하기 위해 텔레그램이 위치 정보에 접근할 수 있어야 합니다. 애플워치에 위치 전송을 위해서도 필요합니다.";
 diff --git a/build-system/xgram/ArchiveMediaChecks.swift b/build-system/xgram/ArchiveMediaChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9122b800efadfb837829e6ff49343845ae65156b
+index 0000000000000000000000000000000000000000..190a287ce23bbaba9168f112561d0296c9c2d009
 --- /dev/null
 +++ b/build-system/xgram/ArchiveMediaChecks.swift
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,67 @@
 +import CoreGraphics
 +import Foundation
 +import SwiftSignalKit
@@ -6770,6 +6770,18 @@ index 0000000000000000000000000000000000000000..9122b800efadfb837829e6ff49343845
 +    }
 +
 +    static func main() throws {
++        for incoming in [true, false] {
++            let limit: CGFloat = incoming ? 45.0 : 60.0
++            func drag(_ x: CGFloat) -> XGramArchiveReplyDrag {
++                return XGramArchiveReplyDrag(translation: x, incoming: incoming)
++            }
++            precondition(drag(60).distance == 0 && !drag(60).canCommit)
++            precondition(drag(-limit / 2).progress == 0.5)
++            precondition(drag(-limit).progress == 1 && !drag(-limit).canCommit)
++            precondition(drag(-limit - 1).canCommit && drag(-limit - 1).distance < limit + 1)
++            precondition(drag(-10000).distance < limit + 100)
++            precondition(!drag(-10).canCommit)
++        }
 +        for path in [
 +            "submodules/LegacyComponents/Resources/LegacyComponentsResources.bundle/CameraPlaceholder.jpg",
 +            "Telegram/WatchApp/Assets/SampleStickers/sticker_raster.webp"
@@ -6799,7 +6811,7 @@ index 0000000000000000000000000000000000000000..9122b800efadfb837829e6ff49343845
 +            let round = xgramArchiveMediaSize(contentWidth: width, dimensions: landscape, isRoundVideo: true)
 +            precondition(round.width == round.height && round.width <= width && round.width <= 212.0)
 +        }
-+        print("Archive media checks passed: 24 JPEG/WebP decodes, 2 MP4 posters and 5 layout cases")
++        print("Archive media checks passed: 24 JPEG/WebP decodes, 2 MP4 posters, 5 layouts and 12 swipe checks")
 +    }
 +}
 diff --git a/build-system/xgram/ArchivePolicyChecks.swift b/build-system/xgram/ArchivePolicyChecks.swift
@@ -7803,10 +7815,10 @@ index fda06c0cf362cda89da209587540aed9b5c87523..bd4a46082566517e3550c5cd0b7f0003
                  peerLeftRevealOptions = []
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..3847ef9a7a63b52b525f76eedcc9ae6d7feb8c88
+index 0000000000000000000000000000000000000000..b5da331d4fb5701848d0ad2dda1a4eb7a8e034c1
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,938 @@
+@@ -0,0 +1,958 @@
 +import AccountContext
 +import AvatarNode
 +import Display
@@ -8149,6 +8161,8 @@ index 0000000000000000000000000000000000000000..3847ef9a7a63b52b525f76eedcc9ae6d
 +        self.loadMoreButton.autoresizingMask = [.flexibleWidth]
 +
 +        self.emptyLabel.textAlignment = .center
++        self.emptyLabel.alpha = 0.0
++        self.actions.alpha = 0.0
 +        self.emptyLabel.font = UIFont.preferredFont(forTextStyle: .body)
 +        self.emptyLabel.adjustsFontForContentSizeCategory = true
 +        self.emptyLabel.numberOfLines = 0
@@ -8217,9 +8231,14 @@ index 0000000000000000000000000000000000000000..3847ef9a7a63b52b525f76eedcc9ae6d
 +            transition.updateFrame(view: self.folderLine, frame: CGRect(x: leading, y: tableTop - UIScreenPixel, width: width, height: UIScreenPixel))
 +        }
 +        transition.updateFrame(view: self.tableView, frame: tableFrame)
-+        transition.updateFrame(view: self.actions, frame: CGRect(x: layout.safeInsets.left, y: tableFrame.maxY, width: width, height: actionsHeight))
-+        self.emptyLabel.frame = tableFrame.insetBy(dx: 20.0, dy: 0.0)
-+        self.activity.center = CGPoint(x: tableFrame.midX, y: tableFrame.midY)
++        // Keep the bar at its actual height as it travels past the lower edge.
++        transition.updateFrame(view: self.actions, frame: CGRect(x: layout.safeInsets.left, y: self.isSelecting ? tableFrame.maxY : layout.size.height, width: width, height: 52.0))
++        transition.updateAlpha(view: self.actions, alpha: self.isSelecting ? 1.0 : 0.0, beginWithCurrentState: true)
++        for view in [self.searchBar, self.accountButton, self.folders, self.folderLine] {
++            transition.updateAlpha(view: view, alpha: self.isSelecting ? 0.0 : 1.0, beginWithCurrentState: true)
++        }
++        transition.updateFrame(view: self.emptyLabel, frame: tableFrame.insetBy(dx: 20.0, dy: 0.0))
++        transition.updatePosition(layer: self.activity.layer, position: CGPoint(x: tableFrame.midX, y: tableFrame.midY))
 +    }
 +
 +    private func updateAccounts(_ active: [(AccountRecordId, AccountContext, Int32)]) {
@@ -8320,13 +8339,16 @@ index 0000000000000000000000000000000000000000..3847ef9a7a63b52b525f76eedcc9ae6d
 +
 +        self.snapshotVersion += 1
 +        let version = self.snapshotVersion
-+        dataSource.apply(snapshot, animatingDifferences: false, completion: { [weak self] in
++        let animateRows = keepPosition && first?.row == 0 && tableView.contentOffset.y <= -tableView.adjustedContentInset.top && !tableView.isTracking && !tableView.isDecelerating
++            && tableView.window != nil && !UIAccessibility.isReduceMotionEnabled && former != Set(keys)
++        dataSource.apply(snapshot, animatingDifferences: animateRows, completion: { [weak self] in
 +            guard let self, self.snapshotVersion == version else {
 +                return
 +            }
++            guard !tableView.isTracking, !tableView.isDecelerating else { return }
 +            if !keepPosition {
 +                tableView.setContentOffset(CGPoint(x: 0.0, y: -tableView.adjustedContentInset.top), animated: false)
-+            } else if let anchor, let indexPath = self.dataSource?.indexPath(for: anchor) {
++            } else if !animateRows, let anchor, let indexPath = self.dataSource?.indexPath(for: anchor) {
 +                tableView.layoutIfNeeded()
 +                let top = -tableView.adjustedContentInset.top
 +                let bottom = max(top, tableView.contentSize.height - tableView.bounds.height + tableView.adjustedContentInset.bottom)
@@ -8346,7 +8368,9 @@ index 0000000000000000000000000000000000000000..3847ef9a7a63b52b525f76eedcc9ae6d
 +            case .archive: self.emptyLabel.text = self.text("Archive is empty", "Архив пуст")
 +            }
 +        }
-+        self.emptyLabel.isHidden = !keys.isEmpty || self.isLoading || self.canLoadMore
++        let empty = keys.isEmpty && !self.isLoading && !self.canLoadMore
++        let transition: ContainedViewLayoutTransition = UIAccessibility.isReduceMotionEnabled ? .immediate : .animated(duration: 0.18, curve: .easeInOut)
++        transition.updateAlpha(view: self.emptyLabel, alpha: empty ? 1.0 : 0.0, beginWithCurrentState: true)
 +        if keys.isEmpty && self.isLoading {
 +            self.activity.startAnimating()
 +        } else {
@@ -8531,9 +8555,21 @@ index 0000000000000000000000000000000000000000..3847ef9a7a63b52b525f76eedcc9ae6d
 +
 +    @objc private func changeFolder(_ sender: UIButton) {
 +        guard !self.isSelecting, let folder = XGramHubFolder(rawValue: sender.tag) else { return }
++        let previous = self.folders.arrangedSubviews[self.folder.rawValue]
++        let offset = previous.frame.midX - sender.frame.midX
 +        self.folder = folder
 +        self.updateFolders()
++        if offset != 0.0 && !UIAccessibility.isReduceMotionEnabled {
++            self.indicators[folder.rawValue].layer.animatePosition(from: CGPoint(x: offset, y: 0.0), to: .zero, duration: 0.3, timingFunction: kCAMediaTimingFunctionSpring, additive: true)
++        }
++        self.showFilteredChats()
++    }
++
++    private func showFilteredChats() {
 +        self.updateSnapshot(keepPosition: false)
++        if !UIAccessibility.isReduceMotionEnabled {
++            self.tableView.layer.animateAlpha(from: 0.35, to: 1.0, duration: 0.18)
++        }
 +    }
 +
 +    private func filterByAccount(_ id: AccountRecordId?) {
@@ -8541,7 +8577,7 @@ index 0000000000000000000000000000000000000000..3847ef9a7a63b52b525f76eedcc9ae6d
 +        if let id, self.accounts[id] == nil { return }
 +        self.filteredAccount = id
 +        self.updateAccountMenu()
-+        self.updateSnapshot(keepPosition: false)
++        self.showFilteredChats()
 +    }
 +
 +    private func updateAccountMenu() {
@@ -8597,10 +8633,6 @@ index 0000000000000000000000000000000000000000..3847ef9a7a63b52b525f76eedcc9ae6d
 +            self.title = name.isEmpty ? xgramAccountHubTitle(strings) : name
 +            self.navigationItem.rightBarButtonItem = nil
 +        }
-+        for view in [self.searchBar, self.accountButton, self.folders, self.folderLine] {
-+            view.isHidden = self.isSelecting
-+        }
-+        self.actions.isHidden = !self.isSelecting
 +        self.readButton.isEnabled = !self.selection.isEmpty
 +        self.archiveButton.isEnabled = self.selection.contains(where: self.canArchive)
 +        self.deleteButton.isEnabled = !self.selection.isEmpty
@@ -8618,7 +8650,7 @@ index 0000000000000000000000000000000000000000..3847ef9a7a63b52b525f76eedcc9ae6d
 +            self.searchBar.resignFirstResponder()
 +        }
 +        self.updateSnapshot()
-+        self.requestLayout(transition: .immediate)
++        self.requestLayout(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .animated(duration: 0.3, curve: .spring))
 +    }
 +
 +    @objc private func loadMore() {
@@ -8747,10 +8779,10 @@ index 0000000000000000000000000000000000000000..3847ef9a7a63b52b525f76eedcc9ae6d
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramChatFilterController.swift b/submodules/ChatListUI/Sources/XGramChatFilterController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..02094d694cd5f8483633f0780d286fd88f0e5373
+index 0000000000000000000000000000000000000000..6351f3dda36a5bbc12ff96a272a19d3bd642f3a0
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramChatFilterController.swift
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,93 @@
 +import Foundation
 +import AccountContext
 +import Display
@@ -8760,6 +8792,7 @@ index 0000000000000000000000000000000000000000..02094d694cd5f8483633f0780d286fd8
 +import SwiftSignalKit
 +import TelegramCore
 +import TelegramPresentationData
++import UIKit
 +
 +private struct XGramChatFilterEntry: ItemListNodeEntry {
 +    let stableId: Int32
@@ -8820,7 +8853,7 @@ index 0000000000000000000000000000000000000000..02094d694cd5f8483633f0780d286fd8
 +            XGramChatFilterEntry(stableId: 2, title: russian ? "Сохранить фильтр" : "Save filter", enabled: false, pattern: "")
 +        ]
 +        let controller = ItemListControllerState(presentationData: data, title: .text(peer.compactDisplayTitle), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: strings.Common_Back))
-+        return (controller, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: true), actions))
++        return (controller, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled), actions))
 +    }
 +    let controller = ItemListController(context: context, state: state)
 +    save = { [weak controller] in
@@ -10668,10 +10701,10 @@ index 0000000000000000000000000000000000000000..ebef4c44d20067619b5b211fb9ad4885
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramAppearanceSettingsController.swift b/submodules/SettingsUI/Sources/XGramAppearanceSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..5d79971935b7bde9057f9a14bbfe02ee2ee39e5f
+index 0000000000000000000000000000000000000000..e81790bbc0dd8791e57462d817ed511de48daa5d
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramAppearanceSettingsController.swift
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,182 @@
 +import AccountContext
 +import Display
 +import Foundation
@@ -10679,6 +10712,7 @@ index 0000000000000000000000000000000000000000..5d79971935b7bde9057f9a14bbfe02ee
 +import PresentationDataUtils
 +import SwiftSignalKit
 +import TelegramPresentationData
++import UIKit
 +
 +private enum XGramAppearanceOption: Int32, CaseIterable {
 +    case channels = 1
@@ -10807,6 +10841,7 @@ index 0000000000000000000000000000000000000000..5d79971935b7bde9057f9a14bbfe02ee
 +        fontFamily.set(family)
 +    }
 +    let signal = combineLatest(context.sharedContext.presentationData, fontFamily.get())
++    |> deliverOnMainQueue
 +    |> map { presentationData, selected -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let presentation = ItemListPresentationData(presentationData)
 +        let language = presentationData.strings.baseLanguageCode
@@ -10816,8 +10851,8 @@ index 0000000000000000000000000000000000000000..5d79971935b7bde9057f9a14bbfe02ee
 +        entries.append(contentsOf: families.enumerated().map { index, family in
 +            XGramMonospaceFontEntry(stableId: Int32(index + 1), family: family, title: family, selected: selected == family)
 +        })
-+        let state = ItemListControllerState(presentationData: presentation, title: .text(russian ? "Шрифт кода" : "Monospace Font"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: false)
-+        return (state, (ItemListNodeState(presentationData: presentation, entries: entries, style: .blocks, animateChanges: false), select))
++        let state = ItemListControllerState(presentationData: presentation, title: .text(russian ? "Шрифт кода" : "Monospace Font"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
++        return (state, (ItemListNodeState(presentationData: presentation, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled), select))
 +    }
 +    return ItemListController(context: context, state: signal)
 +}
@@ -10833,6 +10868,7 @@ index 0000000000000000000000000000000000000000..5d79971935b7bde9057f9a14bbfe02ee
 +    var openFontPicker: (() -> Void)?
 +    let arguments = XGramAppearanceArguments(update: update, openFontPicker: { openFontPicker?() })
 +    let signal = combineLatest(context.sharedContext.presentationData, preferences.get(), fontFamily.get())
++    |> deliverOnMainQueue
 +    |> map { presentationData, values, family -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let presentation = ItemListPresentationData(presentationData)
 +        let language = presentationData.strings.baseLanguageCode
@@ -10842,8 +10878,8 @@ index 0000000000000000000000000000000000000000..5d79971935b7bde9057f9a14bbfe02ee
 +        entries.append(.reactionDetails(russian ? "Настройка скрывает реакции в сообщениях на этом устройстве. Ими можно пользоваться через меню сообщения." : "This hides reaction rows on this device. Reactions are still available in the message menu."))
 +        let fontLabel = family.map { Font.xgramAvailableMonospaceFamilies.contains($0) ? $0 : "Menlo" } ?? (russian ? "По умолчанию" : "Default")
 +        entries.append(.monospaceFont(russian ? "Шрифт кода" : "Monospace Font", fontLabel))
-+        let state = ItemListControllerState(presentationData: presentation, title: .text(russian ? "Оформление" : "Appearance"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: false)
-+        return (state, (ItemListNodeState(presentationData: presentation, entries: entries.sorted(), style: .blocks, animateChanges: false), arguments))
++        let state = ItemListControllerState(presentationData: presentation, title: .text(russian ? "Оформление" : "Appearance"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
++        return (state, (ItemListNodeState(presentationData: presentation, entries: entries.sorted(), style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled), arguments))
 +    }
 +    let controller = ItemListController(context: context, state: signal)
 +    openFontPicker = { [weak controller] in
@@ -10853,10 +10889,10 @@ index 0000000000000000000000000000000000000000..5d79971935b7bde9057f9a14bbfe02ee
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramArchiveViewer.swift b/submodules/SettingsUI/Sources/XGramArchiveViewer.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..4e02b24ea8e7612293dd079100a3ff2d495f40f8
+index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34269b57d8
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramArchiveViewer.swift
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,407 @@
 +import AVFoundation
 +import AVKit
 +import AccountContext
@@ -10973,13 +11009,16 @@ index 0000000000000000000000000000000000000000..4e02b24ea8e7612293dd079100a3ff2d
 +    }
 +}
 +
-+private final class ArchiveQuickLook: QLPreviewController, QLPreviewControllerDataSource {
++private final class ArchiveQuickLook: QLPreviewController, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
 +    let file: XGramArchiveExport
++    private let previewSource: (() -> UIView?)?
 +
-+    init(file: XGramArchiveExport) {
++    init(file: XGramArchiveExport, sourceView: (() -> UIView?)?) {
 +        self.file = file
++        self.previewSource = sourceView
 +        super.init(nibName: nil, bundle: nil)
 +        self.dataSource = self
++        self.delegate = self
 +    }
 +
 +    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -10988,6 +11027,17 @@ index 0000000000000000000000000000000000000000..4e02b24ea8e7612293dd079100a3ff2d
 +
 +    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
 +        return self.file.url as NSURL
++    }
++
++    func previewController(_ controller: QLPreviewController, frameFor item: QLPreviewItem, inSourceView view: AutoreleasingUnsafeMutablePointer<UIView?>) -> CGRect {
++        guard !UIAccessibility.isReduceMotionEnabled, let preview = self.previewSource?(), let window = preview.window else { return .zero }
++        view.pointee = window
++        return preview.convert(preview.bounds, to: window)
++    }
++
++    func previewController(_ controller: QLPreviewController, transitionViewFor item: QLPreviewItem) -> UIView? {
++        guard !UIAccessibility.isReduceMotionEnabled, let preview = self.previewSource?() else { return nil }
++        return preview.snapshotView(afterScreenUpdates: false)
 +    }
 +}
 +
@@ -11060,7 +11110,7 @@ index 0000000000000000000000000000000000000000..4e02b24ea8e7612293dd079100a3ff2d
 +    }
 +}
 +
-+private func xgramArchivePlayVoice(context: AccountContext, file: XGramArchiveExport) {
++private func xgramArchivePlayVoice(context: AccountContext, file: XGramArchiveExport, sourceView: (() -> UIView?)?) {
 +    let playback = ArchiveVoicePlayback()
 +    let conversion = convertOpusToAAC(sourcePath: file.url.path, allocateTempFile: { playback.output.path })
 +    |> deliverOnMainQueue
@@ -11077,6 +11127,7 @@ index 0000000000000000000000000000000000000000..4e02b24ea8e7612293dd079100a3ff2d
 +        controller.player = player
 +        controller.allowsPictureInPicturePlayback = false
 +        objc_setAssociatedObject(controller, &archiveFileKey, playback, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
++        xgramArchiveConfigureTransition(controller, sourceView: sourceView)
 +        window.presentNative(controller)
 +        player.play()
 +    })
@@ -11134,14 +11185,24 @@ index 0000000000000000000000000000000000000000..4e02b24ea8e7612293dd079100a3ff2d
 +    context.sharedContext.mainWindow?.present(ShareScreenHostController(screen: screen, theme: theme), on: .root)
 +}
 +
-+private func xgramArchiveOpen(context: AccountContext, file: XGramArchiveExport, attachment: XGramArchivedMessage.Attachment) {
++private func xgramArchiveConfigureTransition(_ controller: UIViewController, sourceView: (() -> UIView?)?) {
++    if #available(iOS 18.0, *), !UIAccessibility.isReduceMotionEnabled, let sourceView, sourceView() != nil {
++        controller.preferredTransition = .zoom { _ in sourceView() }
++    }
++}
++
++private func xgramArchiveOpen(context: AccountContext, file: XGramArchiveExport, attachment: XGramArchivedMessage.Attachment, sourceView: (() -> UIView?)?) {
 +    guard let window = context.sharedContext.mainWindow else { return }
++    func present(_ controller: UIViewController) {
++        xgramArchiveConfigureTransition(controller, sourceView: sourceView)
++        window.presentNative(controller)
++    }
 +    let mime = attachment.mimeType.lowercased()
 +    if attachment.isVoice == true, mime.contains("ogg") || mime.contains("opus") || file.url.pathExtension.lowercased() == "ogg" {
-+        xgramArchivePlayVoice(context: context, file: file)
++        xgramArchivePlayVoice(context: context, file: file, sourceView: sourceView)
 +    } else if attachment.isThumbnail != true, attachment.sticker == .animatedTGS || attachment.sticker == .videoWebM || mime == "application/x-tgsticker" || (attachment.isThumbnail == nil && mime == "video/webm") {
 +        let source = XGramArchiveStickerSource(file: file, isVideo: attachment.sticker == .videoWebM || mime == "video/webm")
-+        window.presentNative(ArchiveStickerViewer(source: source, image: nil, attachment: attachment))
++        present(ArchiveStickerViewer(source: source, image: nil, attachment: attachment))
 +    } else if attachment.isThumbnail != true, attachment.video != nil || attachment.isVoice == true || mime.hasPrefix("video/") {
 +        let controller = AVPlayerViewController()
 +        let player = AVQueuePlayer()
@@ -11156,24 +11217,24 @@ index 0000000000000000000000000000000000000000..4e02b24ea8e7612293dd079100a3ff2d
 +        controller.player = player
 +        controller.allowsPictureInPicturePlayback = false
 +        objc_setAssociatedObject(controller, &archiveFileKey, file, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-+        window.presentNative(controller)
++        present(controller)
 +        player.play()
 +    } else if mime == "image/x-telegram-stripped" || attachment.sticker == .staticImage || mime == "image/webp" {
 +        let data = try? Data(contentsOf: file.url, options: .mappedIfSafe)
 +        let decoded = data.flatMap { mime == "image/x-telegram-stripped" ? decodeTinyThumbnail(data: $0) : $0 }
 +        let image = decoded.flatMap { UIImage(data: $0) ?? WebP.convert(fromWebP: $0) }
 +        if let image {
-+            window.presentNative(ArchiveStickerViewer(source: nil, image: image, attachment: attachment))
++            present(ArchiveStickerViewer(source: nil, image: image, attachment: attachment))
 +        } else {
-+            window.presentNative(ArchiveQuickLook(file: file))
++            window.presentNative(ArchiveQuickLook(file: file, sourceView: sourceView))
 +        }
 +    } else {
-+        window.presentNative(ArchiveQuickLook(file: file))
++        window.presentNative(ArchiveQuickLook(file: file, sourceView: sourceView))
 +    }
 +}
 +
 +/// Shared actions for the chat bubble, previous versions and the archive browser.
-+public func xgramPerformArchiveAction(_ action: XGramArchiveAction, context: AccountContext, message: XGramArchivedMessage) {
++public func xgramPerformArchiveAction(_ action: XGramArchiveAction, context: AccountContext, message: XGramArchivedMessage, sourceView: (() -> UIView?)? = nil) {
 +    guard XGramArchiveAction.available(for: message).contains(action) else { return }
 +    if action == .copyText {
 +        UIPasteboard.general.string = message.text
@@ -11223,7 +11284,7 @@ index 0000000000000000000000000000000000000000..4e02b24ea8e7612293dd079100a3ff2d
 +        }
 +        switch action {
 +        case .open:
-+            xgramArchiveOpen(context: context, file: file, attachment: attachment)
++            xgramArchiveOpen(context: context, file: file, attachment: attachment, sourceView: sourceView)
 +        case .forward:
 +            xgramArchiveForward(context: context, message: message, media: media)
 +        case .share:
@@ -11241,7 +11302,7 @@ index 0000000000000000000000000000000000000000..4e02b24ea8e7612293dd079100a3ff2d
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..4ea6d0d7af7e5cc15f73d0452650cdaa06f05aa1
+index 0000000000000000000000000000000000000000..ffdfa863895a363c0b2f59e008171b53acd29ed7
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
 @@ -0,0 +1,327 @@
@@ -11441,8 +11502,8 @@ index 0000000000000000000000000000000000000000..4ea6d0d7af7e5cc15f73d0452650cdaa
 +            entries.append(XGramArchiveDetailEntry(section: 0, stableId: "missing", title: ru ? "Запись недоступна." : "This record is unavailable."))
 +        }
 +        let title = xgramArchiveEventName(message, russian: ru)
-+        let state = ItemListControllerState(presentationData: presentation, title: .text(title), leftNavigationButton: nil, rightNavigationButton: remove, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: false)
-+        let list = ItemListNodeState(presentationData: presentation, entries: entries, style: .blocks, animateChanges: false)
++        let state = ItemListControllerState(presentationData: presentation, title: .text(title), leftNavigationButton: nil, rightNavigationButton: remove, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
++        let list = ItemListNodeState(presentationData: presentation, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled)
 +        let actions = XGramArchiveDetailActions(context: context, perform: { action in
 +            if let current { xgramPerformArchiveAction(action, context: context, message: current) }
 +        })
@@ -11559,8 +11620,8 @@ index 0000000000000000000000000000000000000000..4ea6d0d7af7e5cc15f73d0452650cdaa
 +            let scope = [title, tabs[index], search].filter { !$0.isEmpty }.joined(separator: " · ")
 +            xgramConfirmArchiveRemoval(context: context, owner: owner, ids: ids, scope: scope, closeDetail: false)
 +        })
-+        let navigation = ItemListControllerState(presentationData: data, title: .textWithTabs(title, tabs, index), leftNavigationButton: nil, rightNavigationButton: clear, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back), animateChanges: false)
-+        let list = ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: false)
++        let navigation = ItemListControllerState(presentationData: data, title: .textWithTabs(title, tabs, index), leftNavigationButton: nil, rightNavigationButton: clear, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
++        let list = ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled)
 +        return (navigation, (list, run))
 +    }
 +    let controller = ItemListController(context: context, state: signal)
@@ -11574,10 +11635,10 @@ index 0000000000000000000000000000000000000000..4ea6d0d7af7e5cc15f73d0452650cdaa
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift b/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..10625163b0f49a8b3f3412a710c9b1c9c2f913a9
+index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6c4bf8c69
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,244 @@
 +import AccountContext
 +import AlertUI
 +import Display
@@ -11586,6 +11647,7 @@ index 0000000000000000000000000000000000000000..10625163b0f49a8b3f3412a710c9b1c9
 +import SwiftSignalKit
 +import TelegramCore
 +import TelegramPresentationData
++import UIKit
 +
 +enum XGramPrivacyOption: Int32, CaseIterable {
 +    case readReceipts
@@ -11782,6 +11844,7 @@ index 0000000000000000000000000000000000000000..10625163b0f49a8b3f3412a710c9b1c9
 +        ], actionLayout: .vertical))
 +    })
 +    let signal = combineLatest(context.sharedContext.presentationData, context.account.xgramGhostMode)
++    |> deliverOnMainQueue
 +    |> map { presentationData, settings -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let presentation = ItemListPresentationData(presentationData)
 +        let language = presentationData.strings.baseLanguageCode
@@ -11811,8 +11874,8 @@ index 0000000000000000000000000000000000000000..10625163b0f49a8b3f3412a710c9b1c9
 +            entries.append(XGramPrivacyEntry(presentation: presentation, section: section, stableId: section * 2, text: isRussian ? "Исключения для чатов" : "Chat Exceptions", content: .chatExceptions))
 +        }
 +        let title = peer?.debugDisplayTitle ?? (isRussian ? "Дополнительно" : "Advanced Ghost Mode")
-+        let state = ItemListControllerState(presentationData: presentation, title: .text(title), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: false)
-+        let list = ItemListNodeState(presentationData: presentation, entries: entries, style: .blocks, animateChanges: false)
++        let state = ItemListControllerState(presentationData: presentation, title: .text(title), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
++        let list = ItemListNodeState(presentationData: presentation, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled)
 +        return (state, (list, actions))
 +    }
 +    let controller = ItemListController(context: context, state: signal)
@@ -11822,7 +11885,7 @@ index 0000000000000000000000000000000000000000..10625163b0f49a8b3f3412a710c9b1c9
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..22f18fb09ef6b8c4de5fe518f17987ce6628a910
+index 0000000000000000000000000000000000000000..b024e0ee96ecd8849732c1bb63830fe5799f1d14
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 @@ -0,0 +1,559 @@
@@ -12069,7 +12132,7 @@ index 0000000000000000000000000000000000000000..22f18fb09ef6b8c4de5fe518f17987ce
 +            return XGramSettingsEntry(section: 9, stableId: 92 + Int32(index), title: wallet.rawValue, content: .disclosure(label: wallet.network), command: .copyDonationWallet(wallet))
 +        })
 +        let controller = ItemListControllerState(presentationData: data, title: .text("XGram"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: strings.Common_Back))
-+        return (controller, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: true), dispatch))
++        return (controller, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled), dispatch))
 +    }
 +    let controller = ItemListController(context: context, state: state)
 +    let refresh = {
@@ -12381,7 +12444,7 @@ index 0000000000000000000000000000000000000000..22f18fb09ef6b8c4de5fe518f17987ce
 +            }
 +        }
 +        let navigation = ItemListControllerState(presentationData: data, title: .text(ru ? "Инструменты и жесты" : "Tools and Gestures"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back))
-+        return (navigation, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: false), update))
++        return (navigation, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled), update))
 +    }
 +    return ItemListController(context: context, state: state)
 +}
@@ -16740,15 +16803,16 @@ index 22e73b77c090cb7be5d80cd8308ab6849fc151a7..9c28eba5ec3e8178e93035a833650e35
          if displayStop {
              let alphaTransition = ComponentTransition(alphaTransition)
 diff --git a/submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift b/submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift
-index 8ebe8b4a4b2f7ee59200a200010de76400b17915..370557f3236b839aeb614e42aeea027a52283ce9 100644
+index 8ebe8b4a4b2f7ee59200a200010de76400b17915..345788f6f0cb949fb18d8bccd7a361e44bd78fe0 100644
 --- a/submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift
 +++ b/submodules/TelegramUI/Components/ChatControllerInteraction/Sources/ChatControllerInteraction.swift
-@@ -381,6 +381,9 @@ public final class ChatControllerInteraction: ChatControllerInteractionProtocol
+@@ -381,6 +381,10 @@ public final class ChatControllerInteraction: ChatControllerInteractionProtocol
      public var canReadHistory: Bool = false
      public var summarizedMessageIds: Set<EngineMessage.Id> = Set()
      public var focusedTextInputIsMedia: Bool = false
 +    /// Local archive rows have no live message id for the normal reply and delete commands.
 +    public var xgramArchiveReply: ((XGramArchivedMessage, Bool) -> (() -> Void)?)?
++    public var xgramArchiveMenu: ((ContextExtractedContentContainingNode, ContextGesture, Signal<ContextController.Items, NoError>) -> Void)?
 +    public var xgramRemoveArchivedMessage: ((XGramArchivedMessage) -> Void)?
      public var focusedPollAddOptionMessageId: EngineMessage.Id?
      public var isAwaitingWalletTransferFlight: ((EngineRawMessage) -> Bool)?
@@ -20193,10 +20257,10 @@ index 0000000000000000000000000000000000000000..b72293cd44240441dbbef5e8698f1ee0
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift b/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6bd6a871de0412afc812adb02f05f80e83541614
+index 0000000000000000000000000000000000000000..e105581bf5e6b85a2383682018fd6d52cb65f700
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,72 @@
 +import AVFoundation
 +import CoreGraphics
 +import Foundation
@@ -20206,6 +20270,24 @@ index 0000000000000000000000000000000000000000..6bd6a871de0412afc812adb02f05f80e
 +// SwiftSignalKit dispatches next and completion separately. A concurrent queue can
 +// complete the stream while its image decode is still running.
 +let xgramArchivePreviewQueue = Queue(name: "XGram.ArchivePreview", qos: .userInitiated)
++
++// Match the thresholds and resistance of ChatMessageBubbleItemNode. The
++// release decision uses the unmodified gesture, even if the drag reverses.
++struct XGramArchiveReplyDrag {
++    let threshold: CGFloat
++    let distance: CGFloat
++    var progress: CGFloat { distance / threshold }
++    let canCommit: Bool
++
++    init(translation: CGFloat, incoming: Bool) {
++        let threshold: CGFloat = incoming ? 45.0 : 60.0
++        let travel = max(0.0, -translation)
++        let excess = max(0.0, travel - threshold)
++        self.threshold = threshold
++        self.canCommit = travel > threshold
++        self.distance = min(travel, threshold) + 100.0 * (1.0 - 1.0 / (1.0 + excess * 0.004))
++    }
++}
 +
 +func xgramArchiveImageThumbnail(_ data: Data) -> CGImage? {
 +    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
@@ -20373,10 +20455,10 @@ index 0000000000000000000000000000000000000000..f3f48935920987a9fb020dc1260e3e33
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a13b8ed35
+index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd33f1c491e
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
-@@ -0,0 +1,637 @@
+@@ -0,0 +1,815 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -20390,6 +20472,9 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +import ChatMessageItemCommon
 +import ChatMessageItemImpl
 +import ChatPresentationInterfaceState
++import ChatMessageSwipeToReplyNode
++import ChatSwipeToReplyRecognizer
++import ContextUI
 +import Display
 +import ItemListUI
 +import SettingsUI
@@ -20493,7 +20578,7 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +            async {
 +                let (layout, apply) = makeLayout(self, params, neighbors)
 +                Queue.mainQueue().async {
-+                    completion(layout, { _ in apply() })
++                    completion(layout, { _ in apply(animation) })
 +                }
 +            }
 +        }
@@ -20507,8 +20592,8 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +        return self.context.sharedContext.energyUsageSettings.loopStickers ? .loop : .once
 +    }
 +
-+    fileprivate func perform(_ action: XGramArchiveAction) {
-+        xgramPerformArchiveAction(action, context: self.context, message: self.message)
++    fileprivate func perform(_ action: XGramArchiveAction, sourceView: (() -> UIView?)? = nil) {
++        xgramPerformArchiveAction(action, context: self.context, message: self.message, sourceView: sourceView)
 +    }
 +
 +    fileprivate func openDetails() {
@@ -20519,53 +20604,64 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +        return self.controllerInteraction.xgramArchiveReply?(self.message, self.showsGroupAuthor)
 +    }
 +
-+    fileprivate func menu() -> UIMenu {
++    fileprivate func menu(sourceView: @escaping () -> UIView?) -> Signal<ContextController.Items, NoError> {
 +        let ru = xgramArchiveRussian(self.presentationData.strings)
-+        var actions: [UIMenuElement] = []
++        func command(_ title: String, _ symbol: String, destructive: Bool = false, perform: @escaping () -> Void) -> ContextMenuItem {
++            return .action(ContextMenuActionItem(text: title, textColor: destructive ? .destructive : .primary, icon: { theme in
++                return xgramArchiveSymbol(symbol, size: 20.0, color: destructive ? theme.contextMenu.destructiveColor : theme.contextMenu.primaryColor)
++            }, action: { menu, _ in
++                menu?.dismiss(completion: perform)
++            }))
++        }
++
++        var actions: [ContextMenuItem] = []
 +        if let reply = self.replyAction() {
-+            actions.append(UIAction(title: ru ? "Ответить цитатой" : "Reply with Quote", image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
-+                reply()
-+            })
++            actions.append(command(ru ? "Ответить цитатой" : "Reply with Quote", "arrowshape.turn.up.left", perform: reply))
 +        }
 +        for action in XGramArchiveAction.available(for: self.message) {
-+            actions.append(UIAction(title: action.title(russian: ru), image: UIImage(systemName: action.symbol)) { _ in
-+                self.perform(action)
++            actions.append(command(action.title(russian: ru), action.symbol) {
++                self.perform(action, sourceView: sourceView)
 +            })
 +        }
-+        if let id = self.message.source?.index.id, !self.message.isViewOnce {
-+            actions.append(UIDeferredMenuElement.uncached { completion in
-+                let _ = (self.context.account.xgramMessageArchive
-+                |> take(1)
-+                |> deliverOnMainQueue).startStandalone(next: { view in
-+                    guard !view.previousEdits(messageId: id).isEmpty else {
-+                        completion([])
-+                        return
-+                    }
-+                    completion([UIAction(title: ru ? "История правок" : "Edit History", image: UIImage(systemName: "clock.arrow.circlepath")) { _ in
-+                        self.controllerInteraction.navigationController()?.pushViewController(xgramEditHistoryController(context: self.context, messageId: id))
-+                    }])
-+                })
-+            })
-+        }
-+        actions.append(UIAction(title: ru ? "Запись в архиве" : "Archive details", image: UIImage(systemName: "archivebox")) { _ in
++        let historyIndex = actions.count
++        actions.append(command(ru ? "Запись в архиве" : "Archive details", "archivebox") {
 +            self.openDetails()
 +        })
 +        if let remove = self.controllerInteraction.xgramRemoveArchivedMessage {
-+            actions.append(UIAction(title: ru ? "Удалить из архива" : "Delete from Archive", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in
++            actions.append(.separator)
++            actions.append(command(ru ? "Удалить из архива" : "Delete from Archive", "trash", destructive: true) {
 +                remove(self.message)
 +            })
 +        }
-+        return UIMenu(title: "", children: actions)
++        let initial = Signal<ContextController.Items, NoError>.single(ContextController.Items(content: .list(actions)))
++        guard let id = self.message.source?.index.id, !self.message.isViewOnce else { return initial }
++        let history = self.context.account.xgramMessageArchive
++        |> take(1)
++        |> deliverOnMainQueue
++        |> filter { !$0.previousEdits(messageId: id).isEmpty }
++        |> map { _ -> ContextController.Items in
++            var updated = actions
++            updated.insert(command(ru ? "История правок" : "Edit History", "clock.arrow.circlepath") {
++                self.controllerInteraction.navigationController()?.pushViewController(xgramEditHistoryController(context: self.context, messageId: id))
++            }, at: historyIndex)
++            return ContextController.Items(content: .list(updated))
++        }
++        return initial |> then(history)
 +    }
 +}
 +
-+private final class XGramDeletedMessageItemNode: ListViewItemNode, UIContextMenuInteractionDelegate {
++private final class XGramDeletedMessageItemNode: ListViewItemNode {
 +    private struct PreviewKey: Equatable {
 +        let id: UUID
 +        let attachment: XGramArchivedMessage.Attachment
 +    }
 +
 +    private var item: XGramDeletedMessageItem?
++    private let contextSource = ContextControllerSourceNode()
++    private let extracted = ContextExtractedContentContainingNode()
++    private var replyIndicator: ChatMessageSwipeToReplyNode?
++    private var replyFeedback: HapticFeedback?
++    private var swipingMessageId: UUID?
 +    private let bubble = ChatMessageBackground()
 +    private let backdrop = ChatMessageBubbleBackdrop()
 +    private let avatar = AvatarNode(font: Font.regular(15.0))
@@ -20597,22 +20693,43 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +        self.bubble.backdropNode = self.backdrop
 +        self.backdrop.isUserInteractionEnabled = false
 +        self.mediaNode.contentMode = .scaleAspectFill
++        self.mediaNode.displaysAsynchronously = false
 +        self.mediaNode.clipsToBounds = true
 +        self.attachmentButton.addTarget(self, action: #selector(self.openAttachment), forControlEvents: .touchUpInside)
-+        self.addSubnode(self.backdrop)
-+        self.addSubnode(self.bubble)
 +        self.addSubnode(self.avatar)
-+        self.addSubnode(self.authorNode)
-+        self.addSubnode(self.mediaNode)
-+        self.addSubnode(self.mediaIcon)
-+        self.addSubnode(self.unavailableBackground)
-+        self.addSubnode(self.unavailableNode)
-+        self.addSubnode(self.attachmentNameNode)
-+        self.addSubnode(self.textNode)
-+        self.addSubnode(self.statusBackground)
-+        self.addSubnode(self.trashNode)
-+        self.addSubnode(self.timeNode)
-+        self.addSubnode(self.attachmentButton)
++        self.addSubnode(self.contextSource)
++        self.contextSource.addSubnode(self.extracted)
++        let content = self.extracted.contentNode
++        self.contextSource.targetNodeForActivationProgress = content
++        self.contextSource.shouldBegin = { [weak self] point in
++            guard let self, self.swipingMessageId == nil, !self.extracted.isExtractedToContextPreview else { return false }
++            self.contextSource.animateScale = !UIAccessibility.isReduceMotionEnabled
++            return self.extracted.contentRect.contains(point) && self.item?.controllerInteraction.xgramArchiveMenu != nil
++        }
++        self.contextSource.activated = { [weak self] gesture, _ in
++            guard let self, let item = self.item, self.swipingMessageId == nil else { return }
++            item.controllerInteraction.xgramArchiveMenu?(self.extracted, gesture, item.menu(sourceView: self.mediaSource(for: item.message.id)))
++        }
++        self.extracted.isExtractedToContextPreviewUpdated = { [weak self] extracted in
++            guard let self else { return }
++            self.attachmentButton.isUserInteractionEnabled = !extracted
++            if !extracted && self.visibility == .none {
++                self.clearPreview()
++            }
++        }
++        content.addSubnode(self.backdrop)
++        content.addSubnode(self.bubble)
++        content.addSubnode(self.authorNode)
++        content.addSubnode(self.mediaNode)
++        content.addSubnode(self.mediaIcon)
++        content.addSubnode(self.unavailableBackground)
++        content.addSubnode(self.unavailableNode)
++        content.addSubnode(self.attachmentNameNode)
++        content.addSubnode(self.textNode)
++        content.addSubnode(self.statusBackground)
++        content.addSubnode(self.trashNode)
++        content.addSubnode(self.timeNode)
++        content.addSubnode(self.attachmentButton)
 +    }
 +
 +    deinit {
@@ -20623,22 +20740,119 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +        return self.item?.headers
 +    }
 +
++    // CoreList handles row opacity itself. These callbacks cover the ListView backend.
++    override func animateInsertion(_ currentTimestamp: Double, duration: Double, options: ListViewItemAnimationOptions) {
++        super.animateInsertion(currentTimestamp, duration: duration, options: options)
++        self.animateAppearance()
++    }
++
++    override func animateAdded(_ currentTimestamp: Double, duration: Double) {
++        super.animateAdded(currentTimestamp, duration: duration)
++        self.animateAppearance()
++    }
++
++    private func animateAppearance() {
++        guard !UIAccessibility.isReduceMotionEnabled else { return }
++        self.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
++    }
++
++    override func animateRemoved(_ currentTimestamp: Double, duration: Double) {
++        super.animateRemoved(currentTimestamp, duration: duration)
++        guard !UIAccessibility.isReduceMotionEnabled else { return }
++        self.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.15, removeOnCompletion: false)
++        self.layer.animateScale(from: 1.0, to: 0.1, duration: 0.15, removeOnCompletion: false)
++        self.layer.animatePosition(from: .zero, to: CGPoint(x: self.bounds.width / 2.0 - self.bubble.frame.midX, y: self.bubble.frame.midY), duration: 0.15, timingFunction: CAMediaTimingFunctionName.easeInEaseOut.rawValue, removeOnCompletion: false, additive: true)
++    }
++
 +    override func didLoad() {
 +        super.didLoad()
-+        self.attachmentButton.view.addInteraction(UIContextMenuInteraction(delegate: self))
-+        let swipe = UISwipeGestureRecognizer(target: self, action: #selector(self.reply))
-+        swipe.direction = .left
-+        self.attachmentButton.view.addGestureRecognizer(swipe)
++        let swipe = ChatSwipeToReplyRecognizer(target: self, action: #selector(self.swipeToReply(_:)))
++        swipe.allowBothDirections = false
++        swipe.shouldBegin = { [weak self] in
++            guard let self, !self.extracted.isExtractedToContextPreview else { return false }
++            return self.item?.replyAction() != nil
++        }
++        self.view.addGestureRecognizer(swipe)
 +    }
 +
-+    @objc private func reply() {
-+        guard let action = self.item?.replyAction() else { return }
-+        action()
++    @objc private func swipeToReply(_ recognizer: ChatSwipeToReplyRecognizer) {
++        guard let item = self.item else { return }
++        let incoming = item.message.source?.wasIncoming ?? true
++        let drag = XGramArchiveReplyDrag(translation: recognizer.translation(in: self.view).x, incoming: incoming)
++        switch recognizer.state {
++        case .began:
++            self.swipingMessageId = item.message.id
++            self.replyFeedback = HapticFeedback()
++            self.replyFeedback?.prepareImpact(.heavy)
++            item.controllerInteraction.cancelInteractiveKeyboardGestures()
++            self.contextSource.cancelGesture()
++        case .changed:
++            guard self.swipingMessageId == item.message.id else { return }
++            if self.replyIndicator == nil {
++                let theme = item.presentationData.theme.theme
++                let wallpaper = item.presentationData.theme.wallpaper
++                let indicator = ChatMessageSwipeToReplyNode(
++                    fillColor: selectDateFillStaticColor(theme: theme, wallpaper: wallpaper),
++                    enableBlur: item.controllerInteraction.enableFullTranslucency && dateFillNeedsBlur(theme: theme, wallpaper: wallpaper),
++                    foregroundColor: bubbleVariableColor(variableColor: theme.chat.message.shareButtonForegroundColor, wallpaper: wallpaper),
++                    backgroundNode: item.controllerInteraction.presentationContext.backgroundNode,
++                    action: .reply
++                )
++                self.replyIndicator = indicator
++                self.insertSubnode(indicator, at: 0)
++            }
++            var bounds = self.bounds
++            bounds.origin.x = drag.distance
++            self.bounds = bounds
++            let offset: CGFloat = incoming && item.presentationData.chatBubbleCorners.bubbleMode ? -24.0 : 10.0
++            self.replyIndicator?.bounds = CGRect(x: 0.0, y: 0.0, width: 33.0, height: 33.0)
++            self.replyIndicator?.position = CGPoint(x: bounds.width + offset + 16.5, y: self.bubble.frame.midY)
++            self.replyIndicator?.updateProgress(UIAccessibility.isReduceMotionEnabled ? min(0.999, drag.progress) : drag.progress)
++            if drag.progress >= 1.0 {
++                self.replyFeedback?.impact(.heavy)
++                self.replyFeedback = nil
++            }
++        case .ended, .cancelled, .failed:
++            let commit = recognizer.state == .ended && self.swipingMessageId == item.message.id && drag.canCommit
++            self.resetSwipe(animated: !UIAccessibility.isReduceMotionEnabled)
++            if commit, let reply = item.replyAction() { reply() }
++        default:
++            break
++        }
 +    }
 +
-+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-+        guard let item = self.item else { return nil }
-+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in item.menu() }
++    private func resetSwipe(animated: Bool) {
++        guard self.swipingMessageId != nil else { return }
++        self.swipingMessageId = nil
++        self.replyFeedback = nil
++        let previous = self.bounds
++        var bounds = previous
++        bounds.origin.x = 0.0
++        self.bounds = bounds
++        if animated && previous.origin.x != 0.0 {
++            self.layer.animateBounds(from: previous, to: bounds, duration: 0.3, timingFunction: kCAMediaTimingFunctionSpring)
++        }
++        if let indicator = self.replyIndicator {
++            self.replyIndicator = nil
++            if animated {
++                indicator.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3, removeOnCompletion: false, completion: { [weak indicator] _ in
++                    indicator?.removeFromSupernode()
++                })
++                indicator.layer.animateScale(from: 1.0, to: 0.2, duration: 0.3, timingFunction: kCAMediaTimingFunctionSpring, removeOnCompletion: false)
++            } else {
++                indicator.removeFromSupernode()
++            }
++        }
++    }
++
++    private func mediaSource(for id: UUID) -> () -> UIView? {
++        return { [weak self] in
++            guard let self, self.item?.message.id == id, self.isNodeLoaded, self.view.window != nil,
++                  self.visibility != .none, !self.extracted.isExtractedToContextPreview else { return nil }
++            if let sticker = self.stickerNode, self.stickerReady { return sticker.view }
++            if !self.mediaNode.isHidden { return self.mediaNode.view }
++            return self.mediaIcon.isHidden ? nil : self.mediaIcon.view
++        }
 +    }
 +
 +    override func accessibilityActivate() -> Bool {
@@ -20648,9 +20862,9 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +    }
 +
 +    @objc private func openAttachment() {
-+        guard let item = self.item else { return }
++        guard let item = self.item, self.swipingMessageId == nil, !self.extracted.isExtractedToContextPreview else { return }
 +        if (item.message.attachment?.byteCount ?? 0) > 0 {
-+            item.perform(.open)
++            item.perform(.open, sourceView: self.mediaSource(for: item.message.id))
 +        } else {
 +            item.openDetails()
 +        }
@@ -20663,13 +20877,19 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +
 +    override func didExitHierarchy() {
 +        super.didExitHierarchy()
-+        self.clearPreview()
++        self.resetSwipe(animated: false)
++        if !self.extracted.isExtractedToContextPreview {
++            self.clearPreview()
++        }
 +    }
 +
 +    override var visibility: ListViewItemNodeVisibility {
 +        didSet {
 +            if self.visibility == .none {
-+                self.clearPreview()
++                self.resetSwipe(animated: false)
++                if !self.extracted.isExtractedToContextPreview {
++                    self.clearPreview()
++                }
 +            } else {
 +                self.updatePreview()
 +            }
@@ -20709,8 +20929,11 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +            indicator.layer.cornerRadius = 18.0
 +            indicator.center = CGPoint(x: self.mediaNode.frame.midX, y: self.mediaNode.frame.midY)
 +            indicator.isUserInteractionEnabled = false
-+            self.view.addSubview(indicator)
++            self.extracted.contentNode.view.addSubview(indicator)
 +            indicator.startAnimating()
++            if !UIAccessibility.isReduceMotionEnabled {
++                indicator.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.15)
++            }
 +            self.loadingIndicator = indicator
 +        }
 +        let previewSignal = item.attachmentPreview()
@@ -20719,11 +20942,12 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +        self.previewDisposable.set(previewSignal.startStrict(next: { [weak self] preview in
 +            guard let self, self.previewKey == key else { return }
 +            self.preview = preview
++            let hadPoster = self.mediaNode.image != nil
 +            switch preview {
 +            case let .image(image):
 +                self.mediaNode.image = image
 +            case let .video(image):
-+                self.mediaNode.image = image
++                if let image { self.mediaNode.image = image }
 +            case let .animatedSticker(source):
 +                let stickerNode = DefaultAnimatedStickerNodeImpl()
 +                stickerNode.isUserInteractionEnabled = false
@@ -20733,8 +20957,9 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +                    guard let self, let stickerNode, self.stickerNode === stickerNode else { return }
 +                    self.stickerReady = true
 +                    self.updateAttachmentAppearance()
++                    self.revealPreview(stickerNode)
 +                }
-+                self.insertSubnode(stickerNode, belowSubnode: self.mediaIcon)
++                self.extracted.contentNode.insertSubnode(stickerNode, belowSubnode: self.mediaIcon)
 +                self.updateStickerLayout()
 +                let renderSize = self.mediaNode.frame.size.aspectFitted(CGSize(width: 384.0, height: 384.0))
 +                stickerNode.setup(source: source, width: max(2, Int(renderSize.width)), height: max(2, Int(renderSize.height)), playbackMode: item.stickerPlaybackMode, mode: .direct(cachePathPrefix: nil))
@@ -20751,6 +20976,15 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +                break
 +            }
 +            self.updateAttachmentAppearance()
++            if hadPoster && !self.mediaNode.isHidden && !UIAccessibility.isReduceMotionEnabled {
++                let fade = CATransition()
++                fade.type = .fade
++                fade.duration = 0.18
++                self.mediaNode.layer.add(fade, forKey: "archivePoster")
++            } else if self.mediaNode.image != nil {
++                self.revealPreview(self.mediaNode)
++            }
++            if !self.mediaIcon.isHidden { self.revealPreview(self.mediaIcon) }
 +        }, completed: { [weak self] in
 +            guard let self, self.previewKey == key, self.preview == nil else { return }
 +            self.preview = .unavailable
@@ -20758,9 +20992,14 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +        }))
 +    }
 +
-+    private func updateStickerLayout() {
++    private func revealPreview(_ node: ASDisplayNode) {
++        guard !UIAccessibility.isReduceMotionEnabled, self.visibility != .none else { return }
++        node.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.18)
++    }
++
++    private func updateStickerLayout(transition: ContainedViewLayoutTransition = .immediate) {
 +        if let stickerNode = self.stickerNode {
-+            stickerNode.frame = self.mediaNode.frame
++            transition.updateFrame(node: stickerNode, frame: self.mediaNode.frame)
 +            stickerNode.updateLayout(size: stickerNode.frame.size)
 +        }
 +    }
@@ -20802,12 +21041,12 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +    override func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, neighbors: ListViewItemNeighbors) {
 +        guard let item = item as? XGramDeletedMessageItem else { return }
 +        let (layout, apply) = self.asyncLayout()(item, params, neighbors)
-+        apply()
++        apply(.None)
 +        self.contentSize = layout.contentSize
 +        self.insets = layout.insets
 +    }
 +
-+    func asyncLayout() -> (XGramDeletedMessageItem, ListViewItemLayoutParams, ListViewItemNeighbors) -> (ListViewItemNodeLayout, () -> Void) {
++    func asyncLayout() -> (XGramDeletedMessageItem, ListViewItemLayoutParams, ListViewItemNeighbors) -> (ListViewItemNodeLayout, (ListViewItemUpdateAnimation) -> Void) {
 +        let makeAuthorLayout = TextNode.asyncLayout(self.authorNode)
 +        let makeTextLayout = TextNode.asyncLayout(self.textNode)
 +        let makeTimeLayout = TextNode.asyncLayout(self.timeNode)
@@ -20906,60 +21145,81 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +            let dateHeight = dateAtTop ? constants.timestampHeaderHeight : 0.0
 +            let spacing = constants.bubble.defaultSpacing
 +            let layout = ListViewItemNodeLayout(contentSize: CGSize(width: params.width, height: bubbleHeight), insets: UIEdgeInsets(top: spacing + dateHeight, left: 0.0, bottom: spacing, right: 0.0))
-+            return (layout, { [weak self] in
++            return (layout, { [weak self] animation in
 +                guard let self else { return }
 +                let _ = applyAuthor()
 +                let _ = applyText()
 +                let _ = applyTime()
 +                let _ = applyUnavailable()
 +                let _ = applyAttachmentName()
-+                if self.item?.message.id != item.message.id || self.item?.message.attachment != attachment {
++                let sameMessage = self.item?.message.id == item.message.id
++                let transition: ContainedViewLayoutTransition = sameMessage && self.visibility != .none && !UIAccessibility.isReduceMotionEnabled ? animation.transition : .immediate
++                if !sameMessage {
++                    self.resetSwipe(animated: false)
++                }
++                if !sameMessage || self.item?.message.attachment != attachment {
++                    let poster = sameMessage && self.item?.message.attachment?.isThumbnail == true && hasVisualAttachment ? self.mediaNode.image : nil
 +                    self.clearPreview()
++                    self.mediaNode.image = poster
 +                }
 +                self.item = item
++                let frame = CGRect(origin: .zero, size: layout.contentSize)
++                let bubbleFrame = CGRect(x: x, y: 0.0, width: bubbleWidth, height: bubbleHeight)
++                let previousRect = self.extracted.contentRect
++                let previousSize = self.extracted.bounds.size
++                self.contextSource.frame = frame
++                self.extracted.frame = frame
++                self.extracted.contentNode.frame = frame
++                self.extracted.contentRect = bubbleFrame
++                self.contextSource.targetNodeForActivationProgressContentRect = bubbleFrame
 +                let graphics = PresentationResourcesChat.principalGraphics(theme: theme, wallpaper: presentation.theme.wallpaper, bubbleCorners: bubbleStyle)
 +                let backgroundType: ChatMessageBackgroundType = bubbleStyle.bubbleMode && !isSticker && !isRoundVideo ? (isIncoming ? .incoming(.None) : .outgoing(.None)) : .none
 +                let background = item.controllerInteraction.presentationContext.backgroundNode
-+                self.bubble.setType(type: backgroundType, highlighted: false, graphics: graphics, maskMode: true, hasWallpaper: presentation.theme.wallpaper.hasWallpaper, transition: .immediate, backgroundNode: background)
++                self.bubble.setType(type: backgroundType, highlighted: false, graphics: graphics, maskMode: true, hasWallpaper: presentation.theme.wallpaper.hasWallpaper, transition: transition, backgroundNode: background)
 +                self.backdrop.setType(type: backgroundType, theme: presentation.theme, essentialGraphics: graphics, maskMode: true, backgroundNode: background)
-+                self.bubble.frame = CGRect(x: x, y: 0.0, width: bubbleWidth, height: bubbleHeight)
-+                self.backdrop.frame = self.bubble.frame
-+                self.bubble.updateLayout(size: self.bubble.frame.size, transition: ContainedViewLayoutTransition.immediate)
++                transition.updateFrame(node: self.bubble, frame: bubbleFrame)
++                self.backdrop.updateFrame(bubbleFrame, transition: transition)
++                self.bubble.updateLayout(size: bubbleFrame.size, transition: transition)
 +                self.authorNode.isHidden = author == nil
-+                self.authorNode.frame = authorFrame
++                transition.updateFrameAdditive(node: self.authorNode, frame: authorFrame)
 +                self.avatar.isHidden = author == nil
 +                if let author {
 +                    self.avatar.setCustomLetters(author.split(separator: " ").prefix(2).compactMap { $0.first.map { String($0).uppercased() } })
-+                    self.avatar.frame = CGRect(x: x - avatarInset + 1.0, y: bubbleHeight - 33.0, width: 32.0, height: 32.0)
++                    transition.updateFrameAdditive(node: self.avatar, frame: CGRect(x: x - avatarInset + 1.0, y: bubbleHeight - 33.0, width: 32.0, height: 32.0))
 +                }
 +                self.textNode.isHidden = !hasText
-+                self.textNode.frame = textFrame
++                transition.updateFrameAdditive(node: self.textNode, frame: textFrame)
 +                self.statusBackground.isHidden = !useStatusBackground
 +                self.statusBackground.backgroundColor = theme.chat.message.mediaDateAndStatusFillColor
-+                self.statusBackground.frame = CGRect(x: statusX - 5.0, y: statusY - 2.0, width: statusWidth + 10.0, height: timeLayout.size.height + 4.0)
++                transition.updateFrame(node: self.statusBackground, frame: CGRect(x: statusX - 5.0, y: statusY - 2.0, width: statusWidth + 10.0, height: timeLayout.size.height + 4.0))
 +                self.trashNode.image = xgramArchiveSymbol(item.message.isViewOnce ? "1.circle" : "trash", size: 10.0, color: statusColor)
-+                self.trashNode.frame = CGRect(x: statusX, y: statusY + floor((timeLayout.size.height - iconWidth) / 2.0), width: iconWidth, height: iconWidth)
-+                self.timeNode.frame = CGRect(origin: CGPoint(x: statusX + iconWidth + 3.0, y: statusY), size: timeLayout.size)
++                transition.updateFrameAdditive(node: self.trashNode, frame: CGRect(x: statusX, y: statusY + floor((timeLayout.size.height - iconWidth) / 2.0), width: iconWidth, height: iconWidth))
++                transition.updateFrameAdditive(node: self.timeNode, frame: CGRect(origin: CGPoint(x: statusX + iconWidth + 3.0, y: statusY), size: timeLayout.size))
 +
 +                self.mediaNode.contentMode = isSticker ? .scaleAspectFit : .scaleAspectFill
 +                self.mediaNode.backgroundColor = isSticker ? .clear : colors.mediaPlaceholderColor
-+                self.mediaNode.cornerRadius = isRoundVideo ? attachmentSize.width / 2.0 : (isSticker ? 0.0 : min(bubbleStyle.mainRadius, 13.0))
-+                self.mediaNode.frame = attachmentFrame
-+                self.loadingIndicator?.center = CGPoint(x: attachmentFrame.midX, y: attachmentFrame.midY)
-+                self.updateStickerLayout()
++                transition.updateCornerRadius(node: self.mediaNode, cornerRadius: isRoundVideo ? attachmentSize.width / 2.0 : (isSticker ? 0.0 : min(bubbleStyle.mainRadius, 13.0)))
++                transition.updateFrame(node: self.mediaNode, frame: attachmentFrame)
++                if let indicator = self.loadingIndicator {
++                    transition.updatePosition(layer: indicator.layer, position: CGPoint(x: attachmentFrame.midX, y: attachmentFrame.midY))
++                }
++                self.updateStickerLayout(transition: transition)
 +                let mediaIconName = attachmentKind == .video || attachment?.isVoice == true ? "play.circle.fill" : "doc.circle.fill"
 +                let mediaIconSize: CGFloat = hasVisualAttachment ? 38.0 : 32.0
 +                self.mediaIcon.image = attachment == nil ? nil : xgramArchiveSymbol(mediaIconName, size: mediaIconSize, color: hasVisualAttachment ? .white : colors.accentControlColor)
 +                self.mediaIcon.backgroundColor = hasVisualAttachment ? UIColor(white: 0.0, alpha: 0.35) : .clear
 +                self.mediaIcon.cornerRadius = mediaIconSize / 2.0
 +                let mediaIconX = hasVisualAttachment ? attachmentFrame.midX - mediaIconSize / 2.0 : attachmentFrame.minX
-+                self.mediaIcon.frame = CGRect(x: mediaIconX, y: attachmentFrame.midY - mediaIconSize / 2.0, width: mediaIconSize, height: mediaIconSize)
-+                self.attachmentNameNode.frame = CGRect(origin: CGPoint(x: attachmentFrame.minX + 41.0, y: attachmentFrame.midY - nameLayout.size.height / 2.0), size: nameLayout.size)
++                transition.updateFrameAdditive(node: self.mediaIcon, frame: CGRect(x: mediaIconX, y: attachmentFrame.midY - mediaIconSize / 2.0, width: mediaIconSize, height: mediaIconSize))
++                transition.updateFrameAdditive(node: self.attachmentNameNode, frame: CGRect(origin: CGPoint(x: attachmentFrame.minX + 41.0, y: attachmentFrame.midY - nameLayout.size.height / 2.0), size: nameLayout.size))
 +                self.unavailableBackground.backgroundColor = theme.chat.message.mediaDateAndStatusFillColor
 +                let unavailableX = max(contentX, attachmentFrame.midX - unavailableLayout.size.width / 2.0 - 7.0)
-+                self.unavailableBackground.frame = CGRect(x: unavailableX, y: attachmentFrame.midY - 13.0, width: unavailableLayout.size.width + 14.0, height: 26.0)
-+                self.unavailableNode.frame = CGRect(x: unavailableX + 7.0, y: attachmentFrame.midY - unavailableLayout.size.height / 2.0, width: unavailableLayout.size.width, height: unavailableLayout.size.height)
-+                self.attachmentButton.frame = self.bubble.frame
++                transition.updateFrame(node: self.unavailableBackground, frame: CGRect(x: unavailableX, y: attachmentFrame.midY - 13.0, width: unavailableLayout.size.width + 14.0, height: 26.0))
++                transition.updateFrameAdditive(node: self.unavailableNode, frame: CGRect(x: unavailableX + 7.0, y: attachmentFrame.midY - unavailableLayout.size.height / 2.0, width: unavailableLayout.size.width, height: unavailableLayout.size.height))
++                self.attachmentButton.frame = bubbleFrame
++                if previousRect != bubbleFrame || previousSize != frame.size {
++                    self.extracted.layoutUpdated?(frame.size, animation)
++                }
 +                self.updateAttachmentAppearance()
 +                self.updatePreview()
 +            })
@@ -21008,7 +21268,7 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +            return XGramPreviousEditEntry(message: message, position: position, overview: formatter.string(from: date), caption: preview)
 +        }
 +        let controller = ItemListControllerState(presentationData: data, title: .text(russian ? "История правок" : "Edit History"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back))
-+        return (controller, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: false), open))
++        return (controller, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled), open))
 +    }
 +    let controller = ItemListController(context: context, state: state)
 +    push = { [weak controller] detail in controller?.push(detail) }
@@ -21016,10 +21276,10 @@ index 0000000000000000000000000000000000000000..afcc6be44b1f58c7df88900e74cc985a
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift b/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..40f166ccb26976d22f44caeb1872542b90fe6474
+index 0000000000000000000000000000000000000000..7cefad10a6591d67d7c88aff341d51bd2f4043d5
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,423 @@
 +import Foundation
 +import SwiftUI
 +import UIKit
@@ -21107,6 +21367,7 @@ index 0000000000000000000000000000000000000000..40f166ccb26976d22f44caeb1872542b
 +    @State private var shareText = false
 +    @State private var task: Task<Void, Never>?
 +    @Environment(\.dismiss) private var dismiss
++    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 +
 +    init(ru: Bool, account: String, history: [XGramChatLine], messageJSON: String?, canInsert: Bool, isMessage: Bool, canReplace: Bool, insert: @escaping (String, Set<XGramDraftStyle>, Bool) -> Void, select: @escaping ([Int32]) -> Void, jump: @escaping (Int32) -> Void, text: String) {
 +        self.ru = ru
@@ -21406,6 +21667,7 @@ index 0000000000000000000000000000000000000000..40f166ccb26976d22f44caeb1872542b
 +                }
 +            }
 +            .listStyle(.insetGrouped)
++            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: tab)
 +            .disabled(busy)
 +            .navigationTitle("XGram")
 +            .navigationBarTitleDisplayMode(.inline)
@@ -21419,7 +21681,12 @@ index 0000000000000000000000000000000000000000..40f166ccb26976d22f44caeb1872542b
 +                    }
 +                }
 +            }
-+            .overlay { if busy { ProgressView().padding().background(.regularMaterial, in: Capsule()) } }
++            .overlay {
++                if busy {
++                    ProgressView().padding().background(.regularMaterial, in: Capsule()).transition(.opacity)
++                }
++            }
++            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: busy)
 +            .alert("XGram", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
 +                Button("OK") { notice = nil }
 +            } message: { Text(notice ?? "") }
@@ -21745,7 +22012,7 @@ index 0000000000000000000000000000000000000000..fb2fe70283cd15b69a6903c059ea62de
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
-index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da63366e2e 100644
+index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a9916e93f511 100644
 --- a/submodules/TelegramUI/Sources/ChatController.swift
 +++ b/submodules/TelegramUI/Sources/ChatController.swift
 @@ -293,6 +293,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
@@ -21782,12 +22049,23 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da
                          if let sourceNode = sourceView?.asyncdisplaykit_node as? ChatMediaInputStickerGridItemNode {
                              strongSelf.chatDisplayNode.messageTransitionNode.add(correlationId: correlationId, source: .stickerMediaInput(input: .inputPanel(itemNode: sourceNode), replyPanel: replyPanel), initiated: {
                                  guard let strongSelf = self else {
-@@ -6049,6 +6051,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6049,6 +6051,24 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          controllerInteraction.enableFullTranslucency = context.sharedContext.energyUsageSettings.fullTranslucency
          
          self.controllerInteraction = controllerInteraction
 +        controllerInteraction.xgramArchiveReply = { [weak self] message, showAuthor in
 +            return self?.xgramArchiveReplyAction(message, includeAuthor: showAuthor)
++        }
++        controllerInteraction.xgramArchiveMenu = { [weak self] content, gesture, items in
++            guard let self, let window = self.window, self.currentContextController == nil else { return }
++            let source = ChatTodoItemContextExtractedContentSource(chatNode: self.chatDisplayNode, contentNode: content)
++            let controller = makeContextController(presentationData: self.presentationData, source: .extracted(source), items: items, gesture: gesture, disableScreenshots: self.presentationInterfaceState.xgramProtectsChatScreen)
++            self.canReadHistory.set(false)
++            controller.dismissed = { [weak self] in
++                self?.canReadHistory.set(true)
++            }
++            self.currentContextController = controller
++            window.presentInGlobalOverlay(controller)
 +        }
 +        controllerInteraction.xgramRemoveArchivedMessage = { [weak self] message in
 +            guard let self, message.source?.index.id.peerId == self.chatLocation.peerId else { return }
@@ -21796,7 +22074,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da
          controllerInteraction.feedMentionTapped = { [weak self] messageId in
              self?.chatDisplayNode.historyNode.beginFeedVisitAction(.openLink(.inApp), messageId: messageId)
          }
-@@ -6417,7 +6426,25 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6417,7 +6437,25 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                      source = .reference(ChatControllerContextReferenceContentSource(controller: strongSelf, sourceView: node.view, insets: .zero))
                  }
                  
@@ -21823,7 +22101,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da
                  contextController.dismissed = { [weak self] in
                      self?.canReadHistory.set(true)
                  }
-@@ -6900,6 +6927,12 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6900,6 +6938,12 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          })
          
          self.networkStateDisposable = (context.account.networkState |> deliverOnMainQueue).startStrict(next: { [weak self] state in
@@ -21836,7 +22114,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da
              if let strongSelf = self, case .standard(.default) = strongSelf.presentationInterfaceState.mode {
                  strongSelf.chatTitleView?.updateNetworkState(networkState: state, transition: .spring(duration: 0.4))
              }
-@@ -6993,6 +7026,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6993,6 +7037,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          self.editMessageErrorsDisposable.dispose()
          self.enqueueMediaMessageDisposable.dispose()
          self.resolvePeerByNameDisposable?.dispose()
@@ -21844,7 +22122,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da
          self.shareStatusDisposable?.dispose()
          self.clearCacheDisposable?.dispose()
          self.bankCardDisposable?.dispose()
-@@ -8965,9 +8999,64 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -8965,9 +9010,64 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          self.present(tooltipScreen, in: .current)
      }
              
@@ -21911,7 +22189,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da
      }
      
      @discardableResult func dismissAllUndoControllers() -> UndoOverlayController? {
-@@ -9241,7 +9330,17 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9241,7 +9341,17 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
              if commit || !isScheduledMessages {
                  self.commitPurposefulAction()
                  
@@ -21930,7 +22208,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da
                  |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
                      if let strongSelf = self, strongSelf.presentationInterfaceState.subject != .scheduledMessages {
                          strongSelf.chatDisplayNode.historyNode.scrollToEndOfHistory()
-@@ -9252,6 +9351,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9252,6 +9362,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                  
                  self.updateChatPresentationInterfaceState(interactive: true, { $0.updatedShowCommands(false) })
                  
@@ -21940,7 +22218,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da
                  if !isScheduledMessages && shouldOpenScheduledMessages {
                      if let layoutActionOnViewTransitionAction = self.layoutActionOnViewTransitionAction {
                          self.layoutActionOnViewTransitionAction = nil
-@@ -9355,7 +9457,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9355,7 +9468,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                  
                  var skipAddingTransitions = false
                  
@@ -21949,7 +22227,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da
                      skipAddingTransitions = true
                  }
                  if !animateTransition {
-@@ -9422,7 +9524,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9422,7 +9535,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                      mappedMessages.append(message)
                  }
                  
@@ -21960,7 +22238,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da
                  let replyMessageSubject = replyToSubject ?? strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject
                  
                  var targetThreadId: Int64?
-@@ -9557,7 +9661,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9557,7 +9672,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }))
      }
  
@@ -21969,7 +22247,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..2a5f6ca63e697412478a6947fafe25da
          if !canSendMessagesToChat(self.presentationInterfaceState) {
              return
          }
-@@ -9608,13 +9712,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9608,13 +9723,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }
          
          if let scheduleTime {
