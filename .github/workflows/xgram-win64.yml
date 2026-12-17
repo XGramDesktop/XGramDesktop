@@ -1,0 +1,161 @@
+name: XGram 7.5.3 Windows x64
+
+on:
+  push:
+    branches: [build/xgram-7.5.3-win64]
+
+permissions:
+  contents: read
+
+env:
+  QT: 6.12.1
+  CARGO_INCREMENTAL: 0
+  PYTHONUNBUFFERED: 1
+  CMAKE_BUILD_PARALLEL_LEVEL: 4
+  SDK: 10.0.26100.0
+  LIBS: Libraries/win64
+
+jobs:
+  dependencies:
+    name: Prepare ${{ matrix.part }}
+    runs-on: windows-2025
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: qt
+            paths: |
+              Libraries/win64/Qt-6.12.1
+              Libraries/win64/tg_angle/include
+              Libraries/win64/tg_angle/out/Release/tg_angle.lib
+          - part: rust
+            paths: |
+              Libraries/win64/tdesktop_rust/out
+          - part: media
+            paths: |
+              Libraries/win64
+              ThirdParty
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: src
+          persist-credentials: false
+      - name: Identify the dependency set
+        id: version
+        shell: pwsh
+        run: |
+          "key=xgram-win64-v1-${{ matrix.part }}-${{ hashFiles('src/Telegram/build/prepare/**', 'src/Telegram/build/qt_version.py', 'src/.github/scripts/xgram-prepare.py') }}" >> $env:GITHUB_OUTPUT
+      - uses: actions/cache/restore@v5
+        id: check
+        with:
+          key: ${{ steps.version.outputs.key }}
+          lookup-only: true
+          path: ${{ matrix.paths }}
+      - name: Set up the Windows build environment
+        if: steps.check.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          & ./src/.github/scripts/xgram-runner.ps1 -RunnerKind '${{ runner.environment }}'
+          git config --global user.name "XGram build"
+          git config --global user.email "build@localhost"
+          git -C src submodule update --init cmake
+          if ($LASTEXITCODE) { throw 'Cannot load CMake helpers' }
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Name "XGramNuGet" -Source https://api.nuget.org/v3/index.json
+          exit 0
+      - name: Compile ${{ matrix.part }} dependencies
+        if: steps.check.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          call src\.github\scripts\xgram-msvc.cmd || exit /b 1
+          python src\.github\scripts\xgram-prepare.py ${{ matrix.part }}
+      - name: Keep build inputs
+        if: steps.check.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -eu
+          case "$PART" in
+            qt)
+              test -f "$LIBS/Qt-$QT/lib/Qt6Core.lib"
+              ;;
+            rust)
+              test -f "$LIBS/tdesktop_rust/out/lib/tdesktop_rust.lib"
+              ;;
+            media)
+              bash src/Telegram/build/libraries_prune.sh "$LIBS" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*'
+              ;;
+          esac
+          du -sh "$LIBS"
+      - uses: actions/cache/save@v5
+        if: steps.check.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.version.outputs.key }}
+          path: ${{ matrix.paths }}
+
+  windows:
+    name: Compile and package XGram.exe
+    runs-on: windows-2025
+    needs: dependencies
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: src
+          submodules: recursive
+          persist-credentials: false
+      - name: Set up the Windows build environment
+        shell: pwsh
+        run: |
+          & ./src/.github/scripts/xgram-runner.ps1 -RunnerKind '${{ runner.environment }}'
+          "DEPS_HASH=${{ hashFiles('src/Telegram/build/prepare/**', 'src/Telegram/build/qt_version.py', 'src/.github/scripts/xgram-prepare.py') }}" >> $env:GITHUB_ENV
+      - uses: actions/cache/restore@v5
+        with:
+          key: xgram-win64-v1-media-${{ env.DEPS_HASH }}
+          fail-on-cache-miss: true
+          path: |
+            Libraries/win64
+            ThirdParty
+      - uses: actions/cache/restore@v5
+        with:
+          key: xgram-win64-v1-qt-${{ env.DEPS_HASH }}
+          fail-on-cache-miss: true
+          path: |
+            Libraries/win64/Qt-6.12.1
+            Libraries/win64/tg_angle/include
+            Libraries/win64/tg_angle/out/Release/tg_angle.lib
+      - uses: actions/cache/restore@v5
+        with:
+          key: xgram-win64-v1-rust-${{ env.DEPS_HASH }}
+          fail-on-cache-miss: true
+          path: |
+            Libraries/win64/tdesktop_rust/out
+      - name: Configure XGram
+        shell: cmd
+        run: |
+          call src\.github\scripts\xgram-msvc.cmd || exit /b 1
+          set "PATH=%CD%\ThirdParty\python\Scripts;%CD%\ThirdParty\NuGet;%CD%\ThirdParty\msys64\ucrt64\bin;%PATH%"
+          cmake -S src -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT:STRING= -DTDESKTOP_API_TEST=ON -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON -DDESKTOP_APP_ENABLE_LTO=OFF
+      - name: Compile the client
+        shell: cmd
+        run: |
+          call src\.github\scripts\xgram-msvc.cmd || exit /b 1
+          set "PATH=%CD%\ThirdParty\python\Scripts;%CD%\ThirdParty\NuGet;%CD%\ThirdParty\msys64\ucrt64\bin;%PATH%"
+          set "CL=/FS"
+          cmake --build out --target Telegram --parallel 4
+      - name: Verify the Windows executable
+        shell: pwsh
+        run: |
+          $file = Get-Item -LiteralPath 'out/XGram.exe'
+          $file.VersionInfo | Format-List FileVersion,ProductName
+          if ($file.Length -lt 20MB) { throw 'Unexpected executable size' }
+          if ($file.VersionInfo.FileVersion -notmatch '7[.,] *5[.,] *3') { throw 'Unexpected file version' }
+          Get-FileHash $file.FullName -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v6
+        with:
+          name: XGram-7.5.3-win64
+          path: out/XGram.exe
+          if-no-files-found: error
+          retention-days: 7
