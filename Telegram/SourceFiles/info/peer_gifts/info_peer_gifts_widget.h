@@ -74,7 +74,8 @@ struct InlineGifts {
 	QWidget *parent,
 	not_null<Window::SessionController*> window,
 	not_null<PeerData*> peer,
-	rpl::producer<Descriptor> descriptor);
+	rpl::producer<Descriptor> descriptor,
+	Fn<void(int, int)> scrollRequest);
 
 
 class InnerWidget;

@@ -151,6 +151,7 @@ enum class GiftSelectionMode : uint8 {
 	Border,
 	Inset,
 	Check,
+	CheckAndBorder,
 };
 
 enum class GiftButtonPlayback : uint8 {

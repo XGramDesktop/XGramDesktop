@@ -191,19 +191,8 @@ void ToggleStarGiftSaved(
 		Data::SavedStarGiftId savedId,
 		bool save,
 		Fn<void(bool)> done = nullptr) {
-	using Flag = MTPpayments_SaveStarGift::Flag;
-	const auto api = &show->session().api();
 	const auto channelGift = savedId.chat();
-	api->request(MTPpayments_SaveStarGift(
-		MTP_flags(save ? Flag(0) : Flag::f_unsave),
-		Api::InputSavedStarGiftId(savedId)
-	)).done([=] {
-		using GiftAction = Data::GiftUpdate::Action;
-		show->session().data().notifyGiftUpdate({
-			.id = savedId,
-			.action = (save ? GiftAction::Save : GiftAction::Unsave),
-		});
-
+	Api::SetStarGiftSaved(&show->session(), savedId, save, [=] {
 		if (const auto onstack = done) {
 			onstack(true);
 		}
@@ -214,14 +203,14 @@ void ToggleStarGiftSaved(
 			: (channelGift
 				? tr::lng_gift_display_done_hide_channel
 				: tr::lng_gift_display_done_hide))(tr::now));
-	}).fail([=](const MTP::Error &error) {
+	}, [=](const MTP::Error &error) {
 		if (const auto onstack = done) {
 			onstack(false);
 		}
 		if (!Ui::ShowGiftErrorToast(show, error)) {
 			show->showToast(error.type());
 		}
-	}).send();
+	});
 }
 
 void ConfirmConvertStarGift(

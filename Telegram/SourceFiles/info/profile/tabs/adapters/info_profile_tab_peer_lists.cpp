@@ -142,7 +142,8 @@ public:
 			context.parent,
 			context.controller->parentController(),
 			peer,
-			_descriptor.value());
+			_descriptor.value(),
+			context.scrollToRequest);
 		_content = std::move(inline_.widget);
 		_fillMenu = std::move(inline_.fillMenu);
 		std::move(

@@ -647,7 +647,8 @@ TopBar::TopBar(
 					return true;
 				}
 			}
-			if (update.action == Data::GiftUpdate::Action::Unpin) {
+			if (update.action == Data::GiftUpdate::Action::Unpin
+				|| update.action == Data::GiftUpdate::Action::Unsave) {
 				for (const auto &gift : _pinnedToTopGifts) {
 					if (gift.manageId == update.id) {
 						return true;

@@ -686,7 +686,8 @@ void GiftButton::setGeometry(QRect inner, QMargins extend) {
 }
 
 QMargins GiftButton::currentExtend() const {
-	const auto progress = (_selectionMode == GiftSelectionMode::Border)
+	const auto progress = (_selectionMode == GiftSelectionMode::Border
+		|| _selectionMode == GiftSelectionMode::CheckAndBorder)
 		? _selectedAnimation.value(_selected ? 1. : 0.)
 		: 0.;
 	const auto added = anim::interpolate(0, st::giftBoxSelectSkip, progress);
@@ -701,36 +702,38 @@ void GiftButton::toggleSelected(
 		bool selected,
 		GiftSelectionMode selectionMode,
 		anim::type animated) {
-	_selectionMode = selectionMode;
-	if (_selectionMode != GiftSelectionMode::Check) {
-		_check = nullptr;
-	} else if (!_check) {
-		_check = std::make_unique<Overview::Layout::Checkbox>(
-			[=] { update(); },
-			st::overviewSmallCheck);
-	}
-	if (_selected == selected) {
-		if (animated == anim::type::instant) {
-			_selectedAnimation.stop();
-		}
+	const auto changed = (_selected != selected);
+	const auto modeChanged = (_selectionMode != selectionMode);
+	if (!changed && !modeChanged && animated == anim::type::normal) {
 		return;
 	}
-
-	const auto duration = st::defaultRoundCheckbox.duration;
-	_selected = selected;
-	if (animated == anim::type::instant) {
-		if (_check) {
+	_selectionMode = selectionMode;
+	if (selectionMode != GiftSelectionMode::Check
+		&& selectionMode != GiftSelectionMode::CheckAndBorder) {
+		_check = nullptr;
+	} else {
+		if (!_check) {
+			_check = std::make_unique<Overview::Layout::Checkbox>(
+				[=] { update(); },
+				st::overviewSmallCheck);
+		}
+		_check->setChecked(selected, animated);
+		if (animated == anim::type::instant) {
 			_check->finishAnimating();
 		}
+	}
+	const auto from = _selectedAnimation.value(_selected ? 1. : 0.);
+	_selected = selected;
+	update();
+	if (!changed || animated == anim::type::instant
+		|| selectionMode == GiftSelectionMode::Check) {
 		_selectedAnimation.stop();
 		return;
-	} else if (_check) {
-		_check->setChecked(selected, animated);
-		return;
 	}
+	const auto duration = st::defaultRoundCheckbox.duration;
 	_selectedAnimation.start([=] {
 		update();
-	}, selected ? 0. : 1., selected ? 1. : 0., duration, anim::easeOutCirc);
+	}, from, selected ? 1. : 0., duration, anim::easeOutCirc);
 }
 
 void GiftButton::paintBackground(QPainter &p, const QImage &background) {
@@ -738,7 +741,8 @@ void GiftButton::paintBackground(QPainter &p, const QImage &background) {
 	Ui::PaintGiftCardBackground(p, background, rect().marginsRemoved(removed));
 
 	auto hq = PainterHighQualityEnabler(p);
-	const auto progress = (_selectionMode == GiftSelectionMode::Border)
+	const auto progress = (_selectionMode == GiftSelectionMode::Border
+		|| _selectionMode == GiftSelectionMode::CheckAndBorder)
 		? _selectedAnimation.value(_selected ? 1. : 0.)
 		: 0.;
 	if (progress < 0.01) {
@@ -785,7 +789,7 @@ void GiftButton::mousePressEvent(QMouseEvent *e) {
 
 void GiftButton::mouseMoveEvent(QMouseEvent *e) {
 	if (_mouseEventsAreListening) {
-		if (e->button() != Qt::LeftButton) {
+		if (!(e->buttons() & Qt::LeftButton)) {
 			return;
 		}
 		_mouseEvents.fire_copy(e);
@@ -1118,7 +1122,7 @@ void GiftButton::paint(QPainter &p, float64 craftProgress) {
 			width);
 	}
 
-	if (_userpic) {
+	if (_userpic && !_check) {
 		if (!_subscribed) {
 			_subscribed = true;
 			_userpic->subscribeToUpdates([=] { update(); });
@@ -1342,7 +1346,7 @@ void GiftButton::paint(QPainter &p, float64 craftProgress) {
 	}
 
 	auto percentSkip = 0;
-	const auto statusShift = _userpic
+	const auto statusShift = (_userpic || _check)
 		? st::giftBoxUserpicSize + st::giftBoxUserpicSkip
 		: 0;
 	v::match(_descriptor, [](const GiftTypePremium &) {

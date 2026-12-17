@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_hash.h"
 #include "api/api_premium.h"
 #include "apiwrap.h"
+#include "ayu/ui/xgram_feature_text.h"
 #include "boxes/share_box.h"
 #include "boxes/star_gift_box.h"
 #include "core/ui_integration.h"
@@ -21,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_user.h"
 #include "info/peer_gifts/info_peer_gifts_collections.h"
 #include "info/peer_gifts/info_peer_gifts_common.h"
+#include "info/peer_gifts/info_peer_gifts_selection.h"
 #include "info/info_controller.h"
 #include "info/info_memento.h"
 #include "lang/lang_keys.h"
@@ -36,6 +38,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/box_content_divider.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
@@ -50,6 +53,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_media_player.h" // mediaPlayerMenuCheck
 #include "styles/style_menu_icons.h"
 
+#include <QtGui/QClipboard>
+#include <QtGui/QShortcut>
 #include <QtWidgets/QApplication>
 
 namespace Info::PeerGifts {
@@ -59,6 +64,61 @@ constexpr auto kPreloadPages = 2;
 constexpr auto kPerPage = 50;
 constexpr auto kScrollFactor = 0.05;
 constexpr auto kPreloadButtonRows = 2;
+
+using GiftKey = std::pair<Data::SavedStarGiftId, QString>;
+
+[[nodiscard]] GiftKey KeyForGift(const Data::SavedStarGift &gift) {
+	return { gift.manageId, gift.info.unique ? gift.info.unique->slug : QString() };
+}
+
+struct GiftVisibilityBatch {
+	not_null<PeerData*> peer;
+	std::shared_ptr<ChatHelpers::Show> show;
+	std::vector<Data::SavedStarGiftId> ids;
+	base::flat_set<Data::SavedStarGiftId> remaining;
+	bool save = false;
+	int processed = 0;
+	Fn<void(bool)> progress;
+};
+
+void SendNextGift(const std::shared_ptr<GiftVisibilityBatch> &batch) {
+	const auto finish = [=](bool flood) {
+		const auto total = int(batch->ids.size());
+		const auto changed = total - int(batch->remaining.size());
+		auto text = (batch->save
+			? XGram::FeatureText(
+				u"Shown %1 of %2 gifts."_q,
+				u"Показано %1 из %2."_q)
+			: XGram::FeatureText(
+				u"Hidden %1 of %2 gifts."_q,
+				u"Скрыто %1 из %2."_q)
+		).arg(changed).arg(total);
+		if (flood) {
+			text += ' ' + tr::lng_flood_error(tr::now);
+		}
+		batch->progress(true);
+		batch->show->showToast(text);
+	};
+	if (batch->processed == batch->ids.size()
+		|| !batch->peer->canManageGifts()) {
+		finish(false);
+		return;
+	}
+	batch->progress(false);
+	const auto id = batch->ids[batch->processed];
+	Api::SetStarGiftSaved(&batch->peer->session(), id, batch->save, [=] {
+		batch->remaining.remove(id);
+		++batch->processed;
+		SendNextGift(batch);
+	}, [=](const MTP::Error &error) {
+		if (MTP::IsFloodError(error)) {
+			finish(true);
+			return;
+		}
+		++batch->processed;
+		SendNextGift(batch);
+	});
+}
 
 [[nodiscard]] GiftDescriptor DescriptorForGift(
 		not_null<PeerData*> to,
@@ -147,6 +207,9 @@ public:
 		return _collectionEmpty.value();
 	}
 
+	void setScrollRequest(Fn<void(int, int)> request) {
+		_scrollRequest = std::move(request);
+	}
 	void reloadCollection(int id);
 	void editCollectionGifts(int id);
 	void shareCollectionLink(const QString &username, int id);
@@ -169,6 +232,7 @@ private:
 	struct Entries {
 		std::vector<Entry> list;
 		std::optional<Filter> filter;
+		QString offset;
 		int total = 0;
 		bool allLoaded = false;
 	};
@@ -205,6 +269,7 @@ private:
 	void visibleTopBottomUpdated(
 		int visibleTop,
 		int visibleBottom) override;
+	bool eventHook(QEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
@@ -225,6 +290,20 @@ private:
 	void showMenuForCollection(int id);
 	void refreshAbout();
 	void refreshCollectionsTabs();
+
+	[[nodiscard]] bool selectingGifts() const;
+	[[nodiscard]] bool canSelectGift(const Data::SavedStarGift &gift) const;
+	[[nodiscard]] bool canToggleGift(const Data::SavedStarGift &gift) const;
+	void updateGiftStroke(QPoint global);
+	void endGiftStroke();
+	void shareSelectedGifts(bool copy);
+	void setupGiftSelection();
+	void startGiftSelection(GiftKey key = {});
+	void cancelGiftSelection();
+	void selectGift(const GiftKey &key, bool selected);
+	void updateSelectionBar();
+	void positionSelectionBar();
+	void applyGiftVisibility(bool save);
 
 	void updateSelected();
 	int giftFromGlobalPos(const QPoint &p) const;
@@ -278,7 +357,6 @@ private:
 	MTP::Sender _api;
 	mtpRequestId _loadMoreRequestId = 0;
 	Fn<void()> _collectionsLoadedCallback;
-	QString _offset;
 	bool _collectionsLoaded = false;
 
 	rpl::event_stream<Descriptor> _descriptorChanges;
@@ -294,6 +372,17 @@ private:
 	int _perRow = 0;
 	int _visibleFrom = 0;
 	int _visibleTill = 0;
+
+	std::optional<GiftSelectionStroke> _stroke;
+	Fn<void(int, int)> _scrollRequest;
+	Ui::RpWidget *_selectionBar = nullptr;
+	Ui::IconButton *_showSelected = nullptr;
+	Ui::IconButton *_hideSelected = nullptr;
+	Ui::IconButton *_shareSelected = nullptr;
+	Ui::IconButton *_copySelected = nullptr;
+	Ui::IconButton *_cancelSelection = nullptr;
+	base::flat_set<GiftKey> _selectedGifts;
+	std::shared_ptr<GiftVisibilityBatch> _batch;
 
 	DragState _dragging;
 	base::flat_map<int, ShiftAnimation> _shiftAnimations;
@@ -359,6 +448,9 @@ InnerWidget::InnerWidget(
 , _scrollAnimation([=] { updateScrollCallback(); }) {
 	_singleMin = _delegate.buttonSize();
 
+	if (!_addingToCollectionId) {
+		setupGiftSelection();
+	}
 	if (peer->canManageGifts()) {
 		subscribeToUpdates();
 	}
@@ -413,6 +505,7 @@ void InnerWidget::switchTo(int collectionId) {
 	if (entries != _entries.get() && _dragging.index >= 0) {
 		cancelDragging();
 	}
+	cancelGiftSelection();
 	_collectionsLoadedCallback = nullptr;
 	_api.request(base::take(_loadMoreRequestId)).cancel();
 	_entries = entries;
@@ -465,15 +558,14 @@ void InnerWidget::subscribeToUpdates() {
 			switchTo(_descriptor.current().collectionId);
 			return;
 		}
+		if (update.action == Action::Upgraded
+			|| update.action == Action::ResaleChange) {
+			applyUpdateTo(*_entries, update);
+			return;
+		}
 		applyUpdateTo(_all, update);
-		if (update.action == Action::Pin
-			|| update.action == Action::Unpin
-			|| update.action == Action::Convert
-			|| update.action == Action::Transfer
-			|| update.action == Action::Delete) {
-			for (auto &[_, entries] : _perCollection) {
-				applyUpdateTo(entries, update);
-			}
+		for (auto &[_, entries] : _perCollection) {
+			applyUpdateTo(entries, update);
 		}
 	}, lifetime());
 }
@@ -490,149 +582,124 @@ void InnerWidget::applyUpdateTo(
 			? entry.gift.info.unique->slug
 			: QString();
 	};
-	const auto removal = (update.action == Action::Convert)
-		|| (update.action == Action::Transfer)
-		|| (update.action == Action::Delete);
-	auto &list = removal ? entries.list : *_list;
+	auto &list = entries.list;
+	const auto active = (&entries == _entries.get());
+	const auto visibility = (update.action == Action::Save)
+		|| (update.action == Action::Unsave);
+	const auto hidden = (update.action == Action::Unsave);
 	const auto i = update.id
 		? ranges::find(list, update.id, savedId)
 		: ranges::find(list, update.slug, bySlug);
 	if (i == end(list)) {
+		if (!active
+			&& visibility
+			&& entries.filter
+			&& (hidden
+				? entries.filter->skipSaved
+				: entries.filter->skipUnsaved)) {
+			entries.filter.reset();
+		}
 		return;
 	}
-	const auto index = int(i - begin(list));
-	if (removal) {
+	const auto remove = visibility && entries.filter
+		&& (hidden ? entries.filter->skipUnsaved : entries.filter->skipSaved);
+	if (remove
+		|| update.action == Action::Convert
+		|| update.action == Action::Transfer
+		|| update.action == Action::Delete) {
+		if (active) {
+			_selectedGifts.remove(KeyForGift(i->gift));
+		}
 		list.erase(i);
 		if (entries.total > 0) {
 			--entries.total;
 		}
-		if (&entries != _entries.get()) {
-			return;
-		}
-		for (auto &view : _views) {
-			if (view.index >= index) {
-				--view.index;
-			}
-		}
-		if (_dragging.index >= 0) {
+		if (active && _dragging.index >= 0) {
 			cancelDragging();
 		}
-		if (list.empty()) {
-			refreshAbout();
-		}
-	} else if (update.action == Action::Save
-		|| update.action == Action::Unsave) {
-		i->gift.hidden = (update.action == Action::Unsave);
-
-		const auto unpin = i->gift.hidden && i->gift.pinned;
-		v::match(i->descriptor, [](GiftTypePremium &) {
-		}, [&](GiftTypeStars &data) {
-			data.hidden = i->gift.hidden;
-		});
-		for (auto &view : _views) {
-			if (view.index == index) {
-				view.index = -1;
-				view.manageId = {};
+	} else if (visibility) {
+		i->gift.hidden = hidden;
+		auto &data = v::get<GiftTypeStars>(i->descriptor);
+		data.hidden = hidden;
+		if (hidden && i->gift.pinned) {
+			if (&entries == &_all) {
+				markUnpinned(i);
+			} else {
+				i->gift.pinned = data.pinned = false;
 			}
-		}
-		if (unpin) {
-			markUnpinned(i);
 		}
 	} else if (update.action == Action::Pin
 		|| update.action == Action::Unpin) {
-		if (update.action == Action::Pin) {
+		const auto pin = (update.action == Action::Pin);
+		if (&entries != &_all) {
+			i->gift.pinned = pin;
+			v::get<GiftTypeStars>(i->descriptor).pinned = pin;
+		} else if (pin) {
 			markPinned(i);
 		} else {
 			markUnpinned(i);
 		}
-	} else if (update.action == Action::ResaleChange) {
-		for (auto &view : _views) {
-			if (view.index == index) {
-				view.index = -1;
-				view.manageId = {};
-			}
-		}
 	} else if (update.action == Action::Upgraded) {
 		_scrollToTop.fire({});
 		reloadCollection(_descriptor.current().collectionId);
-	} else {
+		return;
+	} else if (update.action != Action::ResaleChange) {
 		return;
 	}
+	if (!active) {
+		return;
+	}
+	endGiftStroke();
 	refreshButtons();
+	if (list.empty()) {
+		refreshAbout();
+	}
+	if (!_batch) {
+		updateSelectionBar();
+	}
 	if (update.action == Action::Pin) {
 		_scrollToTop.fire({});
 	}
 }
 
 void InnerWidget::markPinned(std::vector<Entry>::iterator i) {
-	const auto index = int(i - begin(*_list));
-
+	auto &list = _all.list;
+	const auto index = int(i - begin(list));
 	i->gift.pinned = true;
-	v::match(i->descriptor, [](const GiftTypePremium &) {
-	}, [&](GiftTypeStars &data) {
-		data.pinned = true;
-	});
+	v::get<GiftTypeStars>(i->descriptor).pinned = true;
 
 	auto lastPinnedIndex = 0;
-	for (auto j = begin(*_list); j != end(*_list); ++j) {
-		if (j->gift.pinned) {
-			lastPinnedIndex = int(j - begin(*_list));
-		} else {
-			break;
-		}
+	for (auto j = begin(list); j != end(list) && j->gift.pinned; ++j) {
+		lastPinnedIndex = int(j - begin(list));
 	}
-
 	if (index != lastPinnedIndex) {
-		base::reorder(*_list, index, lastPinnedIndex);
+		base::reorder(list, index, lastPinnedIndex);
 	}
-	auto unpin = end(*_list);
-	const auto session = &_window->session();
-	const auto limit = session->appConfig().pinnedGiftsLimit();
-	if (limit < _list->size()) {
-		const auto j = begin(*_list) + limit;
-		if (j->gift.pinned) {
-			unpin = j;
-		}
-	}
-	for (auto &view : _views) {
-		if (view.index <= index) {
-			view.index = -1;
-			view.manageId = {};
-		}
-	}
-	if (unpin != end(_entries->list)) {
-		markUnpinned(unpin);
+	const auto limit = _window->session().appConfig().pinnedGiftsLimit();
+	if (limit < list.size() && list[limit].gift.pinned) {
+		markUnpinned(begin(list) + limit);
 	}
 }
 
 void InnerWidget::markUnpinned(std::vector<Entry>::iterator i) {
-	const auto index = int(i - begin(*_list));
-
+	auto &list = _all.list;
 	i->gift.pinned = false;
-	v::match(i->descriptor, [](const GiftTypePremium &) {
-	}, [&](GiftTypeStars &data) {
-		data.pinned = false;
-	});
-	auto after = index + 1;
-	for (auto j = i + 1; j != end(*_list); ++j) {
-		if (!j->gift.pinned && j->gift.date <= i->gift.date) {
-			break;
-		}
+	v::get<GiftTypeStars>(i->descriptor).pinned = false;
+	auto after = i + 1;
+	while (after != end(list)
+		&& (after->gift.pinned || after->gift.date > i->gift.date)) {
 		++after;
 	}
-	if (after == _list->size() && !_entries->allLoaded) {
+	if (after == end(list) && !_all.allLoaded) {
 		// We don't know if the correct position is exactly in the end
 		// of the loaded part or later, so we hide it for now, let it
 		// be loaded later while scrolling.
-		_list->erase(i);
-	} else if (after > index + 1) {
-		std::rotate(i, i + 1, begin(*_list) + after);
-	}
-	for (auto &view : _views) {
-		if (view.index >= index) {
-			view.index = -1;
-			view.manageId = {};
+		if (_entries.get() == &_all) {
+			_selectedGifts.remove(KeyForGift(i->gift));
 		}
+		list.erase(i);
+	} else if (after != i + 1) {
+		std::rotate(i, i + 1, after);
 	}
 }
 
@@ -646,6 +713,7 @@ void InnerWidget::visibleTopBottomUpdated(
 	_visibleFrom = visibleTop;
 	_visibleTill = visibleBottom;
 	validateButtons();
+	positionSelectionBar();
 }
 
 void InnerWidget::paintEvent(QPaintEvent *e) {
@@ -695,7 +763,7 @@ void InnerWidget::loadMore() {
 			| (collectionId ? Flag::f_collection_id : Flag())),
 		_peer->input(),
 		MTP_int(collectionId),
-		MTP_string(filterChanged ? QString() : _offset),
+		MTP_string(filterChanged ? QString() : _entries->offset),
 		MTP_int(kPerPage)
 	)).done([=](const MTPpayments_SavedStarGifts &result) {
 		const auto &data = result.data();
@@ -728,11 +796,9 @@ void InnerWidget::loaded(const MTPpayments_SavedStarGifts &result) {
 	if (const auto enabled = data.vchat_notifications_enabled()) {
 		_notifyEnabled.fire(mtpIsTrue(*enabled));
 	}
-	if (const auto next = data.vnext_offset()) {
-		_offset = qs(*next);
-	} else {
-		_entries->allLoaded = true;
-	}
+	const auto next = data.vnext_offset();
+	_entries->allLoaded = !next;
+	_entries->offset = next ? qs(*next) : QString();
 	const auto descriptor = _descriptor.current();
 	const auto filter = descriptor.filter;
 	if (!filter.skipsSomething()) {
@@ -741,6 +807,7 @@ void InnerWidget::loaded(const MTPpayments_SavedStarGifts &result) {
 	if (_entries->filter != filter) {
 		_entries->filter = filter;
 		cancelDragging();
+		cancelGiftSelection();
 		_list->clear();
 	}
 	_list->reserve(_list->size() + data.vgifts().v.size());
@@ -764,7 +831,7 @@ void InnerWidget::loaded(const MTPpayments_SavedStarGifts &result) {
 				.gift = std::move(*parsed),
 				.descriptor = std::move(descriptor),
 			});
-			hasUnique = (parsed->info.unique != nullptr);
+			hasUnique |= (_list->back().gift.info.unique != nullptr);
 		}
 	}
 	if (_entries->allLoaded) {
@@ -810,7 +877,9 @@ std::unique_ptr<GiftButton> InnerWidget::createGiftButton() {
 	) | rpl::on_next([=](QMouseEvent *e) {
 		switch (e->type()) {
 		case QEvent::MouseButtonPress:
-			raw->raise();
+			if (!selectingGifts()) {
+				raw->raise();
+			}
 			mousePressEvent(e);
 			break;
 		case QEvent::MouseMove:
@@ -902,6 +971,7 @@ void InnerWidget::validateButtons() {
 			}
 		}
 		auto &view = views.back();
+		const auto same = (view.manageId == manageId && view.giftId == giftId);
 		view.index = index;
 		view.manageId = manageId;
 		view.giftId = giftId;
@@ -910,6 +980,12 @@ void InnerWidget::validateButtons() {
 				_inCollection.contains(manageId),
 				GiftSelectionMode::Check,
 				anim::type::instant);
+		} else if (_selectionBar) {
+			const auto check = selectingGifts() && canSelectGift(gift);
+			view.button->toggleSelected(
+				check && _selectedGifts.contains(KeyForGift(gift)),
+				check ? GiftSelectionMode::CheckAndBorder : GiftSelectionMode::Border,
+				(same && check) ? anim::type::normal : anim::type::instant);
 		}
 		view.button->setDescriptor(descriptor, _mode);
 		return true;
@@ -993,6 +1069,9 @@ void InnerWidget::validateButtons() {
 	}
 
 	std::swap(_views, views);
+	if (selectingGifts()) {
+		_selectionBar->raise();
+	}
 }
 
 auto InnerWidget::pinnedSavedGifts()
@@ -1204,8 +1283,301 @@ void InnerWidget::addGiftToCollection(
 	}).send();
 }
 
+bool InnerWidget::selectingGifts() const {
+	return _selectionBar && !_selectionBar->isHidden();
+}
+
+bool InnerWidget::canToggleGift(const Data::SavedStarGift &gift) const {
+	return _peer->canManageGifts()
+		&& !gift.refunded
+		&& gift.manageId
+		&& (gift.manageId.isUser()
+			? (_peer->isSelf() && gift.mine)
+			: (gift.manageId.chat() == _peer));
+}
+
+bool InnerWidget::canSelectGift(const Data::SavedStarGift &gift) const {
+	return _selectionBar && (canToggleGift(gift)
+		|| (gift.info.unique && !gift.info.unique->slug.isEmpty()));
+}
+
+void InnerWidget::setupGiftSelection() {
+	const auto bar = _selectionBar = Ui::CreateChild<Ui::RpWidget>(this);
+	bar->hide();
+	bar->resize(0, st::infoTopBarHeight);
+	const auto add = [=](
+			const style::icon &icon,
+			const QString &label,
+			Fn<void()> callback) {
+		const auto button = Ui::CreateChild<Ui::IconButton>(
+			bar,
+			st::infoTopBarForward);
+		button->setIconOverride(&icon, &icon);
+		button->setAccessibleName(label);
+		button->setToolTip(label);
+		button->setClickedCallback(std::move(callback));
+		return button;
+	};
+	_cancelSelection = Ui::CreateChild<Ui::IconButton>(
+		bar,
+		st::infoTopBarMediaCancel);
+	_cancelSelection->setAccessibleName(tr::lng_cancel(tr::now));
+	_cancelSelection->setClickedCallback([=] { cancelGiftSelection(); });
+	const auto escape = new QShortcut(QKeySequence(Qt::Key_Escape), bar);
+	connect(escape, &QShortcut::activated, bar, [=] {
+		if (!_batch) {
+			cancelGiftSelection();
+		}
+	});
+	_shareSelected = add(st::menuIconShare, tr::lng_chat_link_share(tr::now), [=] {
+		shareSelectedGifts(false);
+	});
+	_copySelected = add(st::menuIconLink, tr::lng_context_copy_link(tr::now), [=] {
+		shareSelectedGifts(true);
+	});
+	_showSelected = add(st::menuIconShowInChat, tr::lng_gift_menu_show(tr::now), [=] {
+		applyGiftVisibility(true);
+	});
+	_hideSelected = add(st::menuIconStealth, tr::lng_gift_menu_hide(tr::now), [=] {
+		applyGiftVisibility(false);
+	});
+	bar->paintRequest() | rpl::on_next([=](QRect clip) {
+		auto p = QPainter(bar);
+		p.fillRect(clip, st::windowBg);
+		p.fillRect(0, 0, bar->width(), st::lineWidth, st::windowShadowFg);
+		p.setPen(st::windowFg);
+		p.setFont(st::semiboldFont);
+		const auto text = _batch
+			? (QString::number(_batch->processed)
+				+ '/' + QString::number(_batch->ids.size()))
+			: QString::number(_selectedGifts.size());
+		const auto left = _cancelSelection->width();
+		p.drawText(
+			style::rtlrect(left, 0, bar->width() - left, bar->height(), bar->width()),
+			style::al_left,
+			text);
+	}, bar->lifetime());
+	sizeValue() | rpl::on_next([=] { positionSelectionBar(); }, bar->lifetime());
+}
+
+void InnerWidget::positionSelectionBar() {
+	if (!selectingGifts()) {
+		return;
+	}
+	const auto bar = _selectionBar;
+	const auto h = bar->height();
+	bar->setGeometry(0, std::max(0, std::min(height(), _visibleTill) - h), width(), h);
+	_cancelSelection->moveToLeft(0, 0);
+	auto right = 0;
+	for (const auto button : { _shareSelected, _copySelected, _hideSelected, _showSelected }) {
+		if (!button->isHidden()) {
+			button->moveToRight(right, 0);
+			right += button->width();
+		}
+	}
+}
+
+void InnerWidget::startGiftSelection(GiftKey key) {
+	if (!_selectionBar || _batch || _dragging.enabled) {
+		return;
+	}
+	if (key != GiftKey()) {
+		if (!ranges::any_of(*_list, [&](const Entry &entry) {
+			return canSelectGift(entry.gift) && KeyForGift(entry.gift) == key;
+		})) {
+			return;
+		}
+		_selectedGifts.emplace(key);
+	}
+	_selectionBar->show();
+	refreshButtons();
+	updateSelectionBar();
+}
+
+void InnerWidget::cancelGiftSelection() {
+	endGiftStroke();
+	if (selectingGifts()) {
+		_selectedGifts.clear();
+		_selectionBar->hide();
+		refreshButtons();
+	}
+}
+
+void InnerWidget::selectGift(const GiftKey &key, bool selected) {
+	if (_batch || !selectingGifts() || selected == _selectedGifts.contains(key)) {
+		return;
+	}
+	if (selected) {
+		_selectedGifts.emplace(key);
+	} else {
+		_selectedGifts.remove(key);
+	}
+	for (auto &view : _views) {
+		if (KeyForGift((*_list)[view.index].gift) == key) {
+			view.button->toggleSelected(selected, GiftSelectionMode::CheckAndBorder);
+		}
+	}
+}
+
+void InnerWidget::updateGiftStroke(QPoint global) {
+	if (!_stroke || !_stroke->activate(global, QApplication::startDragDistance())) {
+		return;
+	}
+	if (!selectingGifts()) {
+		startGiftSelection();
+		if (!_stroke || !selectingGifts()) {
+			return;
+		}
+	}
+	const auto local = mapFromGlobal(global);
+	const auto bottom = std::max(_visibleFrom, _selectionBar->y() - 1);
+	const auto to = QPoint(local.x(), std::clamp(local.y(), _visibleFrom, bottom));
+	const auto from = std::exchange(_stroke->previous, to);
+	const auto count = _selectedGifts.size();
+	for (const auto &view : _views) {
+		const auto rect = view.button->geometry().marginsRemoved(_delegate.buttonExtend());
+		if (CrossesGift(from, to, rect)) {
+			const auto &gift = (*_list)[view.index].gift;
+			if (canSelectGift(gift)) {
+				selectGift(KeyForGift(gift), _stroke->selecting);
+			}
+		}
+	}
+	if (_selectedGifts.size() != count) {
+		updateSelectionBar();
+	}
+	checkForScrollAnimation();
+}
+
+void InnerWidget::endGiftStroke() {
+	if (!_stroke) {
+		return;
+	}
+	_stroke.reset();
+	_pressedIndex = -1;
+	_scrollAnimation.stop();
+	if (mouseGrabber() == this) {
+		releaseMouse();
+	}
+}
+
+void InnerWidget::updateSelectionBar() {
+	if (!selectingGifts()) {
+		return;
+	}
+	auto canShow = false;
+	auto canHide = false;
+	auto links = 0;
+	if (!_batch) {
+		for (const auto &entry : *_list) {
+			const auto &gift = entry.gift;
+			if (!_selectedGifts.contains(KeyForGift(gift))) {
+				continue;
+			}
+			if (canToggleGift(gift)) {
+				canShow |= gift.hidden;
+				canHide |= !gift.hidden;
+			}
+			if (gift.info.unique && !gift.info.unique->slug.isEmpty()) {
+				++links;
+			}
+		}
+	}
+	_cancelSelection->setVisible(!_batch);
+	_showSelected->setVisible(canShow);
+	_hideSelected->setVisible(canHide);
+	_shareSelected->setVisible(links > 0);
+	_copySelected->setVisible(links > 0);
+	for (const auto button : { _shareSelected, _copySelected }) {
+		button->setToolTip(button->accessibleName() + u" (%1)"_q.arg(links));
+	}
+	positionSelectionBar();
+	_selectionBar->update();
+}
+
+void InnerWidget::shareSelectedGifts(bool copy) {
+	if (_batch || !selectingGifts()) {
+		return;
+	}
+	auto links = QStringList();
+	for (const auto &entry : *_list) {
+		const auto &gift = entry.gift;
+		if (gift.info.unique
+			&& !gift.info.unique->slug.isEmpty()
+			&& _selectedGifts.contains(KeyForGift(gift))) {
+			links.push_back(_peer->session().createInternalLinkFull(
+				u"nft/"_q + gift.info.unique->slug));
+		}
+	}
+	links.removeDuplicates();
+	if (links.empty()) {
+		return;
+	}
+	const auto text = links.join('\n');
+	if (copy) {
+		QGuiApplication::clipboard()->setText(text);
+		_window->showToast((links.size() == 1)
+			? tr::lng_channel_public_link_copied(tr::now)
+			: XGram::FeatureText(u"Links copied: %1"_q, u"Скопировано ссылок — %1"_q)
+				.arg(links.size()));
+	} else {
+		FastShareLink(_window, text);
+	}
+}
+
+void InnerWidget::applyGiftVisibility(bool save) {
+	if (_batch || !selectingGifts() || !_peer->canManageGifts()) {
+		return;
+	}
+	auto batch = std::make_shared<GiftVisibilityBatch>(GiftVisibilityBatch{
+		.peer = _peer,
+		.show = _window->uiShow(),
+		.save = save,
+	});
+	for (const auto &entry : *_list) {
+		const auto &gift = entry.gift;
+		if (gift.hidden == save
+			&& _selectedGifts.contains(KeyForGift(gift))
+			&& canToggleGift(gift)
+			&& batch->remaining.emplace(gift.manageId).second) {
+			batch->ids.push_back(gift.manageId);
+		}
+	}
+	if (batch->ids.empty()) {
+		return;
+	}
+	batch->progress = crl::guard(this, [=](bool finished) {
+		if (!finished) {
+			_selectionBar->update();
+			return;
+		}
+		const auto result = base::take(_batch);
+		if (!selectingGifts()) {
+			return;
+		}
+		_selectedGifts.clear();
+		for (const auto &entry : *_list) {
+			const auto &gift = entry.gift;
+			if (result->remaining.contains(gift.manageId)
+				&& gift.hidden == result->save
+				&& canToggleGift(gift)) {
+				_selectedGifts.emplace(KeyForGift(gift));
+			}
+		}
+		if (_selectedGifts.empty()) {
+			cancelGiftSelection();
+		} else {
+			refreshButtons();
+			updateSelectionBar();
+		}
+	});
+	_batch = batch;
+	updateSelectionBar();
+	SendNextGift(batch);
+}
+
 void InnerWidget::showMenuFor(not_null<GiftButton*> button, QPoint point) {
-	if (_menu || _addingToCollectionId) {
+	if (_menu || _addingToCollectionId || _batch || _stroke) {
 		return;
 	}
 	const auto index = [&] {
@@ -1216,7 +1588,26 @@ void InnerWidget::showMenuFor(not_null<GiftButton*> button, QPoint point) {
 		}
 		return -1;
 	}();
-	if (index < 0) {
+	if (index < 0 || index >= _list->size()) {
+		return;
+	}
+	const auto &target = (*_list)[index].gift;
+	const auto key = KeyForGift(target);
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	if (selectingGifts()) {
+		if (canSelectGift(target)) {
+			const auto selected = _selectedGifts.contains(key);
+			_menu->addAction((selected
+				? tr::lng_context_deselect_msg
+				: tr::lng_context_select_msg)(tr::now), [=] {
+				selectGift(key, !selected);
+				updateSelectionBar();
+			}, &st::menuIconSelect);
+		}
+		_menu->addAction(tr::lng_cancel(tr::now), [=] {
+			cancelGiftSelection();
+		}, &st::menuIconCancel);
+		_menu->popup(point);
 		return;
 	}
 
@@ -1225,7 +1616,11 @@ void InnerWidget::showMenuFor(not_null<GiftButton*> button, QPoint point) {
 		(*_list)[index].gift);
 	const auto collectionId = _descriptor.current().collectionId;
 	entry.pinnedSavedGifts = collectionId > 0 ? nullptr : pinnedSavedGifts();
-	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	if (canSelectGift(target)) {
+		_menu->addAction(tr::lng_context_select_msg(tr::now), [=] {
+			startGiftSelection(key);
+		}, &st::menuIconSelect);
+	}
 	if (_peer->canManageGifts() && !_collections.empty()) {
 		const auto &gift = (*_list)[index].gift;
 		const auto addAction = Ui::Menu::CreateAddActionCallback(_menu);
@@ -1397,8 +1792,10 @@ void InnerWidget::refreshAbout() {
 }
 
 void InnerWidget::reloadCollection(int id) {
-	_perCollection[id].filter = std::optional<Filter>();
-	_perCollection[id].allLoaded = false;
+	auto &entries = id ? _perCollection[id] : _all;
+	entries.filter.reset();
+	entries.allLoaded = false;
+	cancelGiftSelection();
 
 	auto now = _descriptor.current();
 	now.filter = Filter();
@@ -1687,7 +2084,10 @@ void InnerWidget::removeGiftFromCollection(
 					giftId,
 					[](const Entry &entry) { return entry.gift.manageId; });
 				if (it != end(*_list)) {
+					endGiftStroke();
+					_selectedGifts.remove(KeyForGift(it->gift));
 					_list->erase(it);
+					updateSelectionBar();
 					if (_entries->total > 0) {
 						--_entries->total;
 					}
@@ -1797,7 +2197,8 @@ int InnerWidget::resizeGetHeight(int width) {
 		result += margin.top() + about->height() + margin.bottom();
 	}
 
-	return std::max(result, resultPerCount);
+	return std::max(result, resultPerCount)
+		+ (selectingGifts() ? _selectionBar->height() : 0);
 }
 
 void InnerWidget::saveState(not_null<Memento*> memento) {
@@ -1813,6 +2214,20 @@ void InnerWidget::restoreState(not_null<Memento*> memento) {
 
 void InnerWidget::fillMenu(const Ui::Menu::MenuCallback &addAction) {
 	const auto canManage = _peer->canManageGifts();
+	if (_selectionBar && !_batch && (selectingGifts()
+		|| ranges::any_of(*_list, [=](const Entry &entry) {
+			return canSelectGift(entry.gift);
+		}))) {
+		if (selectingGifts()) {
+			addAction(tr::lng_cancel(tr::now), [=] {
+				cancelGiftSelection();
+			}, &st::menuIconCancel);
+		} else {
+			addAction(tr::lng_gift_craft_select_title(tr::now), [=] {
+				startGiftSelection();
+			}, &st::menuIconSelect);
+		}
+	}
 	const auto descriptor = _descriptor.current();
 	const auto filter = descriptor.filter;
 	const auto change = [=](Fn<void(Filter&)> update) {
@@ -1990,21 +2405,34 @@ void InnerWidget::mousePressEvent(QMouseEvent *e) {
 	if (index < 0 || index >= _list->size()) {
 		return;
 	}
+	if (_stroke || _batch || isDraggedAnimating() || (selectingGifts()
+		&& _selectionBar->geometry().contains(mapFromGlobal(e->globalPos())))) {
+		return;
+	}
 	_pressedIndex = index;
 	const auto collectionId = _descriptor.current().collectionId;
+	const auto &gift = (*_list)[index].gift;
 	const auto canDrag = !_addingToCollectionId
+		&& !selectingGifts()
+		&& (e->modifiers() & Qt::AltModifier)
 		&& _peer->canManageGifts()
 		&& _list->size() > 1
 		&& (collectionId
 			|| (!collectionId
 				&& index < _list->size()
 				&& (*_list)[index].gift.pinned));
-	if (canDrag) {
-		if (isDraggedAnimating()) {
-			return;
-		}
+	if (!canDrag && canSelectGift(gift)) {
+		_stroke = GiftSelectionStroke{
+			.start = e->globalPos(),
+			.previous = mapFromGlobal(e->globalPos()),
+			.selecting = !_selectedGifts.contains(KeyForGift(gift)),
+		};
+		grabMouse();
+		e->accept();
+	} else if (canDrag) {
 		_dragging.enabled = false;
 		_dragging.index = index;
+		_dragging.lastSelected = index;
 		_dragging.point = mapFromGlobal(e->globalPos()) - posFromIndex(index);
 		_dragging.startPos = e->globalPos();
 		grabMouse();
@@ -2014,6 +2442,14 @@ void InnerWidget::mousePressEvent(QMouseEvent *e) {
 }
 
 void InnerWidget::mouseMoveEvent(QMouseEvent *e) {
+	if (_stroke) {
+		if (e->buttons() & Qt::LeftButton) {
+			updateGiftStroke(e->globalPos());
+		} else {
+			endGiftStroke();
+		}
+		return;
+	}
 	if (_dragging.index < 0) {
 		updateSelected();
 		return;
@@ -2179,7 +2615,34 @@ void InnerWidget::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void InnerWidget::mouseReleaseEvent(QMouseEvent *e) {
-	const auto pressedIndex = base::take(_pressedIndex);
+	if (e->button() != Qt::LeftButton || _pressedIndex < 0) {
+		return;
+	}
+	if (_stroke) {
+		updateGiftStroke(e->globalPos());
+		if (!_stroke) {
+			return;
+		}
+		const auto index = giftFromGlobalPos(e->globalPos());
+		const auto click = !_stroke->active
+			&& index >= 0
+			&& index == _pressedIndex;
+		const auto selected = _stroke->selecting;
+		endGiftStroke();
+		if (click) {
+			const auto key = KeyForGift((*_list)[index].gift);
+			if (selectingGifts()) {
+				selectGift(key, selected);
+				updateSelectionBar();
+			} else if (e->modifiers() & Qt::ControlModifier) {
+				startGiftSelection(key);
+			} else {
+				showGift(index);
+			}
+		}
+		return;
+	}
+	const auto pressedIndex = std::exchange(_pressedIndex, -1);
 	if (mouseGrabber() == this) {
 		releaseMouse();
 	}
@@ -2263,7 +2726,7 @@ void InnerWidget::mouseReleaseEvent(QMouseEvent *e) {
 		_dragging = {};
 		_shiftAnimations.clear();
 		_draggedView = nullptr;
-		if (pressedIndex >= 0 && index == pressedIndex) {
+		if (pressedIndex >= 0 && index == pressedIndex && !selectingGifts()) {
 			showGift(index);
 		}
 		refreshButtons();
@@ -2289,8 +2752,9 @@ int InnerWidget::giftFromGlobalPos(const QPoint &p) const {
 	const auto vskip = (_collectionsTabs && !_collectionsTabs->isHidden())
 		? (padding.top() + _collectionsTabs->height() + padding.top())
 		: padding.bottom();
+	const auto rowHeight = _single.height() + st::giftBoxGiftSkip.y();
 	const auto row = (l.y() >= vskip)
-		? ((l.y() - vskip) / (_single.height() + st::giftBoxGiftSkip.y()))
+		? ((l.y() - vskip) / rowHeight)
 		: -1;
 	const auto available = width() - padding.left() - padding.right();
 	const auto skipw = st::giftBoxGiftSkip.x();
@@ -2300,6 +2764,11 @@ int InnerWidget::giftFromGlobalPos(const QPoint &p) const {
 		? ((l.x() - left) / (_single.width() + skipw))
 		: -1;
 	if (row >= 0 && col >= 0 && col < _perRow) {
+		if (!_dragging.enabled
+			&& (((l.x() - left) % (_single.width() + skipw)) >= _single.width()
+				|| ((l.y() - vskip) % rowHeight) >= _single.height())) {
+			return -1;
+		}
 		const auto result = row * _perRow + col;
 		return (result < _list->size()) ? result : -1;
 	}
@@ -2387,7 +2856,17 @@ void InnerWidget::reorderCollections(
 	flushCollectionReorder();
 }
 
+bool InnerWidget::eventHook(QEvent *e) {
+	if (_stroke && (e->type() == QEvent::UngrabMouse
+			|| e->type() == QEvent::Hide
+			|| e->type() == QEvent::WindowDeactivate)) {
+		endGiftStroke();
+	}
+	return BoxContentDivider::eventHook(e);
+}
+
 void InnerWidget::focusOutEvent(QFocusEvent *e) {
+	endGiftStroke();
 	if (_dragging.enabled) {
 		cancelDragging();
 	}
@@ -2395,6 +2874,7 @@ void InnerWidget::focusOutEvent(QFocusEvent *e) {
 }
 
 void InnerWidget::cancelDragging() {
+	endGiftStroke();
 	if (mouseGrabber() == this) {
 		releaseMouse();
 	}
@@ -2409,6 +2889,25 @@ void InnerWidget::cancelDragging() {
 }
 
 void InnerWidget::updateScrollCallback() {
+	if (_stroke && _stroke->active) {
+		const auto delta = deltaFromEdge();
+		if (!delta || !(QApplication::mouseButtons() & Qt::LeftButton)) {
+			_scrollAnimation.stop();
+			return;
+		}
+		const auto before = _visibleFrom;
+		if (_scroll) {
+			_scroll->scrollToY(_scroll->scrollTop() + delta);
+		} else if (_scrollRequest) {
+			_scrollRequest(std::max(0, before + delta), -1);
+		}
+		if (_visibleFrom == before) {
+			_scrollAnimation.stop();
+		} else {
+			updateGiftStroke(QCursor::pos());
+		}
+		return;
+	}
 	if (!_scroll) {
 		return;
 	}
@@ -2424,13 +2923,31 @@ void InnerWidget::updateScrollCallback() {
 
 void InnerWidget::checkForScrollAnimation() {
 	const auto delta = deltaFromEdge();
-	if (!_scroll || !delta || _scrollAnimation.animating()) {
+	if (!delta || _scrollAnimation.animating()) {
 		return;
 	}
 	_scrollAnimation.start();
 }
 
 int InnerWidget::deltaFromEdge() {
+	if (_stroke && _stroke->active) {
+		const auto point = mapFromGlobal(QCursor::pos());
+		if (point.x() < 0 || point.x() >= width()) {
+			return 0;
+		}
+		const auto zone = std::min(st::infoTopBarHeight,
+			(_selectionBar->y() - _visibleFrom) / 3);
+		const auto step = [=](int distance) {
+			return std::max(1, int(std::min(zone * 2, zone - distance) * kScrollFactor));
+		};
+		if (zone > 0 && point.y() < _visibleFrom + zone && _visibleFrom > 0) {
+			return -step(point.y() - _visibleFrom);
+		}
+		if (zone > 0 && point.y() >= _selectionBar->y() - zone && _visibleTill < height()) {
+			return step(_selectionBar->y() - point.y());
+		}
+		return 0;
+	}
 	if (!_dragging.enabled || _dragging.index < 0 || !_scroll) {
 		return 0;
 	}
@@ -2495,7 +3012,8 @@ InlineGifts MakePeerGiftsInner(
 		QWidget *parent,
 		not_null<Window::SessionController*> window,
 		not_null<PeerData*> peer,
-		rpl::producer<Descriptor> descriptor) {
+		rpl::producer<Descriptor> descriptor,
+		Fn<void(int, int)> scrollRequest) {
 	auto widget = object_ptr<InnerWidget>(
 		parent,
 		window,
@@ -2503,6 +3021,7 @@ InlineGifts MakePeerGiftsInner(
 		std::move(descriptor),
 		nullptr);
 	const auto raw = widget.data();
+	raw->setScrollRequest(std::move(scrollRequest));
 	return {
 		.widget = std::move(widget),
 		.fillMenu = [raw](const Ui::Menu::MenuCallback &addAction) {

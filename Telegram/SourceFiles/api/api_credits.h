@@ -124,6 +124,13 @@ void EditCreditsSubscription(
 	Fn<void()> done,
 	Fn<void(QString)> fail);
 
+void SetStarGiftSaved(
+	not_null<Main::Session*> session,
+	Data::SavedStarGiftId id,
+	bool save,
+	Fn<void()> done,
+	Fn<void(const MTP::Error&)> fail);
+
 [[nodiscard]] MTPInputSavedStarGift InputSavedStarGiftId(
 	const Data::SavedStarGiftId &id,
 	const std::shared_ptr<Data::UniqueGift> &unique = nullptr);

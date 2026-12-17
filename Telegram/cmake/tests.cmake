@@ -4,6 +4,19 @@
 # For license and copyright information please follow this link:
 # https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
+add_executable(test_gift_selection)
+init_target(test_gift_selection "(tests)")
+
+target_include_directories(test_gift_selection PRIVATE ${src_loc})
+nice_target_sources(test_gift_selection ${src_loc}
+PRIVATE
+    info/peer_gifts/info_peer_gifts_selection.h
+    tests/test_gift_selection.cpp
+)
+
+target_link_libraries(test_gift_selection PRIVATE desktop-app::external_qt)
+add_dependencies(Telegram test_gift_selection)
+
 add_executable(test_stories_content)
 init_target(test_stories_content "(tests)")
 

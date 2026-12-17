@@ -401,6 +401,30 @@ void EditCreditsSubscription(
 	)).done(done).fail([=](const MTP::Error &e) { fail(e.type()); }).send();
 }
 
+void SetStarGiftSaved(
+		not_null<Main::Session*> session,
+		Data::SavedStarGiftId id,
+		bool save,
+		Fn<void()> done,
+		Fn<void(const MTP::Error&)> fail) {
+	using Flag = MTPpayments_SaveStarGift::Flag;
+	session->api().request(MTPpayments_SaveStarGift(
+		MTP_flags(save ? Flag(0) : Flag::f_unsave),
+		InputSavedStarGiftId(id)
+	)).done([=](const MTPBool &result) {
+		if (!mtpIsTrue(result)) {
+			fail(MTP::Error::Local(u"GIFT_SAVE_FAILED"_q, QString()));
+			return;
+		}
+		using Action = Data::GiftUpdate::Action;
+		session->data().notifyGiftUpdate({
+			.id = id,
+			.action = save ? Action::Save : Action::Unsave,
+		});
+		done();
+	}).fail(fail).handleFloodErrors().send();
+}
+
 MTPInputSavedStarGift InputSavedStarGiftId(
 		const Data::SavedStarGiftId &id,
 		const std::shared_ptr<Data::UniqueGift> &unique) {
