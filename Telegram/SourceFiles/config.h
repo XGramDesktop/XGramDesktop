@@ -42,7 +42,9 @@ inline const char *cGUIDStr() {
 	return gGuidStr;
 }
 
-#if defined TDESKTOP_API_ID && defined TDESKTOP_API_HASH
+#ifdef XGRAM_LOCAL_API
+#include "platform/win/xgram_api_win.h"
+#elif defined TDESKTOP_API_ID && defined TDESKTOP_API_HASH
 
 constexpr auto ApiId = TDESKTOP_API_ID;
 constexpr auto ApiHash = QT_STRINGIFY(TDESKTOP_API_HASH);
