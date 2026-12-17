@@ -6743,10 +6743,10 @@ index b692e0af6cf3a6e06a55c536cae9cbcc57a9e945..217159fd7503c9b0ca5afc037cc24596
  "NSLocationAlwaysUsageDescription" = "친구에게 회원님의 위치를 전송할 경우 위치를 지도에 표시하기 위해 텔레그램이 위치 정보에 접근할 수 있어야 합니다. 애플워치에 위치 전송을 위해서도 필요합니다.";
 diff --git a/build-system/xgram/ArchiveMediaChecks.swift b/build-system/xgram/ArchiveMediaChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..190a287ce23bbaba9168f112561d0296c9c2d009
+index 0000000000000000000000000000000000000000..c845643e80de2f0696d1afc1d98924e7234ee8a1
 --- /dev/null
 +++ b/build-system/xgram/ArchiveMediaChecks.swift
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,111 @@
 +import CoreGraphics
 +import Foundation
 +import SwiftSignalKit
@@ -6769,7 +6769,51 @@ index 0000000000000000000000000000000000000000..190a287ce23bbaba9168f112561d0296
 +        precondition(received == 1, "Completion overtook decoding for \(name)")
 +    }
 +
++    private static func checkBubbleLayout() {
++        var count = 0
++        for width: CGFloat in [100, 152, 215, 284, 320, 520] {
++            for font: CGFloat in [14, 17, 23, 30] {
++                let author = CGSize(width: min(125, width), height: font)
++                let badge = CGSize(width: min(width, ceil(font * 4.5)), height: ceil(font * 0.8))
++                let body = CGSize(width: width, height: font * 5)
++                let limit = width - badge.width - 6
++                let lines: [CGFloat?] = [nil, 1, max(0, limit), max(1, limit + 1), width]
++                for last in lines {
++                    let row = XGramArchiveContentLayout(width: width, author: author, media: .zero, mediaExtension: 0, alignMediaRight: false, canOverlay: false, body: body, lastLine: last, badge: badge, minimumWidth: 12)
++                    precondition(row.size.width <= width && row.text.minY >= author.height)
++                    precondition(row.status.minX >= 0 && row.status.maxX <= row.size.width)
++                    precondition(row.status.maxY <= row.size.height)
++                    if let last, last <= limit {
++                        precondition(row.inline && row.status.minX >= last + 6 && row.status.maxY == row.text.maxY)
++                    } else {
++                        precondition(!row.inline && row.status.minY >= row.text.maxY + 2)
++                    }
++                    count += 1
++                }
++                for mediaHeight: CGFloat in [74, 90, 212, 380] {
++                    for outgoing in [true, false] {
++                        let media = CGSize(width: width + 18, height: mediaHeight)
++                        let row = XGramArchiveContentLayout(width: width, author: author, media: media, mediaExtension: 9, alignMediaRight: outgoing, canOverlay: true, body: .zero, lastLine: nil, badge: badge, minimumWidth: 12)
++                        precondition(row.attachment.minY > author.height && row.size.width == width)
++                        precondition(row.status.maxY <= row.size.height && row.status.minX >= row.attachment.minX)
++                        if row.overlaysMedia {
++                            precondition(row.status.minY > row.attachment.midY + 19)
++                            precondition(row.status.maxX <= row.attachment.maxX - 6 && row.status.maxY <= row.attachment.maxY - 6)
++                        } else {
++                            precondition(row.status.minY > row.attachment.maxY)
++                        }
++                        let caption = XGramArchiveContentLayout(width: width, author: .zero, media: media, mediaExtension: 9, alignMediaRight: outgoing, canOverlay: false, body: body, lastLine: width, badge: badge, minimumWidth: 12)
++                        precondition(caption.text.minY > caption.attachment.maxY && caption.status.minY > caption.text.maxY)
++                        count += 2
++                    }
++                }
++            }
++        }
++        print("Archive bubble layout checks passed: \(count) cases")
++    }
++
 +    static func main() throws {
++        checkBubbleLayout()
 +        for incoming in [true, false] {
 +            let limit: CGFloat = incoming ? 45.0 : 60.0
 +            func drag(_ x: CGFloat) -> XGramArchiveReplyDrag {
@@ -11302,10 +11346,10 @@ index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..ffdfa863895a363c0b2f59e008171b53acd29ed7
+index 0000000000000000000000000000000000000000..58518394807deb13449031e339a41c4b9d3f05eb
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,352 @@
 +import AccountContext
 +import AlertUI
 +import Display
@@ -11517,6 +11561,7 @@ index 0000000000000000000000000000000000000000..ffdfa863895a363c0b2f59e008171b53
 +private enum XGramArchiveBrowserAction {
 +    case search(String)
 +    case finishSearch
++    case clear
 +    case open(XGramArchivedMessage)
 +}
 +
@@ -11537,11 +11582,26 @@ index 0000000000000000000000000000000000000000..ffdfa863895a363c0b2f59e008171b53
 +    func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
 +        let run = arguments as! (XGramArchiveBrowserAction) -> Void
 +        if let message = self.message {
++            // Both disclosure detail slots start directly below the title. Give the
++            // entire caption to one text layout so preview and date wrap together.
++            let baseSize = presentationData.fontSize.itemListBaseFontSize
++            let caption = NSMutableAttributedString(string: "")
++            let preview = self.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
++            if !preview.isEmpty {
++                caption.append(NSAttributedString(string: preview, font: Font.regular(floor(baseSize * 15.0 / 17.0)), textColor: presentationData.theme.list.itemPrimaryTextColor))
++            }
++            if let detail = self.detail, !detail.isEmpty {
++                caption.append(NSAttributedString(string: (caption.length == 0 ? "" : "\n") + detail, font: Font.regular(floor(baseSize * 14.0 / 17.0)), textColor: presentationData.theme.list.itemSecondaryTextColor))
++            }
 +            return ItemListDisclosureItem(
-+                presentationData: presentationData, systemStyle: .glass, title: self.title,
-+                label: self.subtitle, labelStyle: .detailText, additionalDetailLabel: self.detail,
++                presentationData: presentationData, systemStyle: .glass, title: self.title, titleFont: .bold,
++                label: caption.string, attributedLabel: caption, labelStyle: .multilineDetailText,
 +                sectionId: self.section, style: .blocks, action: { run(.open(message)) }
 +            )
++        } else if self.stableId == "archiveHeader" {
++            return ItemListSectionHeaderItem(presentationData: presentationData, text: self.title, multiline: true, sectionId: self.section)
++        } else if self.stableId == "clear" {
++            return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: self.title, kind: .destructive, alignment: .natural, sectionId: self.section, style: .blocks, action: { run(.clear) })
 +        } else if self.stableId == "query" {
 +            return ItemListSingleLineInputItem(
 +                presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(string: ""),
@@ -11559,12 +11619,15 @@ index 0000000000000000000000000000000000000000..ffdfa863895a363c0b2f59e008171b53
 +    weak var owner: ItemListController?
 +    let query = ValuePromise<String>("", ignoreRepeated: true)
 +    let tab = ValuePromise<Int>(peerId == nil ? 0 : 1, ignoreRepeated: true)
++    var clearVisible: (() -> Void)?
 +    let run: (XGramArchiveBrowserAction) -> Void = { action in
 +        switch action {
 +        case let .search(value):
 +            query.set(value)
 +        case .finishSearch:
 +            owner?.view.endEditing(true)
++        case .clear:
++            clearVisible?()
 +        case let .open(message):
 +            owner?.view.endEditing(true)
 +            owner?.push(xgramArchiveMessageController(context: context, message: message))
@@ -11588,7 +11651,10 @@ index 0000000000000000000000000000000000000000..ffdfa863895a363c0b2f59e008171b53
 +        let matches = archive.matchingEntries(peerId: peerId, threadId: threadId, kind: kind, query: search)
 +        let totalBytes = matches.reduce(0) { $0 + ($1.attachment?.byteCount ?? 0) }
 +        let size = ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file)
-+        var entries = [XGramArchiveBrowserEntry(section: 0, position: 0, stableId: "query", title: ru ? "Текст, чат, автор или файл" : "Text, chat, author or file", subtitle: search)]
++        var entries = [
++            XGramArchiveBrowserEntry(section: 0, position: -1, stableId: "archiveHeader", title: title),
++            XGramArchiveBrowserEntry(section: 0, position: 0, stableId: "query", title: ru ? "Текст, чат, автор или файл" : "Text, chat, author or file", subtitle: search)
++        ]
 +        let summary: String
 +        if archive.entries == nil {
 +            summary = ru ? "Ключ архива недоступен. Разблокируйте устройство и откройте архив снова." : "The archive key is unavailable. Unlock the device and reopen the archive."
@@ -11601,7 +11667,10 @@ index 0000000000000000000000000000000000000000..ffdfa863895a363c0b2f59e008171b53
 +        } else {
 +            summary = ru ? "Записей — \(matches.count)  ·  Вложения — \(size)" : "Records — \(matches.count)  ·  Attachments — \(size)"
 +        }
-+        entries.append(XGramArchiveBrowserEntry(section: 0, position: 1, stableId: "summary", title: summary))
++        if !matches.isEmpty {
++            entries.append(XGramArchiveBrowserEntry(section: 0, position: 1, stableId: "clear", title: ru ? "Очистить (\(matches.count))" : "Clear (\(matches.count))"))
++        }
++        entries.append(XGramArchiveBrowserEntry(section: 0, position: 2, stableId: "summary", title: summary))
 +        let formatter = DateFormatter()
 +        formatter.locale = Locale(identifier: presentation.strings.baseLanguageCode)
 +        formatter.dateStyle = .short
@@ -11615,12 +11684,12 @@ index 0000000000000000000000000000000000000000..ffdfa863895a363c0b2f59e008171b53
 +            entries.append(XGramArchiveBrowserEntry(section: 1, position: position, stableId: message.id.uuidString, title: name, subtitle: preview, detail: detail, message: message))
 +        }
 +        let ids = Set(matches.map(\.id))
-+        let clear = ItemListNavigationButton(content: .text(ru ? "Очистить" : "Clear"), style: .regular, enabled: !ids.isEmpty, action: {
-+            guard let owner else { return }
++        clearVisible = {
++            guard let owner, !ids.isEmpty else { return }
 +            let scope = [title, tabs[index], search].filter { !$0.isEmpty }.joined(separator: " · ")
 +            xgramConfirmArchiveRemoval(context: context, owner: owner, ids: ids, scope: scope, closeDetail: false)
-+        })
-+        let navigation = ItemListControllerState(presentationData: data, title: .textWithTabs(title, tabs, index), leftNavigationButton: nil, rightNavigationButton: clear, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
++        }
++        let navigation = ItemListControllerState(presentationData: data, title: .sectionControl(tabs, index), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
 +        let list = ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled)
 +        return (navigation, (list, run))
 +    }
@@ -15982,61 +16051,78 @@ index ac7f54bb5b27e3e1cc6cdcfd22fc35ad35912eae..5b17fa5a90e1ebe35a5e3b41b66688a0
                          } else {
                              contentType = .greeting
 diff --git a/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift b/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift
-index f703e613ff770e2dc6d9a15fc1f3198ec11c20ab..53606ccc194ff37f187d02e4b4891d98c6218438 100644
+index f703e613ff770e2dc6d9a15fc1f3198ec11c20ab..98a87437d288a7f93a0d5e5c55b35dd3e66f1e24 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatHistoryEntry/Sources/ChatHistoryEntry.swift
-@@ -67,6 +67,7 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+@@ -61,12 +61,24 @@ public enum ChatInfoData: Equatable {
+     case newThreadInfo
+ }
+ 
++/// Presentation only. Recompute the run after filtering, without persisting it in the archive.
++public struct XGramArchiveBubbleContext: Equatable {
++    public let channel: EnginePeer?
++    public var joinsAbove = false
++    public var joinsBelow = false
++
++    public init(channel: EnginePeer?) {
++        self.channel = channel
++    }
++}
++
+ public enum ChatHistoryEntry: Identifiable, Comparable {
+     case MessageEntry(EngineRawMessage, ChatPresentationData, Bool, EngineMessageHistoryEntryLocation?, ChatHistoryMessageSelection, ChatMessageEntryAttributes)
+     case MessageGroupEntry(Int64, [(EngineRawMessage, Bool, ChatHistoryMessageSelection, ChatMessageEntryAttributes, EngineMessageHistoryEntryLocation?)], ChatPresentationData)
      case UnreadEntry(EngineMessage.Index, ChatPresentationData)
      case ReplyCountEntry(EngineMessage.Index, Bool, Int, ChatPresentationData)
      case ChatInfoEntry(ChatInfoData, ChatPresentationData)
-+    case XGramArchivedDeletedEntry(XGramArchivedMessage, EngineMessage.Index, ChatPresentationData)
++    case XGramArchivedDeletedEntry(XGramArchivedMessage, EngineMessage.Index, ChatPresentationData, XGramArchiveBubbleContext)
      
      public var stableId: UInt64 {
          switch self {
-@@ -90,6 +91,9 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+@@ -90,6 +102,9 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
              return UInt64(4) << 40
          case .ReplyCountEntry:
              return UInt64(5) << 40
-+        case let .XGramArchivedDeletedEntry(_, index, _):
++        case let .XGramArchivedDeletedEntry(_, index, _, _):
 +            // Album entry ids always set bit 41. Keep it clear in the archive's id range.
 +            return (UInt64(8) << 40) | UInt64(UInt32(bitPattern: index.id.id))
          case let .ChatInfoEntry(infoData, _):
              switch infoData {
              case .newThreadInfo:
-@@ -110,6 +114,8 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+@@ -110,6 +125,8 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
              return index
          case let .ReplyCountEntry(index, _, _, _):
              return index
-+        case let .XGramArchivedDeletedEntry(_, index, _):
++        case let .XGramArchivedDeletedEntry(_, index, _, _):
 +            return index
          case let .ChatInfoEntry(infoData, _):
              switch infoData {
              case .newThreadInfo:
-@@ -130,6 +136,8 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+@@ -130,6 +147,8 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
                  return index
              case let .ReplyCountEntry(index, _, _, _):
                  return index
-+        case let .XGramArchivedDeletedEntry(_, index, _):
-+            return index
++            case let .XGramArchivedDeletedEntry(_, index, _, _):
++                return index
              case let .ChatInfoEntry(infoData, _):
                  switch infoData {
                  case .newThreadInfo:
-@@ -146,6 +154,8 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+@@ -146,6 +165,8 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
              return message.timestamp
          case let .MessageGroupEntry(_, messages, _):
              return messages[0].0.timestamp
-+        case let .XGramArchivedDeletedEntry(_, index, _):
++        case let .XGramArchivedDeletedEntry(_, index, _, _):
 +            return index.timestamp
          default:
              return nil
          }
-@@ -309,6 +319,11 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
+@@ -309,6 +330,11 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
                  } else {
                      return false
                  }
-+            case let .XGramArchivedDeletedEntry(lhsMessage, lhsIndex, lhsPresentation):
-+                if case let .XGramArchivedDeletedEntry(rhsMessage, rhsIndex, rhsPresentation) = rhs {
-+                    return lhsMessage == rhsMessage && lhsIndex == rhsIndex && lhsPresentation === rhsPresentation
++            case let .XGramArchivedDeletedEntry(lhsMessage, lhsIndex, lhsPresentation, lhsBubble):
++                if case let .XGramArchivedDeletedEntry(rhsMessage, rhsIndex, rhsPresentation, rhsBubble) = rhs {
++                    return lhsMessage == rhsMessage && lhsIndex == rhsIndex && lhsPresentation === rhsPresentation && lhsBubble == rhsBubble
 +                }
 +                return false
          }
@@ -20257,10 +20343,10 @@ index 0000000000000000000000000000000000000000..b72293cd44240441dbbef5e8698f1ee0
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift b/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e105581bf5e6b85a2383682018fd6d52cb65f700
+index 0000000000000000000000000000000000000000..809b1a19f77104a7dfdf5990455554aac92ec3ca
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,111 @@
 +import AVFoundation
 +import CoreGraphics
 +import Foundation
@@ -20324,14 +20410,53 @@ index 0000000000000000000000000000000000000000..e105581bf5e6b85a2383682018fd6d52
 +    }
 +}
 +
-+func xgramArchiveMediaSize(contentWidth: CGFloat, dimensions: CGSize?, isRoundVideo: Bool) -> CGSize {
++func xgramArchiveMediaSize(contentWidth: CGFloat, dimensions: CGSize?, isRoundVideo: Bool, maximumSize: CGSize = CGSize(width: 260.0, height: 320.0)) -> CGSize {
 +    if isRoundVideo {
 +        let side = min(contentWidth, 212.0)
 +        return CGSize(width: side, height: side)
 +    }
-+    let width = min(contentWidth, 260.0)
++    let width = min(contentWidth, maximumSize.width)
 +    let ratio = dimensions.map { $0.height / $0.width } ?? 0.72
-+    return CGSize(width: width, height: min(320.0, max(44.0, floor(width * ratio))))
++    return CGSize(width: width, height: min(maximumSize.height, max(74.0, floor(width * ratio))))
++}
++
++/// Frames relative to the bubble's text column. The status includes the icon and
++/// any pill padding. The media can extend out to the smaller image insets.
++struct XGramArchiveContentLayout {
++    let size: CGSize
++    let attachment: CGRect
++    let text: CGRect
++    let status: CGRect
++    let overlaysMedia: Bool
++    let inline: Bool
++
++    init(width: CGFloat, author: CGSize, media: CGSize, mediaExtension: CGFloat, alignMediaRight: Bool, canOverlay: Bool, body: CGSize, lastLine: CGFloat?, badge: CGSize, minimumWidth: CGFloat) {
++        let gap: CGFloat = 6.0
++        let inlineWidth = ceil(lastLine ?? width) + gap + badge.width
++        let inline = body.height >= badge.height && lastLine != nil && inlineWidth <= width
++        let innerWidth = max(minimumWidth, author.width, media.width - mediaExtension * 2.0, body.width, inline ? inlineWidth : badge.width)
++        let mediaX = alignMediaRight ? innerWidth + mediaExtension - media.width : -mediaExtension
++        var y: CGFloat = author.height > 0.0 ? author.height + 2.0 : 0.0
++        self.attachment = CGRect(x: mediaX, y: y, width: media.width, height: media.height)
++        if media.height > 0.0 {
++            y += media.height + (body.height > 0.0 ? gap : 0.0)
++        }
++        self.text = CGRect(origin: CGPoint(x: 0.0, y: y), size: body)
++        y += body.height
++        // The middle 38 points belong to the play button or progress indicator.
++        // A short panorama must put the date on its own line.
++        let overlay = canOverlay && body.height == 0.0 && media.width >= badge.width + 2.0 * gap
++            && media.height >= 38.0 + 2.0 * (badge.height + gap + 2.0)
++        if overlay {
++            self.status = CGRect(x: mediaX + media.width - badge.width - gap, y: y - badge.height - gap, width: badge.width, height: badge.height)
++        } else {
++            if !inline { y += (y > 0.0 ? 2.0 : 0.0) + badge.height }
++            self.status = CGRect(x: innerWidth - badge.width, y: y - badge.height, width: badge.width, height: badge.height)
++        }
++        self.inline = inline
++        self.overlaysMedia = overlay
++        self.size = CGSize(width: innerWidth, height: y)
++    }
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedAttachmentPreview.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedAttachmentPreview.swift
 new file mode 100644
@@ -20455,10 +20580,10 @@ index 0000000000000000000000000000000000000000..f3f48935920987a9fb020dc1260e3e33
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd33f1c491e
+index 0000000000000000000000000000000000000000..b7b0c3e43defce0edcf7f09309ede2b0712ecc9d
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
-@@ -0,0 +1,815 @@
+@@ -0,0 +1,926 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -20466,17 +20591,20 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +import AsyncDisplayKit
 +import AvatarNode
 +import ChatControllerInteraction
++import ChatHistoryEntry
 +import ChatInterfaceState
 +import ChatMessageBackground
 +import ChatMessageItem
 +import ChatMessageItemCommon
 +import ChatMessageItemImpl
++import ChatMessageItemView
 +import ChatPresentationInterfaceState
 +import ChatMessageSwipeToReplyNode
 +import ChatSwipeToReplyRecognizer
 +import ContextUI
 +import Display
 +import ItemListUI
++import LocalizedPeerData
 +import SettingsUI
 +import SwiftSignalKit
 +import TelegramCore
@@ -20535,12 +20663,38 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +    }
 +}
 +
++func xgramArchiveCanGroup(_ upper: XGramArchivedMessage, _ lower: XGramArchivedMessage) -> Bool {
++    guard let a = upper.source, let b = lower.source,
++          a.index.id.peerId == b.index.id.peerId, a.threadId == b.threadId,
++          a.wasIncoming == b.wasIncoming, upper.author == lower.author,
++          !a.wasIncoming || upper.author?.isEmpty == false,
++          abs(Int64(a.index.timestamp) - Int64(b.index.timestamp)) < Int64(chatMessageBubblelessRunInterval) else { return false }
++    for attachment in [upper.attachment, lower.attachment].compactMap({ $0 }) {
++        if attachment.video == .round || XGramArchivedAttachmentKind(attachment: attachment).isSticker {
++            return false
++        }
++    }
++    return true
++}
++
 +final class XGramDeletedMessageItem: ListViewItem, ChatHistoryItemWithHeaders {
 +    let message: XGramArchivedMessage
 +    let presentationData: ChatPresentationData
 +    let header: ChatMessageDateHeader
 +    let timestamp: Int32
 +    let showsGroupAuthor: Bool
++    let bubble: XGramArchiveBubbleContext
++    let isChannelPost: Bool
++    let hidesAuthorHeader: Bool
++    let lineSpacing: CGFloat
++    var incoming: Bool { self.isChannelPost || (self.message.source?.wasIncoming ?? true) }
++    var authorName: String? {
++        guard self.incoming, !self.hidesAuthorHeader else { return nil }
++        if self.isChannelPost {
++            return self.bubble.channel?.displayTitle(strings: self.presentationData.strings, displayOrder: self.presentationData.nameDisplayOrder) ?? self.message.chatTitle
++        }
++        return self.showsGroupAuthor ? self.message.author : nil
++    }
 +    private let context: AccountContext
 +    fileprivate let controllerInteraction: ChatControllerInteraction
 +
@@ -20548,14 +20702,43 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +    var neighborDescriptor: AnyEquatable { AnyEquatable(ChatHistoryItemNeighbor.archivedMessage(dateHeaderId: self.header.id)) }
 +    var selectable: Bool { false }
 +
-+    init(message: XGramArchivedMessage, index: EngineMessage.Index, presentationData: ChatPresentationData, context: AccountContext, controllerInteraction: ChatControllerInteraction, showsGroupAuthor: Bool) {
++    init(message: XGramArchivedMessage, index: EngineMessage.Index, presentationData: ChatPresentationData, context: AccountContext, controllerInteraction: ChatControllerInteraction, showsGroupAuthor: Bool, bubble: XGramArchiveBubbleContext, associatedData: ChatMessageItemAssociatedData) {
 +        self.message = message
 +        self.presentationData = presentationData
 +        self.context = context
 +        self.controllerInteraction = controllerInteraction
 +        self.timestamp = index.timestamp
 +        self.showsGroupAuthor = showsGroupAuthor
++        self.bubble = bubble
++        self.isChannelPost = bubble.channel != nil || (!showsGroupAuthor && associatedData.automaticDownloadPeerType == .channel)
++        self.hidesAuthorHeader = associatedData.hidesAuthorHeader
++        self.lineSpacing = associatedData.textLineSpacing ?? 0.12
 +        self.header = ChatMessageDateHeader(timestamp: index.timestamp, separableThreadId: nil, scheduled: false, displayHeader: nil, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context)
++    }
++
++    fileprivate func authorColor(fallback: UIColor) -> UIColor {
++        let theme = self.presentationData.theme.theme
++        let color: UIColor
++        switch self.bubble.channel?.nameColor {
++        case let .preset(value):
++            color = self.context.peerNameColors.get(value, dark: theme.overallDarkAppearance).main
++        case let .collectible(value):
++            color = value.peerNameColors(dark: theme.overallDarkAppearance).main
++        default:
++            return fallback
++        }
++        switch theme.name {
++        case .builtin(.nightAccent), .builtin(.night):
++            var hue: CGFloat = 0.0
++            var saturation: CGFloat = 0.0
++            var brightness: CGFloat = 0.0
++            if color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil) {
++                return UIColor(hue: hue, saturation: saturation * 0.7, brightness: min(1.0, brightness * 1.2), alpha: 1.0)
++            }
++        default:
++            break
++        }
++        return color
 +    }
 +
 +    func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
@@ -20777,7 +20960,7 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +
 +    @objc private func swipeToReply(_ recognizer: ChatSwipeToReplyRecognizer) {
 +        guard let item = self.item else { return }
-+        let incoming = item.message.source?.wasIncoming ?? true
++        let incoming = item.incoming
 +        let drag = XGramArchiveReplyDrag(translation: recognizer.translation(in: self.view).x, incoming: incoming)
 +        switch recognizer.state {
 +        case .began:
@@ -21030,7 +21213,7 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +        self.attachmentButton.isHidden = false
 +        self.accessibilityTraits = .button
 +        let presentation = item.presentationData
-+        let author = (item.message.source?.wasIncoming ?? true) && item.showsGroupAuthor ? item.message.author : nil
++        let author = item.authorName
 +        let attachmentLabel = unavailable ? xgramArchiveUnavailableLabel(presentation.strings) : attachment?.fileName
 +        let ru = xgramArchiveRussian(presentation.strings)
 +        let deleted = item.message.isViewOnce ? (ru ? "Одноразовое медиа" : "View-once media") : (ru ? "Удалено" : "Deleted")
@@ -21053,17 +21236,23 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +        let makeUnavailableLayout = TextNode.asyncLayout(self.unavailableNode)
 +        let makeAttachmentNameLayout = TextNode.asyncLayout(self.attachmentNameNode)
 +        return { [weak self] item, params, neighbors in
-+            let isIncoming = item.message.source?.wasIncoming ?? true
++            let isIncoming = item.incoming
 +            let presentation = item.presentationData
 +            let theme = presentation.theme.theme
 +            let colors = isIncoming ? theme.chat.message.incoming : theme.chat.message.outgoing
 +            let bubbleStyle = presentation.chatBubbleCorners
-+            let constants: ChatMessageItemLayoutConstants = params.width > 500.0 ? .regular : .compact
-+            let author = isIncoming && item.showsGroupAuthor ? item.message.author : nil
-+            let avatarInset = author == nil ? 0.0 : constants.avatarInset
-+            let availableWidth = max(1.0, params.width - params.leftInset - params.rightInset - avatarInset)
-+            let insets = constants.text.bubbleInsets
-+            let contentWidth = max(1.0, min(440.0, floor(availableWidth * 0.85)) - insets.left - insets.right)
++            let constants = chatMessageItemLayoutConstants((.compact, .regular), params: params, presentationData: presentation)
++            let adjacent = ChatHistoryItemNeighbors(neighbors)
++            let above = item.controllerInteraction.chatIsRotated ? adjacent.next : adjacent.previous
++            let below = item.controllerInteraction.chatIsRotated ? adjacent.previous : adjacent.next
++            let dateAtTop = !chatItemsHaveCommonDateHeader(item.header.id, above)
++            let joinsAbove = item.bubble.joinsAbove && !dateAtTop
++            let joinsBelow = item.bubble.joinsBelow && chatItemsHaveCommonDateHeader(item.header.id, below)
++            let merge = ChatMessageBackgroundMergeType(top: joinsAbove, bottom: joinsBelow, side: false)
++            let author = joinsAbove ? nil : item.authorName
++            let hasAvatar = !item.isChannelPost && item.showsGroupAuthor && item.incoming && item.message.author != nil
++            let avatarInset = hasAvatar ? constants.avatarInset : 0.0
++            let baseWidth = max(1.0, params.width - params.leftInset - params.rightInset)
 +            let attachment = item.message.attachment
 +            let attachmentKind = attachment.map { XGramArchivedAttachmentKind(attachment: $0) }
 +            let isSticker = attachmentKind?.isSticker == true
@@ -21071,8 +21260,29 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +            let isVisual = attachmentKind?.isVisual == true || attachment?.isThumbnail == true
 +            let hasVisualAttachment = isVisual && (attachment?.byteCount ?? 0) > 0
 +            let hasText = !item.message.text.isEmpty
++            let floatingMedia = (isSticker || isRoundVideo) && hasVisualAttachment && !hasText
++            let bubbleless = !bubbleStyle.bubbleMode && isIncoming
++            let drawsBubble = !bubbleless && !floatingMedia
++            let insets = bubbleless ? UIEdgeInsets.zero : constants.text.bubbleInsets
++            let tail = drawsBubble ? constants.bubble.contentInsets.left + constants.bubble.contentInsets.right : 0.0
++            let columnX: CGFloat
++            let contentWidth: CGFloat
++            if bubbleless {
++                let column = chatMessageBubblelessColumn(baseWidth: baseWidth, leftInset: params.leftInset, hasAvatarColumn: hasAvatar, inSelection: false, deliveryFailedInset: 0.0, hasSideButtons: item.isChannelPost, widthFill: constants.bubble.maximumWidthFill)
++                columnX = column.originX
++                contentWidth = max(1.0, column.width)
++            } else {
++                // Use the ordinary message column, including the space occupied by
++                // the incoming tail and the side button on a broadcast post.
++                let width = item.isChannelPost ? baseWidth - 45.0 : constants.bubble.maximumWidthFill.widthFor(baseWidth)
++                let maxContent = floor(width - 3.0 * constants.bubble.edgeInset - avatarInset - tail) - (item.isChannelPost ? 10.0 : 0.0)
++                columnX = params.leftInset + constants.bubble.edgeInset + avatarInset
++                contentWidth = max(1.0, maxContent - insets.left - insets.right)
++            }
++            let rectangularMedia = hasVisualAttachment && !isSticker && !isRoundVideo
++            let mediaExtension = rectangularMedia ? max(0.0, insets.left - constants.image.bubbleInsets.left) : 0.0
 +            let overlayStatus = hasVisualAttachment && !hasText
-+            let useStatusBackground = overlayStatus || isSticker || isRoundVideo
++            let useStatusBackground = overlayStatus
 +            let statusColor = useStatusBackground ? theme.chat.message.mediaDateAndStatusTextColor : colors.secondaryTextColor
 +            let timestamp = stringForMessageTimestamp(timestamp: item.timestamp, dateTimeFormat: presentation.dateTimeFormat, withSeconds: XGramAppearancePreferences.showMessageSeconds)
 +            let unavailableText = xgramArchiveUnavailableLabel(presentation.strings)
@@ -21081,18 +21291,36 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +                return TextNodeLayoutArguments(attributedString: NSAttributedString(string: value, font: font, textColor: color), backgroundColor: nil, maximumNumberOfLines: lines, truncationType: .end, constrainedSize: CGSize(width: max(1.0, width), height: .greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: .zero)
 +            }
 +
-+            let (authorLayout, applyAuthor) = makeAuthorLayout(textArguments(author ?? "", font: Font.semibold(14.0), color: colors.accentTextColor, width: contentWidth, lines: 1))
-+            let messageFont = bubbleStyle.bubbleMode ? presentation.messageFont : presentation.bubblelessIncomingBodyFont
-+            let (textLayout, applyText) = makeTextLayout(textArguments(item.message.text, font: messageFont, color: colors.primaryTextColor, width: contentWidth, lines: 0))
++            let baseFontSize = presentation.fontSize.baseDisplaySize
++            let authorFont = Font.semibold(floor(baseFontSize * 14.0 / 17.0))
++            let (authorLayout, applyAuthor) = makeAuthorLayout(textArguments(author ?? "", font: authorFont, color: item.authorColor(fallback: colors.accentTextColor), width: contentWidth, lines: 1))
++            let fonts = presentation.messageBodyFonts
++            let messageFont = fonts.body.regular
++            let textLength = item.message.text.utf16.count
++            let entities = (item.message.formatting ?? []).filter { entity in
++                // Without a live emoji file the original fallback glyph is the visible text.
++                if case .CustomEmoji = entity.type { return false }
++                return entity.range.lowerBound >= 0 && entity.range.upperBound <= textLength && !entity.range.isEmpty
++            }
++            let body = stringWithAppliedEntities(
++                item.message.text, entities: entities, strings: presentation.strings, dateTimeFormat: presentation.dateTimeFormat,
++                baseColor: colors.primaryTextColor, linkColor: colors.linkTextColor, baseQuoteTintColor: colors.accentTextColor,
++                baseFont: messageFont, linkFont: messageFont, boldFont: fonts.body.bold, italicFont: fonts.body.italic,
++                boldItalicFont: fonts.body.boldItalic, fixedFont: presentation.messageFixedFont, blockQuoteFont: presentation.messageBlockQuoteFont,
++                blockFonts: fonts.blockFonts, message: nil, adjustQuoteFontSize: true
++            )
++            let (textLayout, applyText) = makeTextLayout(TextNodeLayoutArguments(attributedString: body, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: contentWidth, height: .greatestFiniteMagnitude), lineSpacing: item.lineSpacing))
 +            let previewLabel = xgramArchiveRussian(presentation.strings) ? "Превью" : "Preview"
 +            let timeLabel = attachment?.isThumbnail == true ? "\(previewLabel) · \(timestamp)" : timestamp
-+            let (timeLayout, applyTime) = makeTimeLayout(textArguments(timeLabel, font: Font.regular(11.0), color: statusColor, width: contentWidth, lines: 1))
++            let dateFontSize = floor(baseFontSize * 11.0 / 17.0)
++            let iconWidth = dateFontSize
++            let paddingX: CGFloat = useStatusBackground ? 5.0 : 0.0
++            let paddingY: CGFloat = useStatusBackground ? 2.0 : 0.0
++            let timeWidth = contentWidth - paddingX * 2.0 - iconWidth - 3.0
++            let (timeLayout, applyTime) = makeTimeLayout(textArguments(timeLabel, font: Font.regular(dateFontSize), color: statusColor, width: timeWidth, lines: 1))
 +            let (unavailableLayout, applyUnavailable) = makeUnavailableLayout(textArguments(unavailableText, font: Font.regular(13.0), color: theme.chat.message.mediaDateAndStatusTextColor, width: contentWidth - 14.0, lines: 1))
 +            let (nameLayout, applyAttachmentName) = makeAttachmentNameLayout(textArguments(attachment?.fileName ?? "", font: Font.semibold(15.0), color: colors.fileTitleColor, width: contentWidth - 41.0, lines: 1))
-+            let iconWidth: CGFloat = 11.0
-+            let statusWidth = iconWidth + 3.0 + timeLayout.size.width
-+            let inlineStatus = hasText && textLayout.numberOfLines == 1 && textLayout.size.width + statusWidth + 7.0 <= contentWidth
-+            let textWidth = hasText ? textLayout.size.width + (inlineStatus ? statusWidth + 7.0 : 0.0) : 0.0
++            let badge = CGSize(width: iconWidth + 3.0 + timeLayout.size.width + paddingX * 2.0, height: max(iconWidth, timeLayout.size.height) + paddingY * 2.0)
 +            let attachmentSize: CGSize
 +            if hasVisualAttachment {
 +                let dimensions: CGSize?
@@ -21104,9 +21332,9 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +                if isSticker {
 +                    let side = min(contentWidth, 154.0)
 +                    let fitted = (dimensions ?? CGSize(width: 512.0, height: 512.0)).aspectFitted(CGSize(width: side, height: side))
-+                    attachmentSize = CGSize(width: max(1.0, fitted.width), height: max(1.0, fitted.height))
++                    attachmentSize = CGSize(width: max(1.0, fitted.width), height: max(38.0, fitted.height))
 +                } else {
-+                    attachmentSize = xgramArchiveMediaSize(contentWidth: contentWidth, dimensions: dimensions, isRoundVideo: isRoundVideo)
++                    attachmentSize = xgramArchiveMediaSize(contentWidth: contentWidth + mediaExtension * 2.0, dimensions: dimensions, isRoundVideo: isRoundVideo, maximumSize: constants.image.maxDimensions)
 +                }
 +            } else if let attachment {
 +                let width = attachment.byteCount == 0 ? unavailableLayout.size.width + 14.0 : max(120.0, 41.0 + nameLayout.size.width)
@@ -21115,36 +21343,32 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +            } else {
 +                attachmentSize = .zero
 +            }
-+            let innerWidth = max(textWidth, author == nil ? 0.0 : authorLayout.size.width, attachmentSize.width, statusWidth + (useStatusBackground ? 12.0 : 0.0))
-+            let bubbleWidth = max(constants.bubble.minimumSize.width, innerWidth + insets.left + insets.right)
-+            let x = isIncoming ? params.leftInset + constants.bubble.edgeInset + avatarInset : params.width - params.rightInset - constants.bubble.edgeInset - bubbleWidth
-+
-+            var y = insets.top
-+            let contentX = x + insets.left
-+            let authorFrame = CGRect(origin: CGPoint(x: contentX, y: y), size: authorLayout.size)
-+            if author != nil { y = authorFrame.maxY + 3.0 }
-+            let attachmentX = (isSticker || isRoundVideo) && !isIncoming ? x + bubbleWidth - insets.right - attachmentSize.width : contentX
-+            let attachmentFrame = CGRect(x: attachmentX, y: y, width: attachmentSize.width, height: attachmentSize.height)
-+            if attachment != nil { y = attachmentFrame.maxY + (hasText ? 5.0 : 0.0) }
-+            let textFrame = CGRect(origin: CGPoint(x: contentX, y: y), size: textLayout.size)
-+            if hasText { y = textFrame.maxY }
-+
-+            var statusX = x + bubbleWidth - insets.right - statusWidth
-+            let statusY: CGFloat
-+            if overlayStatus && !isSticker && !isRoundVideo {
-+                statusX = max(contentX, attachmentFrame.maxX - statusWidth - 8.0)
-+                statusY = attachmentFrame.maxY - timeLayout.size.height - 7.0
-+            } else if inlineStatus {
-+                statusY = textFrame.maxY - timeLayout.size.height - 1.0
-+            } else {
-+                statusY = y + 2.0
-+                y = statusY + timeLayout.size.height
-+            }
-+            let bubbleHeight = max(constants.bubble.minimumSize.height, y + insets.bottom)
-+            let dateAtTop = !chatItemsHaveCommonDateHeader(item.header.id, ChatHistoryItemNeighbors(neighbors).next)
++            let minimumTextWidth = max(isSticker ? unavailableLayout.size.width + 14.0 : 0.0, constants.bubble.minimumSize.width - tail - insets.left - insets.right)
++            let content = XGramArchiveContentLayout(
++                width: contentWidth, author: author == nil ? .zero : authorLayout.size,
++                media: attachmentSize, mediaExtension: mediaExtension, alignMediaRight: !isIncoming,
++                canOverlay: rectangularMedia && overlayStatus, body: hasText ? textLayout.size : .zero,
++                lastLine: hasText && !textLayout.hasRTL && badge.height <= messageFont.lineHeight ? textLayout.trailingLineWidth : nil,
++                badge: badge, minimumWidth: minimumTextWidth
++            )
++            let bubbleWidth = content.size.width + insets.left + insets.right + tail
++            let x = isIncoming ? columnX : params.width - params.rightInset - constants.bubble.edgeInset - bubbleWidth
++            let contentX = x + insets.left + (isIncoming ? tail : 0.0)
++            let top = rectangularMedia && author == nil ? constants.image.bubbleInsets.top : insets.top
++            let bottom = content.overlaysMedia ? constants.image.bubbleInsets.bottom : insets.bottom
++            let totalHeight = top + content.size.height + bottom
++            let bubbleHeight = max(constants.bubble.minimumSize.height, totalHeight)
++            let contentY = top + floorToScreenPixels((bubbleHeight - totalHeight) * 0.5)
++            let authorFrame = CGRect(origin: CGPoint(x: contentX, y: contentY), size: authorLayout.size)
++            let attachmentFrame = content.attachment.offsetBy(dx: contentX, dy: contentY)
++            let textFrame = content.text.offsetBy(dx: contentX, dy: contentY)
++            let statusFrame = content.status.offsetBy(dx: contentX, dy: contentY)
++            let statusX = statusFrame.minX + paddingX
++            let statusY = statusFrame.minY + paddingY
 +            let dateHeight = dateAtTop ? constants.timestampHeaderHeight : 0.0
-+            let spacing = constants.bubble.defaultSpacing
-+            let layout = ListViewItemNodeLayout(contentSize: CGSize(width: params.width, height: bubbleHeight), insets: UIEdgeInsets(top: spacing + dateHeight, left: 0.0, bottom: spacing, right: 0.0))
++            let spacingAbove = joinsAbove ? constants.bubble.mergedSpacing : constants.bubble.defaultSpacing
++            let spacingBelow = joinsBelow ? constants.bubble.mergedSpacing : constants.bubble.defaultSpacing
++            let layout = ListViewItemNodeLayout(contentSize: CGSize(width: params.width, height: bubbleHeight), insets: UIEdgeInsets(top: spacingAbove + dateHeight, left: 0.0, bottom: spacingBelow, right: 0.0))
 +            return (layout, { [weak self] animation in
 +                guard let self else { return }
 +                let _ = applyAuthor()
@@ -21153,7 +21377,16 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +                let _ = applyUnavailable()
 +                let _ = applyAttachmentName()
 +                let sameMessage = self.item?.message.id == item.message.id
-+                let transition: ContainedViewLayoutTransition = sameMessage && self.visibility != .none && !UIAccessibility.isReduceMotionEnabled ? animation.transition : .immediate
++                // Text is redrawn in its new bounds immediately. On a reflow the old
++                // timestamp position may now contain glyphs, so move the entire
++                // contents together rather than sliding the date across the text.
++                let canAnimate = sameMessage && self.visibility != .none && !presentation.disableAnimations && !UIAccessibility.isReduceMotionEnabled
++                let reflow = self.textNode.frame.size != textFrame.size || self.timeNode.frame.size != timeLayout.size
++                    || self.authorNode.isHidden != (author == nil) || self.statusBackground.isHidden == useStatusBackground
++                let transition: ContainedViewLayoutTransition = canAnimate && !reflow ? animation.transition : .immediate
++                if canAnimate && reflow && animation.isAnimated {
++                    self.extracted.contentNode.layer.animateAlpha(from: 0.65, to: 1.0, duration: 0.16)
++                }
 +                if !sameMessage {
 +                    self.resetSwipe(animated: false)
 +                }
@@ -21173,7 +21406,7 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +                self.extracted.contentRect = bubbleFrame
 +                self.contextSource.targetNodeForActivationProgressContentRect = bubbleFrame
 +                let graphics = PresentationResourcesChat.principalGraphics(theme: theme, wallpaper: presentation.theme.wallpaper, bubbleCorners: bubbleStyle)
-+                let backgroundType: ChatMessageBackgroundType = bubbleStyle.bubbleMode && !isSticker && !isRoundVideo ? (isIncoming ? .incoming(.None) : .outgoing(.None)) : .none
++                let backgroundType: ChatMessageBackgroundType = drawsBubble ? (isIncoming ? .incoming(merge) : .outgoing(merge)) : .none
 +                let background = item.controllerInteraction.presentationContext.backgroundNode
 +                self.bubble.setType(type: backgroundType, highlighted: false, graphics: graphics, maskMode: true, hasWallpaper: presentation.theme.wallpaper.hasWallpaper, transition: transition, backgroundNode: background)
 +                self.backdrop.setType(type: backgroundType, theme: presentation.theme, essentialGraphics: graphics, maskMode: true, backgroundNode: background)
@@ -21182,23 +21415,25 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +                self.bubble.updateLayout(size: bubbleFrame.size, transition: transition)
 +                self.authorNode.isHidden = author == nil
 +                transition.updateFrameAdditive(node: self.authorNode, frame: authorFrame)
-+                self.avatar.isHidden = author == nil
-+                if let author {
++                self.avatar.isHidden = !hasAvatar || joinsBelow
++                if hasAvatar, let author = item.message.author {
 +                    self.avatar.setCustomLetters(author.split(separator: " ").prefix(2).compactMap { $0.first.map { String($0).uppercased() } })
-+                    transition.updateFrameAdditive(node: self.avatar, frame: CGRect(x: x - avatarInset + 1.0, y: bubbleHeight - 33.0, width: 32.0, height: 32.0))
++                    let avatarSize = chatMessageAvatarHeaderSize
++                    transition.updateFrameAdditive(node: self.avatar, frame: CGRect(x: params.leftInset + chatMessageAvatarHeaderInset, y: bubbleHeight - avatarSize, width: avatarSize, height: avatarSize))
 +                }
 +                self.textNode.isHidden = !hasText
 +                transition.updateFrameAdditive(node: self.textNode, frame: textFrame)
 +                self.statusBackground.isHidden = !useStatusBackground
 +                self.statusBackground.backgroundColor = theme.chat.message.mediaDateAndStatusFillColor
-+                transition.updateFrame(node: self.statusBackground, frame: CGRect(x: statusX - 5.0, y: statusY - 2.0, width: statusWidth + 10.0, height: timeLayout.size.height + 4.0))
-+                self.trashNode.image = xgramArchiveSymbol(item.message.isViewOnce ? "1.circle" : "trash", size: 10.0, color: statusColor)
++                self.statusBackground.cornerRadius = statusFrame.height * 0.5
++                transition.updateFrame(node: self.statusBackground, frame: statusFrame)
++                self.trashNode.image = xgramArchiveSymbol(item.message.isViewOnce ? "1.circle" : "trash", size: max(8.0, iconWidth - 1.0), color: statusColor)
 +                transition.updateFrameAdditive(node: self.trashNode, frame: CGRect(x: statusX, y: statusY + floor((timeLayout.size.height - iconWidth) / 2.0), width: iconWidth, height: iconWidth))
 +                transition.updateFrameAdditive(node: self.timeNode, frame: CGRect(origin: CGPoint(x: statusX + iconWidth + 3.0, y: statusY), size: timeLayout.size))
 +
 +                self.mediaNode.contentMode = isSticker ? .scaleAspectFit : .scaleAspectFill
 +                self.mediaNode.backgroundColor = isSticker ? .clear : colors.mediaPlaceholderColor
-+                transition.updateCornerRadius(node: self.mediaNode, cornerRadius: isRoundVideo ? attachmentSize.width / 2.0 : (isSticker ? 0.0 : min(bubbleStyle.mainRadius, 13.0)))
++                transition.updateCornerRadius(node: self.mediaNode, cornerRadius: isRoundVideo ? attachmentSize.width / 2.0 : (isSticker ? 0.0 : constants.image.defaultCornerRadius))
 +                transition.updateFrame(node: self.mediaNode, frame: attachmentFrame)
 +                if let indicator = self.loadingIndicator {
 +                    transition.updatePosition(layer: indicator.layer, position: CGPoint(x: attachmentFrame.midX, y: attachmentFrame.midY))
@@ -21213,8 +21448,9 @@ index 0000000000000000000000000000000000000000..9d2d67a81ba4146d1d8097c09f636cd3
 +                transition.updateFrameAdditive(node: self.mediaIcon, frame: CGRect(x: mediaIconX, y: attachmentFrame.midY - mediaIconSize / 2.0, width: mediaIconSize, height: mediaIconSize))
 +                transition.updateFrameAdditive(node: self.attachmentNameNode, frame: CGRect(origin: CGPoint(x: attachmentFrame.minX + 41.0, y: attachmentFrame.midY - nameLayout.size.height / 2.0), size: nameLayout.size))
 +                self.unavailableBackground.backgroundColor = theme.chat.message.mediaDateAndStatusFillColor
-+                let unavailableX = max(contentX, attachmentFrame.midX - unavailableLayout.size.width / 2.0 - 7.0)
-+                transition.updateFrame(node: self.unavailableBackground, frame: CGRect(x: unavailableX, y: attachmentFrame.midY - 13.0, width: unavailableLayout.size.width + 14.0, height: 26.0))
++                let unavailableWidth = unavailableLayout.size.width + 14.0
++                let unavailableX = max(contentX, min(contentX + content.size.width - unavailableWidth, attachmentFrame.midX - unavailableWidth / 2.0))
++                transition.updateFrame(node: self.unavailableBackground, frame: CGRect(x: unavailableX, y: attachmentFrame.midY - 13.0, width: unavailableWidth, height: 26.0))
 +                transition.updateFrameAdditive(node: self.unavailableNode, frame: CGRect(x: unavailableX + 7.0, y: attachmentFrame.midY - unavailableLayout.size.height / 2.0, width: unavailableLayout.size.width, height: unavailableLayout.size.height))
 +                self.attachmentButton.frame = bubbleFrame
 +                if previousRect != bubbleFrame || previousSize != frame.size {
@@ -22295,7 +22531,7 @@ index ea9b3ab668867a02f2bade8296db21b88cdae45c..ca21aa92918a4db492abbedf9acba6e2
                              
                              usedCorrelationId = correlationId
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
-index 0a9ca111af541870b692e80e748ce96e517340a0..9b15f2c7198c63e10ebc5cfb8853712d723d50a4 100644
+index 0a9ca111af541870b692e80e748ce96e517340a0..cc3191594679f0a5bdb1d2d2564dafec75a99089 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 @@ -6,6 +6,7 @@ import TemporaryCachedPeerDataManager
@@ -22361,11 +22597,18 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..9b15f2c7198c63e10ebc5cfb8853712d
              if !entries.isEmpty, case let .MessageEntry(lastMessage, _, _, _, _, _) = entries[entries.count - 1], let message = adMessage {
                  var nextAdMessageId: Int32 = 10000
                  let updatedMessage = Message(
-@@ -925,6 +940,53 @@ func chatHistoryEntriesForView(
+@@ -925,6 +940,74 @@ func chatHistoryEntriesForView(
          return ([], currentState)
      }
      
 +    if !archivedDeletedMessages.isEmpty, !view.isLoading, !associatedData.isCopyProtectionEnabled {
++        let channel: EnginePeer?
++        if let peer = chatPeer as? TelegramChannel, peer.id == location.peerId, case .broadcast = peer.info, location.threadId == nil {
++            channel = EnginePeer(peer)
++        } else {
++            channel = nil
++        }
++        let bubble = XGramArchiveBubbleContext(channel: channel)
 +        // Anchor local copies only inside the portion of history the app has loaded.
 +        let earlierIsLimited = view.earlierId != nil || view.holeEarlier
 +        let laterIsLimited = view.laterId != nil || view.holeLater
@@ -22399,7 +22642,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..9b15f2c7198c63e10ebc5cfb8853712d
 +                    return info == .newThreadInfo
 +                }
 +            } ?? entries.endIndex
-+            entries.insert(.XGramArchivedDeletedEntry(archived, source.index, presentationData), at: insertionIndex)
++            entries.insert(.XGramArchivedDeletedEntry(archived, source.index, presentationData, bubble), at: insertionIndex)
 +        }
 +        if !expiredCopies.isEmpty {
 +            for index in entries.indices {
@@ -22407,8 +22650,22 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..9b15f2c7198c63e10ebc5cfb8853712d
 +                      let copy = expiredCopies[message.id], copy.source?.index == message.index,
 +                      message.media.count == 1, message.media.first is TelegramMediaExpiredContent,
 +                      !message.isCopyProtected() else { continue }
-+                entries[index] = .XGramArchivedDeletedEntry(copy, message.index, presentationData)
++                entries[index] = .XGramArchivedDeletedEntry(copy, message.index, presentationData, bubble)
 +            }
++        }
++
++        // Only join consecutive archive rows. A live message, date break, or service
++        // row remains a boundary and the standard Telegram nodes keep their shape.
++        for i in entries.indices.dropFirst() {
++            guard case let .XGramArchivedDeletedEntry(upper, upperIndex, _, upperBubble) = entries[i - 1],
++                  case let .XGramArchivedDeletedEntry(lower, lowerIndex, _, lowerBubble) = entries[i],
++                  xgramArchiveCanGroup(upper, lower) else { continue }
++            var above = upperBubble
++            var below = lowerBubble
++            above.joinsBelow = true
++            below.joinsAbove = true
++            entries[i - 1] = .XGramArchivedDeletedEntry(upper, upperIndex, presentationData, above)
++            entries[i] = .XGramArchivedDeletedEntry(lower, lowerIndex, presentationData, below)
 +        }
 +    }
 +
@@ -22416,16 +22673,16 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..9b15f2c7198c63e10ebc5cfb8853712d
          return (entries.reversed(), currentState)
      } else {
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
-index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..759e906122cb19dc543e264bc4c0feeae4cf3537 100644
+index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..cf7a576a069f75a7b0f424ec24ed7062919ecdd3 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 @@ -282,6 +282,9 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
                  return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatUnreadItem(index: entry.entry.index, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context), directionHint: entry.directionHint)
              case let .ReplyCountEntry(_, isComments, count, presentationData):
                  return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatReplyCountItem(index: entry.entry.index, isComments: isComments, count: count, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction), directionHint: entry.directionHint)
-+            case let .XGramArchivedDeletedEntry(message, index, presentationData):
++            case let .XGramArchivedDeletedEntry(message, index, presentationData, bubble):
 +                let showsGroupAuthor = associatedData.automaticDownloadPeerType == .group || (chatLocation.threadId != nil && index.id.peerId.namespace == Namespaces.Peer.CloudChannel)
-+                return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: XGramDeletedMessageItem(message: message, index: index, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction, showsGroupAuthor: showsGroupAuthor), directionHint: entry.directionHint)
++                return ChatHistoryListViewInsertItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: XGramDeletedMessageItem(message: message, index: index, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction, showsGroupAuthor: showsGroupAuthor, bubble: bubble, associatedData: associatedData), directionHint: entry.directionHint)
              case let .ChatInfoEntry(data, presentationData):
                  let item: ListViewItem
                  switch data {
@@ -22433,9 +22690,9 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..759e906122cb19dc543e264bc4c0feea
                  return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatUnreadItem(index: entry.entry.index, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context), directionHint: entry.directionHint)
              case let .ReplyCountEntry(_, isComments, count, presentationData):
                  return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: ChatReplyCountItem(index: entry.entry.index, isComments: isComments, count: count, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction), directionHint: entry.directionHint)
-+            case let .XGramArchivedDeletedEntry(message, index, presentationData):
++            case let .XGramArchivedDeletedEntry(message, index, presentationData, bubble):
 +                let showsGroupAuthor = associatedData.automaticDownloadPeerType == .group || (chatLocation.threadId != nil && index.id.peerId.namespace == Namespaces.Peer.CloudChannel)
-+                return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: XGramDeletedMessageItem(message: message, index: index, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction, showsGroupAuthor: showsGroupAuthor), directionHint: entry.directionHint)
++                return ChatHistoryListViewUpdateItem(index: entry.index, previousIndex: entry.previousIndex, stableId: entry.entry.stableId, item: XGramDeletedMessageItem(message: message, index: index, presentationData: presentationData, context: context, controllerInteraction: controllerInteraction, showsGroupAuthor: showsGroupAuthor, bubble: bubble, associatedData: associatedData), directionHint: entry.directionHint)
              case let .ChatInfoEntry(data, presentationData):
                  let item: ListViewItem
                  switch data {
