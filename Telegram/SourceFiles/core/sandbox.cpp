@@ -485,8 +485,7 @@ void Sandbox::singleInstanceChecked() {
 	}
 #ifdef XGRAM_LOCAL_API
 	if (!XGram::ConfigureLocalApi(cWorkingDir())) {
-		quit();
-		return;
+		return Quit();
 	}
 #endif
 	const auto result = CrashReports::Start();
