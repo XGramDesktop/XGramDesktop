@@ -9,6 +9,7 @@ permissions:
 
 env:
   QT: 6.12.1
+  SKIP_DUMPSYMS: "1"
   CARGO_INCREMENTAL: 0
   PYTHONUNBUFFERED: 1
   CMAKE_BUILD_PARALLEL_LEVEL: 4
@@ -19,6 +20,7 @@ jobs:
   dependencies:
     name: Prepare ${{ matrix.part }}
     runs-on: windows-2025
+    concurrency: xgram-753-win64-${{ matrix.part }}
     timeout-minutes: 330
     strategy:
       fail-fast: false
@@ -52,8 +54,17 @@ jobs:
           key: ${{ steps.version.outputs.key }}
           lookup-only: true
           path: ${{ matrix.paths }}
+      - name: Decide which dependencies need compilation
+        id: plan
+        shell: pwsh
+        env:
+          REUSE_QT: ${{ matrix.part == 'qt' && contains(github.event.head_commit.message, '[reuse-qt]') }}
+        run: |
+          if ('${{ steps.check.outputs.cache-hit }}' -ne 'true' -and $env:REUSE_QT -ne 'true') {
+            'compile=true' >> $env:GITHUB_OUTPUT
+          }
       - name: Set up the Windows build environment
-        if: steps.check.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.compile == 'true'
         shell: pwsh
         run: |
           & ./src/.github/scripts/xgram-runner.ps1 -RunnerKind '${{ runner.environment }}'
@@ -64,14 +75,24 @@ jobs:
           nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
           nuget sources Add -Name "XGramNuGet" -Source https://api.nuget.org/v3/index.json
           exit 0
+      - name: Build only the Release configuration of WebRTC
+        if: matrix.part == 'media' && steps.plan.outputs.compile == 'true'
+        shell: pwsh
+        run: |
+          $path = 'src/Telegram/build/prepare/prepare.py'
+          $recipe = Get-Content -Raw $path
+          $start = $recipe.IndexOf("stage('tg_owt',")
+          $end = $recipe.IndexOf("stage('tde2e',")
+          $owt = $recipe.Substring($start, $end - $start)
+          $recipe.Replace($owt, $owt.Replace('cmake --build out --config Debug', '')) | Set-Content -NoNewline $path
       - name: Compile ${{ matrix.part }} dependencies
-        if: steps.check.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.compile == 'true'
         shell: cmd
         run: |
           call src\.github\scripts\xgram-msvc.cmd || exit /b 1
           python src\.github\scripts\xgram-prepare.py ${{ matrix.part }}
       - name: Keep build inputs
-        if: steps.check.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.compile == 'true'
         shell: bash
         env:
           PART: ${{ matrix.part }}
@@ -90,7 +111,7 @@ jobs:
           esac
           du -sh "$LIBS"
       - uses: actions/cache/save@v5
-        if: steps.check.outputs.cache-hit != 'true'
+        if: steps.plan.outputs.compile == 'true'
         with:
           key: ${{ steps.version.outputs.key }}
           path: ${{ matrix.paths }}
