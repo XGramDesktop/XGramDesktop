@@ -54,17 +54,8 @@ jobs:
           key: ${{ steps.version.outputs.key }}
           lookup-only: true
           path: ${{ matrix.paths }}
-      - name: Decide which dependencies need compilation
-        id: plan
-        shell: pwsh
-        env:
-          REUSE_QT: ${{ matrix.part == 'qt' && contains(github.event.head_commit.message, '[reuse-qt]') }}
-        run: |
-          if ('${{ steps.check.outputs.cache-hit }}' -ne 'true' -and $env:REUSE_QT -ne 'true') {
-            'compile=true' >> $env:GITHUB_OUTPUT
-          }
       - name: Set up the Windows build environment
-        if: steps.plan.outputs.compile == 'true'
+        if: steps.check.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           & ./src/.github/scripts/xgram-runner.ps1 -RunnerKind '${{ runner.environment }}'
@@ -76,7 +67,7 @@ jobs:
           nuget sources Add -Name "XGramNuGet" -Source https://api.nuget.org/v3/index.json
           exit 0
       - name: Build only the Release configuration of WebRTC
-        if: matrix.part == 'media' && steps.plan.outputs.compile == 'true'
+        if: matrix.part == 'media' && steps.check.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $path = 'src/Telegram/build/prepare/prepare.py'
@@ -86,13 +77,13 @@ jobs:
           $owt = $recipe.Substring($start, $end - $start)
           $recipe.Replace($owt, $owt.Replace('cmake --build out --config Debug', '')) | Set-Content -NoNewline $path
       - name: Compile ${{ matrix.part }} dependencies
-        if: steps.plan.outputs.compile == 'true'
+        if: steps.check.outputs.cache-hit != 'true'
         shell: cmd
         run: |
           call src\.github\scripts\xgram-msvc.cmd || exit /b 1
           python src\.github\scripts\xgram-prepare.py ${{ matrix.part }}
       - name: Keep build inputs
-        if: steps.plan.outputs.compile == 'true'
+        if: steps.check.outputs.cache-hit != 'true'
         shell: bash
         env:
           PART: ${{ matrix.part }}
@@ -111,7 +102,7 @@ jobs:
           esac
           du -sh "$LIBS"
       - uses: actions/cache/save@v5
-        if: steps.plan.outputs.compile == 'true'
+        if: steps.check.outputs.cache-hit != 'true'
         with:
           key: ${{ steps.version.outputs.key }}
           path: ${{ matrix.paths }}
@@ -153,6 +144,12 @@ jobs:
           fail-on-cache-miss: true
           path: |
             Libraries/win64/tdesktop_rust/out
+      - name: Install Rust sources for TelegramWidgetHelper
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.96.1 --profile minimal --component rust-src --no-self-update
+          if ($LASTEXITCODE) { throw 'Missing Rust standard library sources' }
+          'RUSTUP_TOOLCHAIN=1.96.1' >> $env:GITHUB_ENV
       - name: Configure XGram
         shell: cmd
         run: |
@@ -165,7 +162,7 @@ jobs:
           call src\.github\scripts\xgram-msvc.cmd || exit /b 1
           set "PATH=%CD%\ThirdParty\python\Scripts;%CD%\ThirdParty\NuGet;%CD%\ThirdParty\msys64\ucrt64\bin;%PATH%"
           set "CL=/FS"
-          cmake --build out --target Telegram --parallel 4
+          cmake --build out --target Telegram --parallel 4 -- -k 0
       - name: Verify the Windows executable
         shell: pwsh
         run: |
@@ -173,10 +170,14 @@ jobs:
           $file.VersionInfo | Format-List FileVersion,ProductName
           if ($file.Length -lt 20MB) { throw 'Unexpected executable size' }
           if ($file.VersionInfo.FileVersion -notmatch '7[.,] *5[.,] *3') { throw 'Unexpected file version' }
-          Get-FileHash $file.FullName -Algorithm SHA256 | Format-List
+          $helper = Get-Item -LiteralPath 'out/modules/x64/TelegramWidgetHelper.exe'
+          Get-FileHash $file.FullName, $helper.FullName -Algorithm SHA256 | Format-List
       - uses: actions/upload-artifact@v6
         with:
           name: XGram-7.5.3-win64
-          path: out/XGram.exe
+          path: |
+            out/XGram.exe
+            out/modules/x64/TelegramWidgetHelper.exe
+            out/modules/x64/d3d/d3dcompiler_47.dll
           if-no-files-found: error
           retention-days: 7
