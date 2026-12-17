@@ -7369,6 +7369,65 @@ index 0000000000000000000000000000000000000000..76417abf6faa02796aece323c6c026b3
 +                ROOT / "build-system/xgram/ChatToolChecks.swift", "-o", exe
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
+diff --git a/build-system/xgram/test_range_selection.py b/build-system/xgram/test_range_selection.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c15d2528b9a98b1b699f1f48b513028f43db27ab
+--- /dev/null
++++ b/build-system/xgram/test_range_selection.py
+@@ -0,0 +1,53 @@
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++class RangeSelectionTests(unittest.TestCase):
++    @unittest.skipUnless(shutil.which("swiftc"), "Requires the Swift compiler")
++    def test_drag_selection(self):
++        with tempfile.TemporaryDirectory() as output:
++            main = Path(output) / "main.swift"
++            main.write_text("""
++let ids = [8, 2, 1, 5, 6, 9]
++for bits in 0 ..< (1 << ids.count) {
++    var initial = Set<Int>()
++    for i in ids.indices where (bits & (1 << i)) != 0 {
++        initial.insert(ids[i])
++    }
++    initial.insert(99) // selected before switching the filter
++    for anchor in ids.indices {
++        let drag = ItemRangeSelection(anchor: ids[anchor], initial: initial)
++        // Skip over cells, reverse direction and cross the starting row.
++        for end in [0, ids.count - 1, anchor, ids.count - 2, 1, anchor] {
++            let affected = Set(ids[min(anchor, end) ... max(anchor, end)])
++            let expected = initial.contains(ids[anchor]) ? initial.subtracting(affected) : initial.union(affected)
++            precondition(drag.selection(in: ids, through: ids[end]) == expected)
++        }
++        precondition(drag.initial == initial)
++        precondition(drag.selection(in: ids, through: 100) == nil)
++        precondition(drag.selection(in: ids.filter { $0 != ids[anchor] }, through: ids[0]) == nil)
++    }
++}
++let limited = ItemRangeSelection(anchor: 6, initial: Set([99]))
++precondition(limited.selection(in: ids, through: 8, limit: 3) == Set([99, 6, 5]))
++precondition(limited.selection(in: ids, through: 8, limit: 1) == Set([99]))
++precondition(limited.selection(in: ids + [11], through: 11) == Set([99, 6, 9, 11]))
++precondition(ItemRangeSelectionStart.check.acceptsDrag(horizontal: false, elapsed: 0.04))
++precondition(ItemRangeSelectionStart.tile.acceptsDrag(horizontal: true, elapsed: 0.05))
++for start in [ItemRangeSelectionStart.tile, .row] {
++    precondition(!start.acceptsDrag(horizontal: false, elapsed: 0.08))
++    precondition(start.acceptsDrag(horizontal: false, elapsed: 0.3))
++}
++""", encoding="utf-8")
++            executable = Path(output) / "RangeSelectionChecks"
++            subprocess.run([
++                "swiftc", "-swift-version", "5", "-warnings-as-errors",
++                "submodules/Display/Source/ItemRangeSelection.swift", main, "-o", executable
++            ], cwd=ROOT, check=True, timeout=120)
++            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
 diff --git a/build-system/xgram/verify_ipa.py b/build-system/xgram/verify_ipa.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..a7ab5128c3729961dd4ee6bc1c518d39d782a8d3
@@ -9434,10 +9493,28 @@ index 956187f91d6c55529a9bba24c31de4d0e57c9fa6..82a3ec1194a91bb78ed7f1aa253952ef
                  return nil
              }
 diff --git a/submodules/ContactListUI/Sources/ContactListNode.swift b/submodules/ContactListUI/Sources/ContactListNode.swift
-index 65047bf5075ee18565d81b7e258b9475bfaccbb2..5af0e3a3d6ef1e61b8428a4d520f4eb5800b9245 100644
+index 65047bf5075ee18565d81b7e258b9475bfaccbb2..34a2bf58ce9f8378c743bd53177f76a38f05a9fb 100644
 --- a/submodules/ContactListUI/Sources/ContactListNode.swift
 +++ b/submodules/ContactListUI/Sources/ContactListNode.swift
-@@ -245,7 +245,7 @@ private enum ContactListNodeEntry: Comparable, Identifiable {
+@@ -54,6 +54,7 @@ private enum ContactListNodeEntryId: Hashable {
+ }
+ 
+ private final class ContactListNodeInteraction {
++    var supportsRangeSelection = false
+     fileprivate let activateSearch: () -> Void
+     fileprivate let authorize: () -> Void
+     fileprivate let suppressWarning: () -> Void
+@@ -210,6 +211,9 @@ private enum ContactListNodeEntry: Comparable, Identifiable {
+                     status = .addressName("")
+                 }
+                 var itemContextAction: ((ASDisplayNode, ContextGesture?, CGPoint?) -> Void)?
++                if interaction.supportsRangeSelection, case .selectable = selection {
++                    isContextActionEnabled = false
++                }
+                 if isContextActionEnabled, let contextAction = interaction.contextAction {
+                     itemContextAction = { node, gesture, location in
+                         switch itemPeer {
+@@ -245,7 +249,7 @@ private enum ContactListNodeEntry: Comparable, Identifiable {
                  if case .blocks = listStyle, let id = header?.id.id.base as? Int64 {
                      sectionId = Int32(clamping: id)
                  }
@@ -9446,6 +9523,101 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..5af0e3a3d6ef1e61b8428a4d520f4eb5
                          interaction.openPeer(peer, .generic, nil, nil)
                  }, disabledAction: { _ in
                      if case let .peer(peer, _, _) = peer {
+@@ -1010,6 +1014,16 @@ public struct ContactListNodeGroupSelectionState: Equatable {
+             return ContactListNodeGroupSelectionState(selectedPeerIndices: updatedIndices, foundPeers: self.foundPeers, selectedPeerMap: self.selectedPeerMap, nextSelectionIndex: self.nextSelectionIndex + 1)
+         }
+     }
++
++    fileprivate func replacingContactSelection(_ ids: Set<ContactListPeerId>, order: [ContactListPeerId]) -> ContactListNodeGroupSelectionState {
++        var indices = self.selectedPeerIndices.filter { ids.contains($0.key) }
++        var next = self.nextSelectionIndex
++        for id in order where ids.contains(id) && indices[id] == nil {
++            indices[id] = next
++            next += 1
++        }
++        return ContactListNodeGroupSelectionState(selectedPeerIndices: indices, foundPeers: self.foundPeers, selectedPeerMap: self.selectedPeerMap, nextSelectionIndex: next)
++    }
+     
+     public func withFoundPeers(_ foundPeers: [ContactListPeer]) -> ContactListNodeGroupSelectionState {
+         return ContactListNodeGroupSelectionState(selectedPeerIndices: self.selectedPeerIndices, foundPeers: foundPeers, selectedPeerMap: self.selectedPeerMap, nextSelectionIndex: self.nextSelectionIndex)
+@@ -1313,7 +1327,7 @@ public final class ContactListNode: ASDisplayNode {
+         })
+         
+         let processingQueue = Queue()
+-        let previousEntries = Atomic<[ContactListNodeEntry]?>(value: nil)
++        let previousEntries = self.previousEntries
+         let previousSelectionState = Atomic<ContactListNodeGroupSelectionState?>(value: nil)
+         let previousPendingRemovalPeerIds = Atomic<Set<EnginePeer.Id>?>(value: nil)
+         
+@@ -2167,6 +2181,68 @@ public final class ContactListNode: ASDisplayNode {
+         self.enableUpdates = true
+     }
+     
++    // Installed only on the Contacts screen. Other peer pickers have their own
++    // eligibility rules, selection limits and callbacks.
++    func enableContactRangeSelection() {
++        guard let list = self.listNode as? ListViewImpl else { return }
++        self.interaction?.supportsRangeSelection = true
++        var anchor: ContactListPeerId?
++        var drag: (initial: ContactListNodeGroupSelectionState, range: ItemRangeSelection<ContactListPeerId>, order: [ContactListPeerId])?
++        var last: ContactListPeerId?
++        let gesture = ItemRangeSelectionGesture(prepare: { [weak self] point in
++            guard let self, self.selectionState != nil, let id = self.contactId(at: point) else { return nil }
++            anchor = id
++            return point.x < self.listNode.insets.left + 72.0 ? .check : .row
++        }, viewport: { [weak self] in
++            guard let self, self.selectionState != nil else { return .zero }
++            var insets = self.listNode.insets
++            insets.top = self.validLayout?.1.top ?? insets.top
++            return self.listNode.bounds.inset(by: insets)
++        }, update: { [weak self] point in
++            guard let self, let state = self.selectionState, let anchor, let id = self.contactId(at: point), id != last else { return }
++            let order = self.selectableContactIds()
++            if drag == nil {
++                drag = (state, ItemRangeSelection(anchor: anchor, initial: Set(state.selectedPeerIndices.keys)), order)
++            }
++            // Presence sorting can move peers underneath a finger. Never carry
++            // an index from the old ordering into a different set of contacts.
++            guard let drag, order == drag.order, let ids = drag.range.selection(in: order, through: id) else { return }
++            last = id
++            self.updateSelectionState { _ in
++                drag.initial.replacingContactSelection(ids, order: order)
++            }
++        }, scroll: { [weak list] distance in
++            _ = list?.scrollWithDirection(distance < 0.0 ? .up : .down, distance: abs(distance))
++        }, finish: { [weak self] cancelled in
++            if cancelled, let drag, self?.selectionState != nil {
++                self?.updateSelectionState { _ in drag.initial }
++            }
++            anchor = nil
++            drag = nil
++            last = nil
++        })
++        list.view.addGestureRecognizer(gesture)
++        list.scroller.panGestureRecognizer.require(toFail: gesture)
++    }
++
++    private func contactId(at point: CGPoint) -> ContactListPeerId? {
++        guard let list = self.listNode as? ListViewImpl, let index = list.itemIndexAtPoint(point),
++              let node = list.itemNodeAtIndex(index) as? ContactsPeerItemNode, let item = node.item,
++              case let .peer(peer?, _) = item.peer, peer.id != self.context.account.peerId else {
++            return nil
++        }
++        return .peer(peer.id)
++    }
++
++    private func selectableContactIds() -> [ContactListPeerId] {
++        let entries = self.previousEntries.with { $0 } ?? []
++        return entries.compactMap { entry in
++            guard case let .peer(_, peer, _, _, .selectable, _, _, _, _, _, _, _, true, _, _, _) = entry,
++                  case let .peer(id) = peer.id, id != self.context.account.peerId else { return nil }
++            return peer.id
++        }
++    }
++
+     public func updateSelectedChatLocation(_ chatLocation: ChatLocation?, progress: CGFloat, transition: ContainedViewLayoutTransition) {
+         self.interaction?.itemHighlighting.update(chatLocation: chatLocation, progress: progress)
+         
 diff --git a/submodules/ContactListUI/Sources/ContactsController.swift b/submodules/ContactListUI/Sources/ContactsController.swift
 index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..8cefdd538d030356aebe999151d027e5e7fe6024 100644
 --- a/submodules/ContactListUI/Sources/ContactsController.swift
@@ -9546,10 +9718,18 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..8cefdd538d030356aebe999151d027e5
          guard !peerIds.isEmpty else {
              return
 diff --git a/submodules/ContactListUI/Sources/ContactsControllerNode.swift b/submodules/ContactListUI/Sources/ContactsControllerNode.swift
-index 71d0485a6376bac177a9034067f5227605fcac23..cf7c03d73bd2f30b0e531d66c5c9a4ee6327e5c9 100644
+index 71d0485a6376bac177a9034067f5227605fcac23..12307e4f11dd7dc064a7a2b42b586a4a57132e7c 100644
 --- a/submodules/ContactListUI/Sources/ContactsControllerNode.swift
 +++ b/submodules/ContactListUI/Sources/ContactsControllerNode.swift
-@@ -338,6 +338,14 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -128,6 +128,7 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+         self.backgroundColor = self.presentationData.theme.chatList.backgroundColor
+         
+         self.addSubnode(self.contactListNode)
++        self.contactListNode.enableContactRangeSelection()
+         self.view.addSubview(self.edgeEffectView)
+         
+         self.presentationDataDisposable = (context.sharedContext.presentationData
+@@ -338,6 +339,14 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                          }
                      }
                  )
@@ -9564,6 +9744,26 @@ index 71d0485a6376bac177a9034067f5227605fcac23..cf7c03d73bd2f30b0e531d66c5c9a4ee
              case .sort:
                  return NavigationBarComponent.Button(id: "sort",
                      content: .icon(imageName: "Navigation/Sort"),
+@@ -364,7 +373,18 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+             }
+         }
+         let leftButton = buttons.left.map(makeButton)
+-        let rightButtons = buttons.right.map(makeButton)
++        var rightButtons = buttons.right.map(makeButton)
++        // A pushed Contacts screen has no tab bar to host the deletion toolbar.
++        if self.controller?.mode == .navigation, let selection = self.contactListNode.selectionState, !selection.selectedPeerIndices.isEmpty {
++            rightButtons.insert(NavigationBarComponent.Button(
++                id: "deleteSelected",
++                content: .icon(imageName: "Chat/Context Menu/Delete"),
++                overflow: NavigationBarComponent.OverflowInfo(title: strings.ContactList_DeleteConfirmation(Int32(selection.selectedPeerIndices.count)), iconName: nil, priority: nil),
++                action: { [weak self] _ in
++                    self?.controller?.toolbarActionSelected(action: .middle)
++                }
++            ), at: 0)
++        }
+         
+         var backPressed: (() -> Void)?
+         if self.controller?.mode == .navigation {
 diff --git a/submodules/ContactListUI/Sources/ContactsNavigationButtons.swift b/submodules/ContactListUI/Sources/ContactsNavigationButtons.swift
 index 18893567b3cb9620f4184a20593131e3d66994e6..73f25793724f34487fe5c17c85df34a1484d8527 100644
 --- a/submodules/ContactListUI/Sources/ContactsNavigationButtons.swift
@@ -9805,6 +10005,197 @@ index e53d8ae64da88e4b48b7c430496cd3d74d279ee0..86a404f5a6ef3bafb33c693d757c3408
      }
      
      public static func italic(_ size: CGFloat) -> UIFont {
+diff --git a/submodules/Display/Source/ItemRangeSelection.swift b/submodules/Display/Source/ItemRangeSelection.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..d7475757fa2923b96501541963a0b9a3870a6086
+--- /dev/null
++++ b/submodules/Display/Source/ItemRangeSelection.swift
+@@ -0,0 +1,40 @@
++public enum ItemRangeSelectionStart {
++    case check
++    case tile
++    case row
++
++    func acceptsDrag(horizontal: Bool, elapsed: Double) -> Bool {
++        return self == .check || (self == .tile && horizontal) || elapsed >= 0.22
++    }
++}
++
++// A drag paints a range relative to the selection at touch-down. Moving back
++// restores the old state even for items that were selected before the gesture.
++public struct ItemRangeSelection<Id: Hashable> {
++    public let initial: Set<Id>
++    public let anchor: Id
++
++    public init(anchor: Id, initial: Set<Id>) {
++        self.anchor = anchor
++        self.initial = initial
++    }
++
++    public func selection(in order: [Id], through end: Id, limit: Int = .max) -> Set<Id>? {
++        guard let startIndex = order.firstIndex(of: self.anchor), let endIndex = order.firstIndex(of: end) else {
++            return nil
++        }
++        var result = self.initial
++        let selecting = !result.contains(self.anchor)
++        for index in stride(from: startIndex, through: endIndex, by: startIndex <= endIndex ? 1 : -1) {
++            if selecting {
++                if result.count >= limit {
++                    break
++                }
++                result.insert(order[index])
++            } else {
++                result.remove(order[index])
++            }
++        }
++        return result
++    }
++}
+diff --git a/submodules/Display/Source/ItemRangeSelectionGesture.swift b/submodules/Display/Source/ItemRangeSelectionGesture.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..c48ff2edf4842fb0ea92e736a761eca7cc26334f
+--- /dev/null
++++ b/submodules/Display/Source/ItemRangeSelectionGesture.swift
+@@ -0,0 +1,139 @@
++import UIKit
++
++/// Installed on a stationary viewport. Fast vertical swipes off the checks
++/// belong to scrolling. A user can also pause briefly before dragging.
++public final class ItemRangeSelectionGesture: UIGestureRecognizer {
++    public typealias Start = ItemRangeSelectionStart
++
++    private let prepare: (CGPoint) -> Start?
++    private let viewport: () -> CGRect
++    private let update: (CGPoint) -> Void
++    private let scroll: (CGFloat) -> Void
++    private let finish: (Bool) -> Void
++    private var start: Start?
++    private var origin = CGPoint.zero
++    private var startTime: TimeInterval = 0.0
++    private var point = CGPoint.zero
++    private var displayLink: CADisplayLink?
++    private var active = false
++
++    public init(prepare: @escaping (CGPoint) -> Start?, viewport: @escaping () -> CGRect, update: @escaping (CGPoint) -> Void, scroll: @escaping (CGFloat) -> Void, finish: @escaping (Bool) -> Void) {
++        self.prepare = prepare
++        self.viewport = viewport
++        self.update = update
++        self.scroll = scroll
++        self.finish = finish
++        super.init(target: nil, action: nil)
++        self.cancelsTouchesInView = true
++    }
++
++    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
++        super.touchesBegan(touches, with: event)
++        guard self.start == nil, touches.count == 1, let touch = touches.first, let view = self.view else {
++            self.state = self.active ? .cancelled : .failed
++            return
++        }
++        self.origin = touch.location(in: view)
++        self.startTime = touch.timestamp
++        guard self.viewport().contains(self.origin), let start = self.prepare(self.origin) else {
++            self.state = .failed
++            return
++        }
++        self.start = start
++    }
++
++    public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
++        super.touchesMoved(touches, with: event)
++        guard let start = self.start, let touch = touches.first, let view = self.view else {
++            return
++        }
++        self.point = touch.location(in: view)
++        if !self.active {
++            let dx = abs(self.point.x - self.origin.x)
++            let dy = abs(self.point.y - self.origin.y)
++            guard max(dx, dy) >= 6.0 else {
++                return
++            }
++            if !start.acceptsDrag(horizontal: dx > dy, elapsed: touch.timestamp - self.startTime) {
++                self.state = .failed
++                return
++            }
++            self.state = .began
++            guard self.state == .began else { return }
++            self.active = true
++            self.update(self.origin)
++        } else {
++            self.state = .changed
++        }
++        self.trackPoint()
++    }
++
++    private func velocity(in rect: CGRect) -> CGFloat {
++        let inset = min(48.0, rect.height * 0.2)
++        guard inset > 0.0 else { return 0.0 }
++        let top = max(0.0, rect.minY + inset - self.point.y)
++        let bottom = max(0.0, self.point.y - (rect.maxY - inset))
++        return 540.0 * max(-1.0, min(1.0, (bottom - top) / inset))
++    }
++
++    private func trackPoint() {
++        let rect = self.viewport()
++        guard !rect.isEmpty else {
++            self.state = .cancelled
++            return
++        }
++        self.update(CGPoint(x: min(rect.maxX - 1.0, max(rect.minX, self.point.x)), y: min(rect.maxY - 1.0, max(rect.minY, self.point.y))))
++        if self.velocity(in: rect) == 0.0 {
++            self.displayLink?.invalidate()
++            self.displayLink = nil
++        } else if self.displayLink == nil {
++            let link = CADisplayLink(target: self, selector: #selector(self.step(_:)))
++            self.displayLink = link
++            link.add(to: .main, forMode: .common)
++        }
++    }
++
++    @objc private func step(_ link: CADisplayLink) {
++        guard self.active, self.view?.window != nil else {
++            link.invalidate()
++            self.displayLink = nil
++            return
++        }
++        let dt = min(1.0 / 30.0, link.targetTimestamp - link.timestamp)
++        self.scroll(self.velocity(in: self.viewport()) * CGFloat(dt))
++        self.trackPoint()
++    }
++
++    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
++        super.touchesEnded(touches, with: event)
++        if self.active {
++            if let touch = touches.first {
++                self.point = touch.location(in: self.view)
++                self.trackPoint()
++                guard self.state != .cancelled else { return }
++            }
++            self.active = false
++            self.start = nil
++            self.finish(false)
++            self.state = .ended
++        } else {
++            self.state = .failed
++        }
++    }
++
++    public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
++        super.touchesCancelled(touches, with: event)
++        self.state = self.active ? .cancelled : .failed
++    }
++
++    public override func reset() {
++        self.displayLink?.invalidate()
++        self.displayLink = nil
++        if self.start != nil {
++            self.finish(self.active)
++        }
++        self.active = false
++        self.start = nil
++        super.reset()
++    }
++}
 diff --git a/submodules/Display/Tests/XGramMonospaceFontTests.swift b/submodules/Display/Tests/XGramMonospaceFontTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..46b8e9d555f0b2a943ec43d35b72f49e0a75b64b
@@ -14960,6 +15351,178 @@ index 7feca91713dd0f921c592c1fe53338911f510605..0b16f4c9396d152870a9dfe315deb2c9
          }
          
          public func updateStoriesArePinned(peerId: EnginePeer.Id, ids: [Int32: EngineStoryItem], isPinned: Bool) -> Signal<Never, UpdateStoriesArePinnedError> {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
+index 1a515ef41386939f69fafb402421ef4ca581a44b..068bd79ddda8c934a71ff8877a1bf69aa77899b7 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
+@@ -2161,6 +2161,27 @@ func giftsEntryId(peerId: EnginePeer.Id, collectionId: Int32?) -> ItemCacheEntry
+ }
+ 
+ private let confirmedProfileGiftUpdates = ValuePipe<(account: Account, peerId: PeerId, reference: StarGiftReference, gift: StarGift.UniqueGift)>()
++private let confirmedGiftVisibility = ValuePipe<(account: Account, peerId: PeerId, changes: [StarGiftReference: Bool])>()
++
++private func applyingGiftVisibility(_ changes: [StarGiftReference: Bool], to gifts: [ProfileGiftsContext.State.StarGift], filter: ProfileGiftsContext.Filters = .All, restoreDateOrder: Bool = false) -> [ProfileGiftsContext.State.StarGift] {
++    guard !changes.isEmpty else { return gifts }
++    var unpinned = false
++    let updated = gifts.compactMap { gift -> ProfileGiftsContext.State.StarGift? in
++        guard let reference = gift.reference, let visible = changes[reference] else { return gift }
++        if !filter.contains(.peerColor) && !filter.contains(visible ? .displayed : .hidden) {
++            return nil
++        }
++        if !visible && gift.pinnedToTop {
++            unpinned = true
++            return gift.withPinnedToTop(false).withSavedToProfile(false)
++        }
++        return gift.withSavedToProfile(visible)
++    }
++    if unpinned && restoreDateOrder {
++        return updated.filter { $0.pinnedToTop } + updated.filter { !$0.pinnedToTop }.sorted { $0.date > $1.date }
++    }
++    return updated
++}
+ 
+ private final class ProfileGiftsContextImpl {
+     private let queue: Queue
+@@ -2172,6 +2193,8 @@ private final class ProfileGiftsContextImpl {
+     private let cacheDisposable = MetaDisposable()
+     private let actionDisposable = MetaDisposable()
+     private let confirmedGiftUpdatesDisposable = MetaDisposable()
++    private let visibilityDisposable = MetaDisposable()
++    private var visibilityDuringLoad: [StarGiftReference: Bool] = [:]
+     
+     private var sorting: ProfileGiftsContext.Sorting
+     private var filter: ProfileGiftsContext.Filters
+@@ -2218,6 +2241,11 @@ private final class ProfileGiftsContextImpl {
+             guard let self, self.account === update.account, self.peerId == update.peerId else { return }
+             self.updateUniqueGiftLocally(reference: update.reference, gift: update.gift, confirmed: true)
+         }))
++        self.visibilityDisposable.set((confirmedGiftVisibility.signal()
++        |> deliverOn(self.queue)).start(next: { [weak self] update in
++            guard let self, self.account === update.account, self.peerId == update.peerId else { return }
++            self.applyConfirmedVisibility(update.changes)
++        }))
+         self.loadMore()
+     }
+     
+@@ -2226,6 +2254,7 @@ private final class ProfileGiftsContextImpl {
+         self.cacheDisposable.dispose()
+         self.actionDisposable.dispose()
+         self.confirmedGiftUpdatesDisposable.dispose()
++        self.visibilityDisposable.dispose()
+     }
+     
+     func reload() {
+@@ -2264,6 +2293,7 @@ private final class ProfileGiftsContextImpl {
+         self.loadGeneration &+= 1
+         let loadGeneration = self.loadGeneration
+         self.confirmedGiftUpdatesDuringLoad.removeAll()
++        self.visibilityDuringLoad.removeAll()
+         if !isFiltered || isUniqueOnlyFilter || isPeerColorFilter, self.gifts.isEmpty, initialNextOffset == nil, !reload {
+             self.cacheDisposable.set((self.account.postbox.transaction { transaction -> CachedProfileGifts? in
+                 let cachedGifts = transaction.retrieveItemCacheEntry(id: giftsEntryId(peerId: peerId, collectionId: collectionId))?.get(CachedProfileGifts.self)
+@@ -2273,7 +2303,7 @@ private final class ProfileGiftsContextImpl {
+                 guard let self, self.loadGeneration == loadGeneration, let cachedGifts else {
+                     return
+                 }
+-                let correctedGifts = self.applyingConfirmedGiftUpdates(to: cachedGifts.gifts)
++                let correctedGifts = applyingGiftVisibility(self.visibilityDuringLoad, to: self.applyingConfirmedGiftUpdates(to: cachedGifts.gifts), restoreDateOrder: collectionId == nil)
+                 if isPeerColorFilter, case .loading = self.filteredDataState {
+                     let gifts = correctedGifts.filter({ gift in
+                         if case let .unique(uniqueGift) = gift.gift, let _ = uniqueGift.peerColor {
+@@ -2397,7 +2427,8 @@ private final class ProfileGiftsContextImpl {
+             guard let self, self.loadGeneration == loadGeneration else {
+                 return
+             }
+-            let gifts = self.applyingConfirmedGiftUpdates(to: receivedGifts, listedOnly: filter.contains(.onTonSale))
++            let gifts = applyingGiftVisibility(self.visibilityDuringLoad, to: self.applyingConfirmedGiftUpdates(to: receivedGifts, listedOnly: filter.contains(.onTonSale)), filter: filter, restoreDateOrder: collectionId == nil && sorting == .date)
++            self.visibilityDuringLoad.removeAll()
+             self.confirmedGiftUpdatesDuringLoad.removeAll()
+             let count = max(0, receivedCount - Int32(receivedGifts.count - gifts.count))
+             if isFiltered {
+@@ -2433,6 +2464,62 @@ private final class ProfileGiftsContextImpl {
+         }))
+     }
+     
++    private func applyConfirmedVisibility(_ changes: [StarGiftReference: Bool]) {
++        if case .loading = self.dataState {
++            self.visibilityDuringLoad.merge(changes) { _, value in value }
++        } else if case .loading = self.filteredDataState {
++            self.visibilityDuringLoad.merge(changes) { _, value in value }
++        }
++        let restoreDateOrder = self.collectionId == nil
++        self.gifts = applyingGiftVisibility(changes, to: self.gifts, restoreDateOrder: restoreDateOrder)
++        let oldCount = self.filteredGifts.count
++        self.filteredGifts = applyingGiftVisibility(changes, to: self.filteredGifts, filter: self.filter, restoreDateOrder: restoreDateOrder && self.sorting == .date)
++        let removed = oldCount - self.filteredGifts.count
++        self.filteredCount = self.filteredCount.map { max(Int32(self.filteredGifts.count), $0 - Int32(removed)) }
++        let cacheId = giftsEntryId(peerId: self.peerId, collectionId: self.collectionId)
++        _ = self.account.postbox.transaction { transaction in
++            guard let cached = transaction.retrieveItemCacheEntry(id: cacheId)?.get(CachedProfileGifts.self) else { return }
++            cached.gifts = applyingGiftVisibility(changes, to: cached.gifts, restoreDateOrder: restoreDateOrder)
++            if let entry = CodableEntry(cached) {
++                transaction.putItemCacheEntry(id: cacheId, entry: entry)
++            }
++        }.startStandalone()
++        self.pushState()
++        if removed > 0 && self.filteredGifts.isEmpty {
++            self.loadMore()
++        }
++    }
++
++    func updateStarGiftsAddedToProfile(references: [StarGiftReference], added: Bool) -> Signal<(StarGiftReference, Bool), NoError> {
++        let account = self.account
++        let peerId = self.peerId
++        // The single-item action replaces its previous disposable. Keep a
++        // separate serial queue for a batch and publish only confirmed changes.
++        let requests = Signal<StarGiftReference, NoError> { subscriber in
++            var seen = Set<StarGiftReference>()
++            for reference in references where seen.insert(reference).inserted {
++                subscriber.putNext(reference)
++            }
++            subscriber.putCompletion()
++            return EmptyDisposable
++        }
++        var changes: [StarGiftReference: Bool] = [:]
++        return requests
++        |> mapToQueue { reference -> Signal<(StarGiftReference, Bool), NoError> in
++            return requestStarGiftAddedToProfile(account: account, reference: reference, added: added)
++            |> map { (reference, $0) }
++        }
++        |> deliverOn(self.queue)
++        |> beforeNext { result in
++            if result.1 { changes[result.0] = added }
++        }
++        |> beforeCompleted {
++            if !changes.isEmpty {
++                confirmedGiftVisibility.putNext((account, peerId, changes))
++            }
++        }
++    }
++
+     func updateStarGiftAddedToProfile(reference: StarGiftReference, added: Bool) {
+         self.actionDisposable.set(
+             _internal_updateStarGiftAddedToProfile(account: self.account, reference: reference, added: added).startStrict()
+@@ -3487,6 +3574,20 @@ public final class ProfileGiftsContext {
+         }
+     }
+     
++    public func updateStarGiftsAddedToProfile(references: [StarGiftReference], added: Bool) -> Signal<(StarGiftReference, Bool), NoError> {
++        return Signal { subscriber in
++            let disposable = MetaDisposable()
++            self.impl.with { impl in
++                disposable.set(impl.updateStarGiftsAddedToProfile(references: references, added: added).start(next: { result in
++                    subscriber.putNext(result)
++                }, completed: {
++                    subscriber.putCompletion()
++                }))
++            }
++            return disposable
++        }
++    }
++
+     public func updateStarGiftAddedToProfile(reference: StarGiftReference, added: Bool) {
+         self.impl.with { impl in
+             impl.updateStarGiftAddedToProfile(reference: reference, added: added)
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift
 index 066bb84392a0d4870fd90d6da5a535841a0c48ee..3db86df7602f56872772cc98dc425f1c7805385c 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift
@@ -18383,6 +18946,572 @@ index 0000000000000000000000000000000000000000..f51ed4688878c65186902790dcefe61f
 +        assert(XGramProfileRegistrationMonth.resolve(officialDate: nil, peerId: 8_960_000_000, canEstimate: true) == nil)
 +    }
 +}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
+index b3733eaa5efcec00d0251cac4110bd9d850ab4a7..d4c8a98e3a64b4538985d507e348830fe6f34f0b 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
+@@ -13,26 +13,41 @@ import ViewControllerComponent
+ import BundleIconComponent
+ import BottomButtonPanelComponent
+ import ContextUI
++import GlassControls
++import UndoUI
++
++extension ProfileGiftsContext.State.StarGift {
++    var publicGiftLink: String? {
++        guard case let .unique(gift) = self.gift, !gift.slug.isEmpty else { return nil }
++        return "https://t.me/nft/\(gift.slug)"
++    }
++}
+ 
+ final class AddGiftsScreenComponent: Component {
+     typealias EnvironmentType = ViewControllerComponentContainer.Environment
+     
+     let context: AccountContext
+     let peerId: EnginePeer.Id
+-    let collectionId: Int32
++    let collectionId: Int32?
++    let initialGift: ProfileGiftsContext.State.StarGift?
++    let canManage: Bool
+     let remainingCount: Int32
+     let profileGifts: ProfileGiftsContext
+ 
+     init(
+         context: AccountContext,
+         peerId: EnginePeer.Id,
+-        collectionId: Int32,
++        collectionId: Int32?,
++        initialGift: ProfileGiftsContext.State.StarGift?,
++        canManage: Bool,
+         remainingCount: Int32,
+         profileGifts: ProfileGiftsContext
+     ) {
+         self.context = context
+         self.peerId = peerId
+         self.collectionId = collectionId
++        self.initialGift = initialGift
++        self.canManage = canManage
+         self.remainingCount = remainingCount
+         self.profileGifts = profileGifts
+     }
+@@ -55,6 +70,7 @@ final class AddGiftsScreenComponent: Component {
+         
+         private let buttonPanel = ComponentView<Empty>()
+         private var bottomPanelHeight: CGFloat = 68.0
++        private var changingVisibility = false
+         
+         private var isUpdating: Bool = false
+         
+@@ -83,6 +99,28 @@ final class AddGiftsScreenComponent: Component {
+             
+             self.scrollView.delegate = self
+             self.addSubview(self.scrollView)
++
++            let gesture = ItemRangeSelectionGesture(prepare: { [weak self] point in
++                guard let self, !self.changingVisibility, let list = self.giftsListView else { return nil }
++                return list.prepareSelection(at: self.convert(point, to: list))
++            }, viewport: { [weak self] in
++                guard let self, let environment = self.environment else { return .zero }
++                return self.scrollView.frame.inset(by: UIEdgeInsets(top: environment.navigationHeight, left: 16.0, bottom: self.bottomPanelHeight, right: 16.0))
++            }, update: { [weak self] point in
++                guard let self, let list = self.giftsListView else { return }
++                list.extendSelection(to: self.convert(point, to: list))
++            }, scroll: { [weak self] distance in
++                guard let self else { return }
++                let scroll = self.scrollView
++                let y = max(0.0, min(scroll.contentOffset.y + distance, scroll.contentSize.height - scroll.bounds.height))
++                if y != scroll.contentOffset.y {
++                    scroll.contentOffset = CGPoint(x: 0.0, y: y)
++                }
++            }, finish: { [weak self] cancelled in
++                self?.giftsListView?.finishSelection(cancelled: cancelled)
++            })
++            self.addGestureRecognizer(gesture)
++            self.scrollView.panGestureRecognizer.require(toFail: gesture)
+         }
+         
+         required init?(coder: NSCoder) {
+@@ -108,9 +146,11 @@ final class AddGiftsScreenComponent: Component {
+             let contentHeight = giftsListView.updateScrolling(topInset: environment.navigationHeight + 10.0, visibleBounds: visibleBounds, transition: transition)
+         
+             var contentSize = CGSize(width: self.scrollView.bounds.width, height: contentHeight)
+-            contentSize.height += environment.safeInsets.bottom
+-            contentSize.height = max(contentSize.height, self.scrollView.bounds.size.height)
+-            contentSize.height += self.bottomPanelHeight
++            if self.component?.initialGift == nil {
++                contentSize.height += environment.safeInsets.bottom
++                contentSize.height = max(contentSize.height, self.scrollView.bounds.size.height)
++            }
++            contentSize.height = max(contentSize.height + self.bottomPanelHeight, self.scrollView.bounds.size.height)
+             transition.setFrame(view: giftsListView, frame: CGRect(origin: CGPoint(), size: contentSize))
+             
+             if self.scrollView.contentSize != contentSize {
+@@ -123,6 +163,123 @@ final class AddGiftsScreenComponent: Component {
+             }
+         }
+         
++        private func updateActions(list: GiftsListView, environment: EnvironmentType, availableSize: CGSize, left: CGFloat, right: CGFloat, transition: ComponentTransition) {
++            let gifts = list.selectedItems
++            let strings = environment.strings
++            if !self.changingVisibility {
++                let title = gifts.isEmpty ? strings.Conversation_ContextMenuSelect : strings.SharedMedia_GiftCount(Int32(gifts.count))
++                if let controller = environment.controller(), controller.title != title {
++                    controller.title = title
++                }
++            }
++            var items: [GlassControlGroupComponent.Item] = []
++            func add(_ id: String, _ icon: String, _ label: String, enabled: Bool, action: @escaping () -> Void) {
++                let active = enabled && !self.changingVisibility
++                items.append(GlassControlGroupComponent.Item(id: id, content: .icon(icon), foregroundColor: active ? nil : environment.theme.list.itemDisabledTextColor, action: active ? action : nil, accessibilityLabel: label))
++            }
++            let hasLinks = gifts.contains { $0.publicGiftLink != nil }
++            add("share", "Chat/Context Menu/Forward", strings.PeerInfo_Gifts_Context_Share, enabled: hasLinks) { [weak self] in
++                self?.useLinks(share: true)
++            }
++            add("copy", "Chat/Context Menu/Link", strings.PeerInfo_Gifts_Context_CopyLink, enabled: hasLinks) { [weak self] in
++                self?.useLinks(share: false)
++            }
++            if self.component?.canManage == true {
++                add("hide", "Peer Info/HideIcon", strings.PeerInfo_Gifts_Context_Hide, enabled: gifts.contains { $0.savedToProfile && $0.reference != nil }) { [weak self] in
++                    self?.setVisible(false)
++                }
++                add("show", "Peer Info/ShowIcon", strings.PeerInfo_Gifts_Context_Show, enabled: gifts.contains { !$0.savedToProfile && $0.reference != nil }) { [weak self] in
++                    self?.setVisible(true)
++                }
++            }
++            let width = max(0.0, availableSize.width - left - right)
++            let height = min(52.0, floor(width / CGFloat(items.count)))
++            let size = self.buttonPanel.update(
++                transition: transition,
++                component: AnyComponent(GlassControlGroupComponent(theme: environment.theme, preferClearGlass: false, background: .panel, items: items, minWidth: 0.0)),
++                environment: {},
++                containerSize: CGSize(width: width, height: height)
++            )
++            self.bottomPanelHeight = size.height + max(12.0, environment.safeInsets.bottom) + 10.0
++            if let panel = self.buttonPanel.view {
++                if panel.superview == nil {
++                    self.addSubview(panel)
++                }
++                let y = gifts.isEmpty && !self.changingVisibility ? availableSize.height : availableSize.height - self.bottomPanelHeight + 10.0
++                transition.setFrame(view: panel, frame: CGRect(origin: CGPoint(x: left + floor((width - size.width) / 2.0), y: y), size: size))
++            }
++        }
++
++        private func useLinks(share: Bool) {
++            guard !self.changingVisibility, let component = self.component, let controller = self.environment?.controller(), let gifts = self.giftsListView?.selectedItems else { return }
++            let links = gifts.compactMap { $0.publicGiftLink }
++            guard !links.isEmpty else { return }
++            let context = component.context
++            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
++            let strings = presentationData.strings
++            let russian = strings.baseLanguageCode.hasPrefix("ru")
++            let text = links.joined(separator: "\n")
++            let copied: () -> Void = { [weak controller] in
++                let message = links.count == 1 ? strings.Conversation_LinkCopied : strings.Conversation_LinksCopied
++                controller?.present(UndoOverlayController(presentationData: presentationData, content: .linkCopied(title: nil, text: message), elevatedLayout: true, animateInAsReplacement: false, action: { _ in false }), in: .current)
++            }
++            let action: () -> Void = { [weak controller] in
++                guard let controller else { return }
++                if share {
++                    let params = ShareControllerParams(subject: links.count == 1 ? .url(text) : .text(text), externalShare: false, actionCompleted: copied)
++                    controller.present(context.sharedContext.makeShareScreen(context: context, params: params), in: .window(.root))
++                } else {
++                    UIPasteboard.general.string = text
++                    copied()
++                }
++            }
++            if share && text.utf16.count > 4096 {
++                let message = russian ? "Ссылки не помещаются в одно сообщение. Выберите меньше подарков или скопируйте все ссылки." : "These links exceed the message limit. Select fewer gifts or copy all links."
++                controller.present(textAlertController(context: context, title: nil, text: message, actions: [TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})]), in: .window(.root))
++            } else if links.count < gifts.count {
++                let message = russian ? "Ссылки есть только у коллекционных подарков. Доступно \(links.count) из \(gifts.count)." : "Only collectible gifts have links. \(links.count) of \(gifts.count) are available."
++                controller.present(textAlertController(context: context, title: nil, text: message, actions: [
++                    TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {}),
++                    TextAlertAction(type: .defaultAction, title: share ? strings.PeerInfo_Gifts_Context_Share : strings.PeerInfo_Gifts_Context_CopyLink, action: action)
++                ]), in: .window(.root))
++            } else {
++                action()
++            }
++        }
++
++        private func setVisible(_ visible: Bool) {
++            guard !self.changingVisibility, let component = self.component, component.canManage, let list = self.giftsListView, let controller = self.environment?.controller() else { return }
++            let references = list.selectedItems.filter { $0.savedToProfile != visible }.compactMap { $0.reference }
++            guard !references.isEmpty else { return }
++            self.changingVisibility = true
++            self.scrollView.isUserInteractionEnabled = false
++            self.state?.updated(transition: .immediate)
++            controller.title = "0 / \(references.count)"
++            var completed = 0
++            var failed = Set<StarGiftReference>()
++            _ = (component.profileGifts.updateStarGiftsAddedToProfile(references: references, added: visible)
++            |> deliverOnMainQueue).startStandalone(next: { [weak controller] result in
++                completed += 1
++                if !result.1 {
++                    failed.insert(result.0)
++                }
++                controller?.title = "\(completed) / \(references.count)"
++            }, completed: { [weak self, weak controller] in
++                guard let self, let controller else { return }
++                self.changingVisibility = false
++                self.scrollView.isUserInteractionEnabled = true
++                if failed.isEmpty {
++                    controller.dismiss(animated: true)
++                } else {
++                    self.giftsListView?.keepFailedSelection(failed)
++                    self.state?.updated(transition: .immediate)
++                    let strings = component.context.sharedContext.currentPresentationData.with { $0 }.strings
++                    let message = strings.baseLanguageCode.hasPrefix("ru") ? "Не удалось изменить видимость \(failed.count) из \(references.count). Эти подарки остались выделены." : "Could not update \(failed.count) of \(references.count). These gifts remain selected."
++                    controller.present(textAlertController(context: component.context, title: nil, text: message, actions: [TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})]), in: .window(.root))
++                }
++            })
++        }
++
+         func update(component: AddGiftsScreenComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<EnvironmentType>, transition: ComponentTransition) -> CGSize {
+             self.isUpdating = true
+             defer {
+@@ -134,6 +291,10 @@ final class AddGiftsScreenComponent: Component {
+                 giftsListView = current
+             } else {
+                 giftsListView = GiftsListView(context: component.context, peerId: component.peerId, profileGifts: component.profileGifts, giftsCollections: nil, canSelect: true, ignoreCollection: component.collectionId, remainingSelectionCount: component.remainingCount)
++                if let gift = component.initialGift {
++                    giftsListView.linksOnly = !component.canManage
++                    giftsListView.selectInitially(gift)
++                }
+                 giftsListView.onContentUpdated = { [weak self] in
+                     guard let self else {
+                         return
+@@ -144,7 +305,7 @@ final class AddGiftsScreenComponent: Component {
+                     guard let self else {
+                         return
+                     }
+-                    self.state?.updated(transition: .spring(duration: 0.4))
++                    self.state?.updated(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .spring(duration: 0.4))
+                 }
+                 self.scrollView.addSubview(giftsListView)
+                 self.giftsListView = giftsListView
+@@ -160,6 +321,16 @@ final class AddGiftsScreenComponent: Component {
+             let bottomInsets = environment.bottomEdgeSideInsets()
+             let sideInset: CGFloat = 16.0 + bottomInsets.left
+             let rightSideInset: CGFloat = 16.0 + bottomInsets.right
++            if component.initialGift != nil {
++                self.updateActions(list: giftsListView, environment: environment, availableSize: availableSize, left: sideInset, right: rightSideInset, transition: transition)
++            } else {
++                self.updateCollectionButton(list: giftsListView, environment: environment, availableSize: availableSize, sideInset: sideInset, rightSideInset: rightSideInset, transition: transition)
++            }
++
++            return self.updateGrid(component: component, list: giftsListView, environment: environment, availableSize: availableSize, transition: transition)
++        }
++
++        private func updateCollectionButton(list giftsListView: GiftsListView, environment: EnvironmentType, availableSize: CGSize, sideInset: CGFloat, rightSideInset: CGFloat, transition: ComponentTransition) {
+             let buttonString = environment.strings.AddGifts_AddGifts(Int32(max(1, giftsListView.selectedItems.count)))
+             let bottomPanelSize = self.buttonPanel.update(
+                 transition: transition,
+@@ -189,6 +360,9 @@ final class AddGiftsScreenComponent: Component {
+                 }
+                 transition.setFrame(view: buttonPanelView, frame: CGRect(origin: CGPoint(x: 0.0, y: availableSize.height - bottomPanelSize.height + bottomPanelOffset), size: bottomPanelSize))
+             }
++        }
++
++        private func updateGrid(component: AddGiftsScreenComponent, list giftsListView: GiftsListView, environment: EnvironmentType, availableSize: CGSize, transition: ComponentTransition) -> CGSize {
+             
+             // iPhone Duo: when the side insets differ (one is the side strip, whose top holds the status corner), the grid
+             // scrolls in the band between them, as PeerInfoStoryGridScreen's does; equal insets keep the full-width grid.
+@@ -197,7 +371,7 @@ final class AddGiftsScreenComponent: Component {
+ 
+             let visibleBounds = self.scrollView.bounds.insetBy(dx: 0.0, dy: -10.0)
+             let presentationData = component.context.sharedContext.currentPresentationData.with({ $0 })
+-            let _ = giftsListView.update(size: listFrame.size, sideInset: 0.0, bottomInset: max(environment.safeInsets.bottom, bottomPanelSize.height), deviceMetrics: environment.deviceMetrics, visibleHeight: availableSize.height, isScrollingLockedAtTop: false, expandProgress: 0.0, presentationData: presentationData, synchronous: false, visibleBounds: visibleBounds, transition: transition.containedViewLayoutTransition)
++            let _ = giftsListView.update(size: listFrame.size, sideInset: 0.0, bottomInset: max(environment.safeInsets.bottom, self.bottomPanelHeight), deviceMetrics: environment.deviceMetrics, visibleHeight: availableSize.height, isScrollingLockedAtTop: false, expandProgress: 0.0, presentationData: presentationData, synchronous: false, visibleBounds: visibleBounds, transition: transition.containedViewLayoutTransition)
+ 
+             transition.setFrame(view: self.backgroundView, frame: CGRect(origin: .zero, size: availableSize))
+             self.backgroundView.backgroundColor = environment.theme.list.blocksBackgroundColor
+@@ -205,6 +379,13 @@ final class AddGiftsScreenComponent: Component {
+             transition.setFrame(view: self.scrollView, frame: listFrame)
+             
+             self.updateScrolling(transition: transition)
++            if let frame = giftsListView.takeFocusFrame() {
++                let visible = self.scrollView.bounds.inset(by: UIEdgeInsets(top: environment.navigationHeight, left: 0.0, bottom: self.bottomPanelHeight, right: 0.0))
++                if !visible.contains(frame) {
++                    let y = max(0.0, min(frame.midY - visible.midY, self.scrollView.contentSize.height - availableSize.height))
++                    self.scrollView.setContentOffset(CGPoint(x: 0.0, y: y), animated: false)
++                }
++            }
+             
+             return availableSize
+         }
+@@ -227,26 +408,32 @@ final class AddGiftsScreenComponent: Component {
+ public final class AddGiftsScreen: ViewControllerComponentContainer {
+     private let context: AccountContext
+     private let peerId: EnginePeer.Id
+-    private let collectionId: Int32
+     fileprivate let completion: ([ProfileGiftsContext.State.StarGift]) -> Void
+     
+     private let profileGifts: ProfileGiftsContext
+     
+     private let filterButton: FilterHeaderButton
+     
+-    public init(
++    public convenience init(
+         context: AccountContext,
+         peerId: EnginePeer.Id,
+         collectionId: Int32,
+         remainingCount: Int32,
+         completion: @escaping ([ProfileGiftsContext.State.StarGift]) -> Void
+     ) {
++        self.init(context: context, profileGifts: ProfileGiftsContext(account: context.account, peerId: peerId), collectionId: collectionId, remainingCount: remainingCount, initialGift: nil, canManage: false, completion: completion)
++    }
++
++    convenience init(context: AccountContext, profileGifts: ProfileGiftsContext, initialGift: ProfileGiftsContext.State.StarGift, canManage: Bool) {
++        self.init(context: context, profileGifts: profileGifts, collectionId: nil, remainingCount: .max, initialGift: initialGift, canManage: canManage, completion: { _ in })
++    }
++
++    private init(context: AccountContext, profileGifts: ProfileGiftsContext, collectionId: Int32?, remainingCount: Int32, initialGift: ProfileGiftsContext.State.StarGift?, canManage: Bool, completion: @escaping ([ProfileGiftsContext.State.StarGift]) -> Void) {
++        let peerId = profileGifts.peerId
+         self.context = context
+         self.peerId = peerId
+-        self.collectionId = collectionId
+         self.completion = completion
+-        
+-        self.profileGifts = ProfileGiftsContext(account: context.account, peerId: peerId)
++        self.profileGifts = profileGifts
+         
+         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+         self.filterButton = FilterHeaderButton(presentationData: presentationData)
+@@ -255,11 +442,13 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
+             context: context,
+             peerId: peerId,
+             collectionId: collectionId,
++            initialGift: initialGift,
++            canManage: canManage,
+             remainingCount: remainingCount,
+             profileGifts: self.profileGifts
+         ), navigationBarAppearance: .default, theme: .default, updatedPresentationData: nil)
+         
+-        self.title = presentationData.strings.AddGifts_Title
++        self.title = initialGift != nil ? presentationData.strings.SharedMedia_GiftCount(1) : presentationData.strings.AddGifts_Title
+         self.navigationPresentation = .modal
+         
+         self.scrollToTop = { [weak self] in
+@@ -275,7 +464,9 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
+         self.filterButton.addTarget(self, action: #selector(self.filterPressed), forControlEvents: .touchUpInside)
+         
+         self.navigationItem.leftBarButtonItem = UIBarButtonItem(title: "___close", style: .plain, target: self, action: #selector(self.cancelPressed))
+-        self.navigationItem.rightBarButtonItem = UIBarButtonItem(customDisplayNode: self.filterButton)
++        if initialGift == nil {
++            self.navigationItem.rightBarButtonItem = UIBarButtonItem(customDisplayNode: self.filterButton)
++        }
+     }
+     
+     required public init(coder aDecoder: NSCoder) {
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
+index 08011565e1907ea542ed2db9f764b53ac20220a1..8dbc03c2ad17431ca84c1778f5f5af8cbaed59c9 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
+@@ -42,6 +42,7 @@ final class GiftsListView: UIView {
+     private let giftsCollections: ProfileGiftsCollectionsContext?
+     
+     private let canSelect: Bool
++    var linksOnly = false
+     private let ignoreCollection: Int32?
+     private let remainingSelectionCount: Int32
+     
+@@ -88,6 +89,11 @@ final class GiftsListView: UIView {
+     
+     private(set) var selectedItemIds = Set<AnyHashable>()
+     private var selectedItemsMap: [AnyHashable: ProfileGiftsContext.State.StarGift] = [:]
++    private var selectionFrames: [AnyHashable: CGRect] = [:]
++    private var focusId: AnyHashable?
++    private var focusFrame: CGRect?
++    private var selectionDrag: ItemRangeSelection<AnyHashable>?
++    private var lastDragId: AnyHashable?
+     var selectionUpdated: () -> Void = { }
+     
+     var displayUnpinScreen: ((ProfileGiftsContext.State.StarGift, (() -> Void)?) -> Void)?
+@@ -95,13 +101,10 @@ final class GiftsListView: UIView {
+     var selectedItems: [ProfileGiftsContext.State.StarGift] {
+         var gifts: [ProfileGiftsContext.State.StarGift] = []
+         var existingIds = Set<AnyHashable>()
+-        if let currentGifts = self.profileGifts.currentState?.gifts {
++        if let currentGifts = self.starsProducts {
+             for gift in currentGifts {
+-                if let itemId = gift.reference?.stringValue {
+-                    if self.selectedItemIds.contains(itemId) {
+-                        gifts.append(gift)
+-                        existingIds.insert(itemId)
+-                    }
++                if let id = self.selectionId(gift), self.selectedItemIds.contains(id), existingIds.insert(id).inserted {
++                    gifts.append(gift)
+                 }
+             }
+         }
+@@ -112,6 +115,81 @@ final class GiftsListView: UIView {
+         }
+         return gifts
+     }
++
++    private func selectionId(_ gift: ProfileGiftsContext.State.StarGift) -> AnyHashable? {
++        if self.linksOnly && gift.publicGiftLink == nil {
++            return nil
++        }
++        if let ignoreCollection = self.ignoreCollection, gift.collectionIds?.contains(ignoreCollection) == true {
++            return nil
++        }
++        if let reference = gift.reference {
++            return reference.stringValue
++        }
++        // A public collectible can have a link but no private saved-gift id.
++        if self.ignoreCollection == nil, case let .unique(unique) = gift.gift, !unique.slug.isEmpty {
++            return StarGiftReference.slug(slug: unique.slug).stringValue
++        }
++        return nil
++    }
++
++    func selectInitially(_ gift: ProfileGiftsContext.State.StarGift) {
++        guard let id = self.selectionId(gift) else { return }
++        self.selectedItemIds = [id]
++        self.focusId = id
++    }
++
++    func takeFocusFrame() -> CGRect? {
++        guard let frame = self.focusFrame else { return nil }
++        self.focusId = nil
++        self.focusFrame = nil
++        return frame
++    }
++
++    private func applySelection(_ ids: Set<AnyHashable>) {
++        guard ids != self.selectedItemIds else { return }
++        self.selectedItemIds = ids
++        if self.ignoreCollection != nil {
++            // Collection editing allows changing the filter mid-selection.
++            self.selectedItemsMap = self.selectedItemsMap.filter { ids.contains($0.key) }
++            for gift in self.starsProducts ?? [] {
++                if let id = self.selectionId(gift), ids.contains(id) {
++                    self.selectedItemsMap[id] = gift
++                }
++            }
++        }
++        self.updateScrolling(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .easeInOut(duration: 0.2))
++        self.selectionUpdated()
++    }
++
++    func prepareSelection(at point: CGPoint) -> ItemRangeSelectionGesture.Start? {
++        guard let (id, frame) = self.selectionFrames.first(where: { $0.value.contains(point) }) else { return nil }
++        self.selectionDrag = ItemRangeSelection(anchor: id, initial: self.selectedItemIds)
++        self.lastDragId = nil
++        return point.x < frame.minX + 44.0 && point.y < frame.minY + 44.0 ? .check : .tile
++    }
++
++    func extendSelection(to point: CGPoint) {
++        guard let drag = self.selectionDrag, let products = self.starsProducts,
++              let (id, _) = self.selectionFrames.first(where: { $0.value.insetBy(dx: -5.0, dy: -5.0).contains(point) }),
++              id != self.lastDragId else { return }
++        let order = products.compactMap { self.selectionId($0) }
++        guard let ids = drag.selection(in: order, through: id, limit: self.remainingSelectionCount) else { return }
++        self.lastDragId = id
++        self.applySelection(ids)
++    }
++
++    func finishSelection(cancelled: Bool) {
++        if cancelled, let drag = self.selectionDrag {
++            self.applySelection(drag.initial)
++        }
++        self.selectionDrag = nil
++        self.lastDragId = nil
++    }
++
++    func keepFailedSelection(_ failed: Set<StarGiftReference>) {
++        self.applySelection(Set(failed.map { AnyHashable($0.stringValue) }))
++    }
+     
+     private(set) var pinnedReferences: [StarGiftReference] = []
+     private var isReordering: Bool = false
+@@ -522,8 +600,13 @@ final class GiftsListView: UIView {
+         var validIds: [AnyHashable] = []
+         var itemFrame = CGRect(origin: CGPoint(x: itemsSideInset, y: topInset), size: starsOptionSize)
+         
++        self.selectionFrames.removeAll(keepingCapacity: true)
+         var index: Int32 = 0
+         for product in starsProducts {
++            let selectionId = self.canSelect ? self.selectionId(product) : nil
++            if let selectionId, selectionId == self.focusId {
++                self.focusFrame = itemFrame
++            }
+             var isVisible = false
+             if visibleBounds.intersects(itemFrame) {
+                 isVisible = true
+@@ -596,12 +679,10 @@ final class GiftsListView: UIView {
+                     }
+                 }
+                 
+-                let itemReferenceId = product.reference?.stringValue ?? ""
+-                
+-                var isAdded = false
+-                if let ignoreCollection = self.ignoreCollection, let collectionIds = product.collectionIds, collectionIds.contains(ignoreCollection) {
+-                    isAdded = true
++                if let selectionId {
++                    self.selectionFrames[selectionId] = itemFrame
+                 }
++                let isAdded = self.canSelect && selectionId == nil
+                 
+                 var itemAlpha: CGFloat = 1.0
+                 if isAdded {
+@@ -622,7 +703,7 @@ final class GiftsListView: UIView {
+                             resellPrice: resellAmount?.amount.value,
+                             resellPriceCurrency: resellAmount?.currency ?? .stars,
+                             isHidden: !product.savedToProfile,
+-                            isSelected: self.selectedItemIds.contains(itemReferenceId),
++                            isSelected: selectionId.map { self.selectedItemIds.contains($0) } ?? false,
+                             isPinned: !self.canSelect && product.pinnedToTop,
+                             isEditing: self.isReordering && !self.isCollection,
+                             mode: self.canSelect && !isAdded ? .select : .profile,
+@@ -636,16 +717,14 @@ final class GiftsListView: UIView {
+                                     return
+                                 }
+                                 if self.canSelect {
+-                                    if self.selectedItemIds.contains(itemReferenceId) {
+-                                        self.selectedItemIds.remove(itemReferenceId)
+-                                    } else {
+-                                        if self.selectedItemIds.count < self.remainingSelectionCount {
+-                                            self.selectedItemIds.insert(itemReferenceId)
+-                                            self.selectedItemsMap[itemReferenceId] = product
+-                                        }
++                                    guard let selectionId else { return }
++                                    var ids = self.selectedItemIds
++                                    if ids.contains(selectionId) {
++                                        ids.remove(selectionId)
++                                    } else if ids.count < self.remainingSelectionCount {
++                                        ids.insert(selectionId)
+                                     }
+-                                    self.selectionUpdated()
+-                                    self.updateScrolling(transition: .easeInOut(duration: 0.25))
++                                    self.applySelection(ids)
+                                 } else if self.isReordering {
+                                     if case .unique = product.gift, !product.pinnedToTop, let reference = product.reference, let items = self.starsProducts {
+                                         if self.pinnedReferences.count >= self.maxPinnedCount {
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
+index ce92654c81f09ccc1e98c624d61632b92c682590..9b33c11e257d54d0ef792d348c33d057f17e218d 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
+@@ -1211,6 +1211,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+             }
+         }
+         
++        if gift.publicGiftLink != nil || (canManage && gift.reference != nil) {
++            items.append(.action(ContextMenuActionItem(text: strings.Conversation_ContextMenuSelect, icon: { theme in
++                generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Select"), color: theme.contextMenu.primaryColor)
++            }, action: { [weak self] controller, _ in
++                controller?.dismiss(completion: { [weak self] in
++                    guard let self else { return }
++                    self.parentController?.push(AddGiftsScreen(context: self.context, profileGifts: profileGifts, initialGift: gift, canManage: canManage))
++                })
++            })))
++        }
++
+         if case let .unique(gift) = gift.gift {
+             let link = "https://t.me/nft/\(gift.slug)"
+             
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
 index 91b084cd4e74bc90e02711995793b914e43fe23c..241287e08bc394d240e666ccff05892e25e20f02 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
