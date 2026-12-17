@@ -7,40 +7,43 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/create_ai_box.h"
 
-#include "apiwrap.h"
 #include "base/object_ptr.h"
-#include "base/weak_ptr.h"
 #include "boxes/create_ai_tone_box.h"
+#include "boxes/translate_box.h"
 #include "chat_helpers/compose/compose_show.h"
+#include "core/application.h"
+#include "core/core_settings.h"
 #include "data/data_file_origin.h"
 #include "data/data_msg_id.h"
 #include "info/channel_statistics/boosts/giveaway/boost_badge.h" // InfiniteRadialAnimationWidget.
-#include "iv/iv_cached_media.h"
-#include "iv/iv_rich_page.h"
 #include "iv/markdown/iv_markdown_article.h"
 #include "iv/markdown/iv_markdown_article_scroll_forwarder.h"
 #include "iv/markdown/iv_markdown_common.h"
 #include "iv/markdown/iv_markdown_prepare.h"
+#include "iv/iv_cached_media.h"
+#include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "mtproto/mtproto_response.h"
+#include "mtproto/sender.h"
 #include "spellcheck/spellcheck_types.h"
 #include "ui/boxes/about_cocoon_box.h"
 #include "ui/boxes/choose_language_box.h"
 #include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme.h"
 #include "ui/layers/generic_box.h"
-#include "ui/painter.h"
-#include "ui/rp_widget.h"
+#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
-#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/slide_wrap.h"
+#include "ui/painter.h"
+#include "ui/rp_widget.h"
 #include "window/themes/window_theme.h"
+
 #include "styles/style_boxes.h"
-#include "styles/style_chat.h"
+#include "styles/style_compose_ai_box.h"
 #include "styles/style_iv.h"
 #include "styles/style_layers.h"
 
@@ -48,20 +51,6 @@ namespace Iv::Editor {
 namespace {
 
 constexpr auto kPromptRemainingThreshold = 100;
-
-[[nodiscard]] LanguageId DefaultAiTranslateTo(LanguageId offeredFrom) {
-	const auto current = LanguageId{
-		QLocale(Lang::LanguageIdOrDefault(Lang::Id())).language()
-	};
-	if (current && (current != offeredFrom)) {
-		return current;
-	}
-	const auto english = LanguageId{ QLocale::English };
-	if (english != offeredFrom) {
-		return english;
-	}
-	return LanguageId{ QLocale::Spanish };
-}
 
 [[nodiscard]] TextWithEntities SelectorTitle(LanguageId id) {
 	return tr::lng_ai_compose_in_language(
@@ -92,7 +81,7 @@ private:
 	void mouseReleaseEvent(QMouseEvent *e) override;
 	bool eventHook(QEvent *e) override;
 
-	void paintArticle(Painter &p, QRect clip);
+	void paintArticle(QPainter &p, QRect clip);
 	void requestArticleRepaint(QRect articleRect);
 	void detachArticleBindings();
 
@@ -267,7 +256,7 @@ bool ResponseIsland::eventHook(QEvent *e) {
 	return RpWidget::eventHook(e);
 }
 
-void ResponseIsland::paintArticle(Painter &p, QRect clip) {
+void ResponseIsland::paintArticle(QPainter &p, QRect clip) {
 	if (!_hasArticle) {
 		return;
 	}
@@ -321,7 +310,7 @@ int ResponseIsland::controlRowHeight() const {
 }
 
 void ResponseIsland::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	{
 		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
@@ -372,7 +361,13 @@ void ResponseIsland::resizeEvent(QResizeEvent *e) {
 }
 
 struct State {
+	explicit State(not_null<Main::Session*> session)
+	: session(session)
+	, api(&session->mtp()) {
+	}
+
 	not_null<Main::Session*> session;
+	MTP::Sender api;
 	Fn<void(std::shared_ptr<const RichPage>)> applyToPage;
 	mtpRequestId requestId = 0;
 	Ui::InputField *prompt = nullptr;
@@ -398,11 +393,9 @@ struct State {
 } // namespace
 
 void CreateAiBox(not_null<Ui::GenericBox*> box, CreateAiBoxArgs &&args) {
-	const auto state = box->lifetime().make_state<State>(State{
-		.session = args.session,
-		.applyToPage = std::move(args.applyToPage),
-		.language = DefaultAiTranslateTo(LanguageId()),
-	});
+	const auto state = box->lifetime().make_state<State>(args.session);
+	state->applyToPage = std::move(args.applyToPage);
+	state->language = Ui::DefaultTranslateTo(LanguageId());
 
 	box->setWidth(st::boxWideWidth);
 	box->setTitle(tr::lng_ai_compose_create_title());
@@ -415,7 +408,12 @@ void CreateAiBox(not_null<Ui::GenericBox*> box, CreateAiBoxArgs &&args) {
 			Ui::InputField::Mode::MultiLine,
 			rpl::producer<QString>()),
 		st::aiToneFieldsMargin);
-	prompt->setSubmitSettings(Ui::InputField::SubmitSettings::None);
+	prompt->setSubmitSettings(Core::App().settings().sendSubmitWay());
+	prompt->submits() | rpl::on_next([=] {
+		if (!state->loading.current()) {
+			state->generate();
+		}
+	}, prompt->lifetime());
 	const auto promptLimit = state->session->appConfig().get<int>(
 		u"aicompose_tone_prompt_length_max"_q,
 		1024);
@@ -423,6 +421,10 @@ void CreateAiBox(not_null<Ui::GenericBox*> box, CreateAiBoxArgs &&args) {
 		.customThreshold = kPromptRemainingThreshold,
 	});
 	state->prompt = prompt;
+
+	box->setShowFinishedCallback([=] {
+		prompt->setFocusFast();
+	});
 
 	const auto promptPad = st::aiToneFieldPadding;
 	const auto promptLineHeight = st::aiTonePromptField.style.font->height;
@@ -474,10 +476,7 @@ void CreateAiBox(not_null<Ui::GenericBox*> box, CreateAiBoxArgs &&args) {
 		}
 		state->page = nullptr;
 		state->phase = State::Phase::Initial;
-		if (state->requestId) {
-			state->session->api().request(state->requestId).cancel();
-			state->requestId = 0;
-		}
+		state->api.request(base::take(state->requestId)).cancel();
 		state->loading = false;
 		state->rebuildButtons();
 	}, prompt->lifetime());
@@ -593,10 +592,7 @@ void CreateAiBox(not_null<Ui::GenericBox*> box, CreateAiBoxArgs &&args) {
 			|| prompt.size() > promptLimit) {
 			return;
 		}
-		if (state->requestId) {
-			state->session->api().request(state->requestId).cancel();
-			state->requestId = 0;
-		}
+		state->api.request(base::take(state->requestId)).cancel();
 		state->phase = State::Phase::Loading;
 		state->loading = true;
 		state->enterLoading();
@@ -613,7 +609,7 @@ void CreateAiBox(not_null<Ui::GenericBox*> box, CreateAiBoxArgs &&args) {
 		if (!lang.isEmpty()) {
 			flags |= Flag::f_translate_to_lang;
 		}
-		state->requestId = state->session->api().request(
+		state->requestId = state->api.request(
 			MTPmessages_ComposeRichMessageWithAI(
 				MTP_flags(flags),
 				MTPInputRichMessage(),

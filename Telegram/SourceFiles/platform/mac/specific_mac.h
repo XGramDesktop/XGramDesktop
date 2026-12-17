@@ -27,13 +27,22 @@ inline bool SkipTaskbarSupported() {
 	return false;
 }
 
+[[nodiscard]] bool HasTouchBar();
+
 void ActivateThisProcess();
+
+void FlushWindowScreenshotProtection();
+void AttachChildWindow(not_null<QWidget*> child, not_null<QWidget*> owner);
 
 inline uint64 ActivationWindowId(not_null<QWidget*> window) {
 	return 1;
 }
 
 inline void ActivateOtherProcess(uint64 processId, uint64 windowId) {
+}
+
+inline bool WaitForProcessExit(uint64 processId, crl::time timeout) {
+	return true;
 }
 
 inline QString ApplicationIconName() {
@@ -67,4 +76,3 @@ int psFixPrevious();
 
 void psDownloadPathEnableAccess();
 QByteArray psDownloadPathBookmark(const QString &path);
-QByteArray psPathBookmark(const QString &path);

@@ -7,9 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/stories/media_stories_controller.h"
 
-#include "base/platform/base_platform_info.h"
 #include "base/power_save_blocker.h"
-#include "base/qt_signal_producer.h"
 #include "base/unixtime.h"
 #include "boxes/peers/prepare_short_info_box.h"
 #include "boxes/report_messages_box.h"
@@ -23,49 +21,49 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/update_checker.h"
 #include "data/data_changes.h"
 #include "data/data_document.h"
-#include "data/data_group_call.h"
 #include "data/data_file_origin.h"
+#include "data/data_group_call.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_stories.h"
+#include "editor/editor_weather.h"
 #include "history/view/controls/compose_controls_common.h"
 #include "history/view/reactions/history_view_reactions_strip.h"
 #include "history/view/history_view_paid_reaction_toast.h"
+#include "history/history_location_manager.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "media/audio/media_audio.h"
 #include "media/stories/media_stories_caption_full_view.h"
 #include "media/stories/media_stories_delegate.h"
 #include "media/stories/media_stories_header.h"
-#include "media/stories/media_stories_sibling.h"
-#include "media/stories/media_stories_slider.h"
+#include "media/stories/media_stories_music.h"
 #include "media/stories/media_stories_reactions.h"
 #include "media/stories/media_stories_recent_views.h"
 #include "media/stories/media_stories_reply.h"
 #include "media/stories/media_stories_repost_view.h"
 #include "media/stories/media_stories_share.h"
+#include "media/stories/media_stories_sibling.h"
+#include "media/stories/media_stories_slider.h"
 #include "media/stories/media_stories_stealth.h"
 #include "media/stories/media_stories_view.h"
-#include "media/audio/media_audio.h"
-#include "info/stories/info_stories_common.h"
 #include "payments/payments_reaction_process.h"
 #include "settings/settings_credits_graphics.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/boxes/report_box_graphics.h"
 #include "ui/controls/send_button.h"
-#include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/round_rect.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_chat_helpers.h" // defaultReportBox
 #include "styles/style_media_view.h"
-#include "styles/style_boxes.h" // UserpicButton
+#include "styles/style_userpic_button.h"
 
-// XGram preferences.
-#include "xgram/xgram_settings.h"
-
+#include <QtGui/QPainter>
 #include <QtGui/QWindow>
 
 namespace Media::Stories {
@@ -141,13 +139,6 @@ struct SameDayRange {
 	return origin + QPoint(
 		int(base::SafeRound(acos * point.x() - asin * point.y())),
 		int(base::SafeRound(asin * point.x() + acos * point.y())));
-}
-
-[[nodiscard]] bool ResolveWeatherInCelsius() {
-	const auto saved = Core::App().settings().weatherInCelsius();
-	return saved.value_or(!ranges::contains(
-		std::array{ u"US"_q, u"BS"_q, u"KY"_q, u"LR"_q, u"BZ"_q },
-		Platform::SystemCountry().toUpper()));
 }
 
 } // namespace
@@ -267,7 +258,7 @@ void Controller::Unsupported::setup(not_null<PeerData*> peer) {
 
 	_button = std::make_unique<Ui::RoundButton>(
 		wrap,
-		tr::xgram_UpdateXGram(),
+		tr::ayu_UpdateAyuGram(),
 		st::storiesUnsupportedUpdate);
 	_button->show();
 
@@ -313,7 +304,7 @@ Controller::Controller(not_null<Delegate*> delegate)
 	[=](not_null<Calls::GroupCall*> call) {
 		return _videoStreamCall.get() == call;
 	}))
-, _weatherInCelsius(ResolveWeatherInCelsius()){
+, _weatherInCelsius(Editor::WeatherInCelsius()){
 	initLayout();
 
 	using namespace rpl::mappers;
@@ -368,6 +359,7 @@ Controller::Controller(not_null<Delegate*> delegate)
 }
 
 Controller::~Controller() {
+	_musicDisc = nullptr;
 	_captionFullView = nullptr;
 	_repostView = nullptr;
 	changeShown(nullptr);
@@ -587,6 +579,10 @@ not_null<Ui::RpWidget*> Controller::wrap() const {
 	return _wrap;
 }
 
+not_null<Ui::RpWidget*> Controller::areaWrap() const {
+	return _delegate->storiesAreaWrap();
+}
+
 Layout Controller::layout() const {
 	Expects(_layout.current().has_value());
 
@@ -649,7 +645,7 @@ QMargins Controller::repostCaptionPadding() const {
 }
 
 void Controller::drawRepostInfo(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int availableWidth) const {
@@ -697,6 +693,7 @@ void Controller::showFullCaption() {
 	}
 	_captionFullView = std::make_unique<CaptionFullView>(this);
 	updateContentFaded();
+	_delegate->storiesRepaint();
 }
 
 void Controller::captionClosing() {
@@ -710,6 +707,7 @@ void Controller::captionClosed() {
 		_wrap->setFocus();
 	}
 	_captionFullView = nullptr;
+	_delegate->storiesRepaint();
 }
 
 std::shared_ptr<ChatHelpers::Show> Controller::uiShow() const {
@@ -913,6 +911,10 @@ void Controller::show(
 	captionClosed();
 	_repostView = validateRepostView(story);
 	_captionText = story->caption();
+	const auto music = story->music();
+	_musicDisc = (!unsupported && music && music->song())
+		? std::make_unique<MusicDisc>(this, music, storyId)
+		: nullptr;
 	_contentFaded = false;
 	_contentFadeAnimation.stop();
 	const auto document = story->document();
@@ -968,10 +970,35 @@ void Controller::show(
 	_reactions->showLikeFrom(story);
 
 	stories.loadAround(storyId, context);
-	maybeSuggestGhostMode(story);
 
 	updatePlayingAllowed();
 	peer->updateFull();
+}
+
+void Controller::showPreview(
+		not_null<PeerData*> bot,
+		DocumentData *video,
+		int index,
+		int count) {
+	Expects(!_shown);
+	Expects(index >= 0 && index < count);
+
+	_index = index;
+	_previewCount = count;
+	_paused = false;
+	_started = false;
+	_photoPlayback = video
+		? nullptr
+		: std::make_unique<PhotoPlayback>(this);
+	const auto header = HeaderData{
+		.peer = bot,
+		.video = (video != nullptr),
+		.silent = (video && video->isSilentVideo()),
+		.preview = true,
+	};
+	_header->show(header, nullptr);
+	_slider->show({ .index = index, .total = count });
+	updatePlayingAllowed();
 }
 
 void Controller::jumpTo(
@@ -1144,6 +1171,10 @@ float64 Controller::currentVolume() const {
 	return Core::App().settings().videoVolume();
 }
 
+rpl::producer<float64> Controller::volumeChanges() const {
+	return Core::App().settings().videoVolumeChanges();
+}
+
 void Controller::toggleVolume() {
 	_delegate->storiesVolumeToggle();
 }
@@ -1157,7 +1188,7 @@ void Controller::volumeChangeFinished() {
 }
 
 void Controller::updatePlayingAllowed() {
-	if (!_shown) {
+	if (!_shown && !_previewCount) {
 		return;
 	}
 	_header->updatePauseState();
@@ -1234,8 +1265,13 @@ void Controller::updatePhotoPlayback(const Player::TrackState &state) {
 
 void Controller::updatePlayback(const Player::TrackState &state) {
 	_slider->updatePlayback(state);
+	if (_musicDisc) {
+		_musicDisc->setPlaying(Player::ShowPauseIcon(state.state));
+	}
 	updatePowerSaveBlocker(state);
-	maybeMarkAsRead(state);
+	if (!_previewCount) {
+		maybeMarkAsRead(state);
+	}
 	if (Player::IsStoppedAtEnd(state.state)) {
 		if (!subjumpFor(1)) {
 			_delegate->storiesClose();
@@ -1356,41 +1392,10 @@ void Controller::maybeMarkAsRead(const Player::TrackState &state) {
 	}
 }
 
-void Controller::maybeSuggestGhostMode(not_null<Data::Story*> story) {
-	if (_ghostPromptOffered || story->peer()->isSelf()) {
-		return;
-	}
-	const auto &ghost = XGramSettings::ghost(&story->session());
-	if (!ghost.suggestGhostModeBeforeViewingStory()
-		|| ghost.isGhostModeActive()) {
-		return;
-	}
-
-	_ghostPromptOffered = true;
-	_ghostPromptPending = true;
-	const auto weak = make_weak(this);
-	const auto finish = [=](bool enable) {
-		if (const auto strong = weak.get()) {
-			strong->_ghostPromptPending = false;
-			if (enable && strong->_session) {
-				XGramSettings::ghost(strong->_session).setGhostModeEnabled(true);
-			}
-		}
-	};
-	uiShow()->show(Ui::MakeConfirmBox({
-		.text = tr::xgram_SuggestGhostModeBeforeViewingStoryDescription(),
-		.confirmed = [=] { finish(true); },
-		.cancelled = [=] { finish(false); },
-		.confirmText = tr::xgram_GhostModeToggle(),
-		.cancelText = tr::lng_cancel(),
-		.title = tr::xgram_SuggestGhostModeBeforeViewingStory(),
-	}));
-}
-
 void Controller::markAsRead() {
 	Expects(shown());
 
-	if (_viewed || _ghostPromptPending) {
+	if (_viewed) {
 		return;
 	}
 	_viewed = true;
@@ -1399,6 +1404,9 @@ void Controller::markAsRead() {
 
 bool Controller::subjumpAvailable(int delta) const {
 	const auto index = _index + delta;
+	if (_previewCount) {
+		return index >= 0 && index < _previewCount;
+	}
 	if (index < 0) {
 		return _siblingLeft && _siblingLeft->shownId().valid();
 	} else if (index >= shownCount()) {
@@ -1408,6 +1416,13 @@ bool Controller::subjumpAvailable(int delta) const {
 }
 
 bool Controller::subjumpFor(int delta) {
+	if (_previewCount) {
+		if (!subjumpAvailable(delta)) {
+			return false;
+		}
+		_delegate->storiesJumpToPreview(_index + delta);
+		return true;
+	}
 	if (delta > 0) {
 		markAsRead();
 	}
@@ -1461,7 +1476,7 @@ void Controller::checkWaitingFor() {
 	Expects(shown());
 
 	const auto peer = shownPeer();
-	auto &stories = peer->owner().stories();
+	const auto &stories = peer->owner().stories();
 	const auto maybe = stories.lookup(_waitingForId);
 	if (!maybe) {
 		if (maybe.error() == Data::NoStory::Deleted) {
@@ -1589,7 +1604,7 @@ Fn<void(Data::StoryViews)> Controller::viewsGotMoreCallback() {
 	return crl::guard(&_viewsLoadGuard, [=](Data::StoryViews result) {
 		if (_viewsSlice.list.empty()) {
 			const auto peer = shownPeer();
-			auto &stories = peer->owner().stories();
+			const auto &stories = peer->owner().stories();
 			if (const auto maybeStory = stories.lookup(_shown)) {
 				if (peer->isChannel()) {
 					_viewsSlice = (*maybeStory)->channelReactionsList();
@@ -1754,7 +1769,7 @@ void Controller::refreshViewsFromData() {
 	Expects(shown());
 
 	const auto peer = shownPeer();
-	auto &stories = peer->owner().stories();
+	const auto &stories = peer->owner().stories();
 	const auto maybeStory = stories.lookup(_shown);
 	const auto check = peer->isSelf()
 		|| CanViewReactionsFor(peer);

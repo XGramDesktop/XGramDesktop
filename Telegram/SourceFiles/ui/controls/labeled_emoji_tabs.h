@@ -7,9 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "ui/text/text_custom_emoji.h"
 #include "ui/emoji_config.h"
 #include "ui/rp_widget.h"
-#include "ui/text/text_custom_emoji.h"
 
 #include <memory>
 #include <optional>
@@ -75,6 +75,7 @@ public:
 	void setContextMenuCallback(Fn<void(int, QPoint)> callback);
 	void setActive(int index);
 	void setPaintOuterCorners(bool paint);
+	void setPaintBottomOuterCorners(bool paint);
 	void scrollToActive();
 	[[nodiscard]] int scrollLeft() const;
 	void setScrollLeft(int value);
@@ -100,6 +101,7 @@ private:
 	Animations::Simple _scrollAnimation;
 	std::unique_ptr<DragScroll> _dragScroll;
 	bool _paintOuterCorners = true;
+	bool _paintBottomOuterCorners = true;
 	bool _scrollToActivePending = false;
 	std::optional<int> _pendingScrollLeft;
 

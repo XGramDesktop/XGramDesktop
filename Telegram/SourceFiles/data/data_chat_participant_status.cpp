@@ -11,24 +11,20 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/peers/edit_peer_permissions_box.h"
 #include "boxes/premium_limits_box.h" // FileSizeLimitBox.
 #include "chat_helpers/compose/compose_show.h"
-#include "data/data_chat.h"
 #include "data/data_channel.h"
+#include "data/data_chat.h"
 #include "data/data_forum_topic.h"
 #include "data/data_peer_values.h"
 #include "data/data_user.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
-#include "ui/boxes/confirm_box.h"
 #include "ui/chat/attach/attach_prepare.h"
-#include "ui/layers/generic_box.h"
 #include "ui/text/format_values.h" // FormatDurationWordsSlowmode.
-#include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
 #include "window/window_session_controller.h"
-#include "styles/style_widgets.h"
 
-// XGram includes
-#include "xgram/features/forward/xgram_forward.h"
+// AyuGram includes
+#include "ayu/features/forward/ayu_forward.h"
 
 
 namespace {
@@ -60,6 +56,9 @@ namespace {
 				: Flag())
 			| (data.is_manage_linked_peers()
 				? Flag::ManageLinkedPeers
+				: Flag())
+			| (data.is_manage_welcome_messages()
+				? Flag::ManageWelcomeMessages
 				: Flag());
 	});
 }
@@ -135,6 +134,9 @@ MTPChatAdminRights AdminRightsToMTP(ChatAdminRightsInfo info) {
 			: Flag())
 		| ((flags & R::ManageLinkedPeers)
 			? Flag::f_manage_linked_peers
+			: Flag())
+		| ((flags & R::ManageWelcomeMessages)
+			? Flag::f_manage_welcome_messages
 			: Flag())));
 }
 
@@ -234,7 +236,7 @@ bool CanSendAnyOf(
 		not_null<const PeerData*> peer,
 		ChatRestrictions rights,
 		bool forbidInForums) {
-	if (XGramForward::isForwarding(peer->id)) {
+	if (AyuForward::isForwarding(peer->id)) {
 		return false;
 	}
 	if (peer->session().frozen()
@@ -298,9 +300,10 @@ bool CanSendAnyOf(
 SendError RestrictionError(
 		not_null<PeerData*> peer,
 		ChatRestriction restriction) {
-	if (XGramForward::isForwarding(peer->id)) {
+	if (AyuForward::isForwarding(peer->id)) {
+		const auto state = AyuForward::stateName(peer->id);
 		return SendError({
-			.text = XGramForward::stateName(peer->id).first + "\n" + XGramForward::stateName(peer->id).second,
+			.text = state.first + '\n' + state.second,
 		});
 	}
 	using Flag = ChatRestriction;
@@ -310,7 +313,12 @@ SendError RestrictionError(
 			.text = tr::lng_frozen_restrict_title(tr::now),
 			.frozen = true,
 		});
-	} else if (const auto restricted = peer->amRestricted(restriction)) {
+	} else if (const auto user = peer->asUser()) {
+		if (user->isInaccessible()) {
+			return tr::lng_deleted(tr::now);
+		}
+	}
+	if (const auto restricted = peer->amRestricted(restriction)) {
 		if (const auto user = peer->asUser()) {
 			if (user->requiresPremiumToWrite()
 				&& !user->session().premium()) {
@@ -500,6 +508,9 @@ SendError FileRestrictionError(
 		std::optional<bool> compress) {
 	using Type = Ui::PreparedFile::Type;
 	using Restriction = ChatRestriction;
+	if (file.sendAsVoice) {
+		return RestrictionError(peer, Restriction::SendVoiceMessages);
+	}
 	const auto stickers = RestrictionError(peer, Restriction::SendStickers);
 	const auto gifs = RestrictionError(peer, Restriction::SendGifs);
 	const auto photos = RestrictionError(peer, Restriction::SendPhotos);
@@ -511,7 +522,9 @@ SendError FileRestrictionError(
 	}
 	switch (file.type) {
 	case Type::Photo:
-		if (compress == true && photos) {
+		if (compress == true && videos && file.hasAudioEditScene()) {
+			return videos;
+		} else if (compress == true && photos) {
 			return photos;
 		} else if (const auto other = file.isSticker() ? stickers : files) {
 			if ((compress == false || photos) && other) {
@@ -520,7 +533,9 @@ SendError FileRestrictionError(
 		}
 		break;
 	case Type::Video:
-		if (const auto error = file.isGifv() ? gifs : videos) {
+		if (const auto error = (file.isGifv() || file.sendsVideoAsGif())
+				? gifs
+				: videos) {
 			return error;
 		}
 		break;

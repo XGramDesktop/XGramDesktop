@@ -7,6 +7,7 @@
 #include "ui/text/text_custom_emoji.h"
 
 #include "ui/style/style_core.h"
+#include "ui/style/style_core_palette.h"
 #include "ui/text/text.h"
 #include "ui/text/text_utilities.h"
 #include "ui/emoji_config.h"
@@ -45,6 +46,13 @@ int AdjustCustomEmojiSize(int emojiSize) {
 	return base::SafeRound(emojiSize * 1.12);
 }
 
+void CustomEmoji::paintWithRepaint(
+		QPainter &p,
+		const Context &context,
+		const Fn<bool(QRect)> &repaint) {
+	paint(p, context);
+}
+
 ShiftedEmoji::ShiftedEmoji(
 	std::unique_ptr<Ui::Text::CustomEmoji> wrapped,
 	QPoint shift)
@@ -68,6 +76,10 @@ std::optional<CustomEmojiVerticalMetrics> ShiftedEmoji::vertical(
 
 QString ShiftedEmoji::replacementText() {
 	return _wrapped->replacementText();
+}
+
+EntitiesInText ShiftedEmoji::replacementEntities() {
+	return _wrapped->replacementEntities();
 }
 
 CustomEmojiSemantics ShiftedEmoji::semantics() {
@@ -112,6 +124,10 @@ std::optional<CustomEmojiVerticalMetrics> FirstFrameEmoji::vertical(
 
 QString FirstFrameEmoji::replacementText() {
 	return _wrapped->replacementText();
+}
+
+EntitiesInText FirstFrameEmoji::replacementEntities() {
+	return _wrapped->replacementEntities();
 }
 
 CustomEmojiSemantics FirstFrameEmoji::semantics() {
@@ -164,11 +180,22 @@ QString LimitedLoopsEmoji::replacementText() {
 	return _wrapped->replacementText();
 }
 
+EntitiesInText LimitedLoopsEmoji::replacementEntities() {
+	return _wrapped->replacementEntities();
+}
+
 CustomEmojiSemantics LimitedLoopsEmoji::semantics() {
 	return _wrapped->semantics();
 }
 
 void LimitedLoopsEmoji::paint(QPainter &p, const Context &context) {
+	paintWithRepaint(p, context, nullptr);
+}
+
+void LimitedLoopsEmoji::paintWithRepaint(
+		QPainter &p,
+		const Context &context,
+		const Fn<bool(QRect)> &repaint) {
 	if (_played < _limit) {
 		if (_wrapped->readyInDefaultState()) {
 			if (_inLoop) {
@@ -185,16 +212,16 @@ void LimitedLoopsEmoji::paint(QPainter &p, const Context &context) {
 		(_stopOnLast
 			? context.internal.forceLastFrame
 			: context.internal.forceFirstFrame) = true;
-		_wrapped->paint(p, context);
+		_wrapped->paintWithRepaint(p, context, repaint);
 		context.internal.forceFirstFrame = wasFirst;
 		context.internal.forceLastFrame = wasLast;
 	} else if (_played + 1 == _limit && _inLoop && _stopOnLast) {
 		const auto wasLast = context.internal.overrideFirstWithLastFrame;
 		context.internal.overrideFirstWithLastFrame = true;
-		_wrapped->paint(p, context);
+		_wrapped->paintWithRepaint(p, context, repaint);
 		context.internal.overrideFirstWithLastFrame = wasLast;
 	} else {
-		_wrapped->paint(p, context);
+		_wrapped->paintWithRepaint(p, context, repaint);
 	}
 }
 
@@ -268,8 +295,12 @@ bool PaletteDependentCustomEmoji::readyInDefaultState() {
 
 void PaletteDependentCustomEmoji::validateFrame() {
 	const auto version = style::PaletteVersion();
-	if (_frame.isNull() || _paletteVersion != version) {
+	const auto identity = style::main_palette::CurrentOverrideIdentity();
+	if (_frame.isNull()
+		|| _paletteVersion != version
+		|| _paletteIdentity != identity) {
 		_paletteVersion = version;
+		_paletteIdentity = identity;
 		_frame = _factory();
 	}
 }

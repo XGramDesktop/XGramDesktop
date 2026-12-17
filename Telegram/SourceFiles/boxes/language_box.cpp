@@ -17,13 +17,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_instance.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "mainwidget.h"
 #include "platform/platform_translate_provider.h"
 #include "settings/settings_common.h"
 #include "spellcheck/spellcheck_types.h"
 #include "storage/localstorage.h"
 #include "ui/accessible/ui_accessible_item.h"
 #include "ui/boxes/choose_language_box.h"
-#include "ui/boxes/confirm_box.h"
 #include "ui/effects/ripple_animation.h"
 #include "ui/text/text_entity.h"
 #include "ui/text/text_options.h"
@@ -43,8 +43,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/vertical_list.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
-#include "mainwidget.h"
-#include "mainwindow.h"
 
 #include "styles/style_boxes.h"
 #include "styles/style_chat_helpers.h"
@@ -277,8 +275,8 @@ std::pair<Languages, Languages> PrepareLists() {
 	if (recent.empty() || recent.front().id != current) {
 		if (ranges::find(official, current, projId) == end(official)) {
 			const auto generate = [&] {
-				const auto name = (current == "#custom")
-					? "Custom lang pack"
+				const auto name = (current == Lang::CustomLanguageId())
+					? tr::lng_languages_custom(tr::now)
 					: Lang::GetInstance().name();
 				return Language{
 					current,
@@ -475,7 +473,7 @@ void Rows::addRipple(Selection selected, QPoint position) {
 	const auto menu = v::is<MenuSelection>(selected);
 	const auto &row = rowBySelection(selected);
 	const auto menuArea = menuToggleArea(&row);
-	auto &ripple = rippleBySelection(&row, selected);
+	const auto &ripple = rippleBySelection(&row, selected);
 	const auto topleft = menu ? menuArea.topLeft() : QPoint(0, row.top);
 	ripple->add(position - topleft);
 }
@@ -645,7 +643,7 @@ void Rows::showMenu(int index) {
 void Rows::setForceRippled(not_null<Row*> row, bool rippled) {
 	if (row->menuToggleForceRippled != rippled) {
 		row->menuToggleForceRippled = rippled;
-		auto &ripple = rippleBySelection(row, MenuSelection{});
+		const auto &ripple = rippleBySelection(row, MenuSelection{});
 		if (row->menuToggleForceRippled) {
 			ensureRippleBySelection(row, MenuSelection{});
 			if (ripple->empty()) {
@@ -971,7 +969,7 @@ int Rows::countAvailableWidth() const {
 }
 
 void Rows::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto clip = e->rect();
 
@@ -1023,7 +1021,7 @@ void Rows::paintEvent(QPaintEvent *e) {
 		if (hasMenu(&row)) {
 			p.setOpacity(1.);
 			if (selected && row.removed) {
-				PainterHighQualityEnabler hq(p);
+				auto hq = PainterHighQualityEnabler(p);
 				p.setPen(Qt::NoPen);
 				p.setBrush(st::windowBgOver);
 				p.drawEllipse(menu);
@@ -1042,7 +1040,7 @@ void Rows::paintEvent(QPaintEvent *e) {
 }
 
 QAccessible::Role Rows::accessibilityRole() {
-	return QAccessible::List;
+	return QAccessible::Grouping;
 }
 
 Qt::FocusPolicy Rows::accessibilityFocusPolicy() {
@@ -1493,7 +1491,7 @@ void LanguageBox::prepare() {
 		_1 + _2
 	) | rpl::on_next([=](int height) {
 		accumulate_max(*max, height);
-		setDimensions(st::boxWidth, qMin(*max, st::boxMaxListHeight));
+		setDimensions(st::boxWidth, std::min(*max, st::boxMaxListHeight));
 	}, inner->lifetime());
 	topContainer->heightValue(
 	) | rpl::on_next([=](int height) {
@@ -1574,46 +1572,8 @@ void LanguageBox::setupTop(not_null<Ui::VerticalLayout*> container) {
 		Core::App().saveSettingsDelayed();
 	}, translateEnabled->lifetime());
 
-	if (Platform::IsTranslateProviderAvailable()) {
-		const auto platformTranslateWrap = container->add(
-			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
-				container,
-				object_ptr<Ui::VerticalLayout>(container)));
-		platformTranslateWrap->toggle(
-			translateEnabled->toggled(),
-			anim::type::instant);
-		platformTranslateWrap->toggleOn(translateEnabled->toggledValue());
-		const auto platformTranslateEnabled = platformTranslateWrap->entity()->add(
-			object_ptr<Ui::SettingsButton>(
-				platformTranslateWrap->entity(),
-				Platform::IsMac()
-					? tr::lng_translate_settings_use_platform_mac()
-					: tr::lng_translate_settings_use_platform_linux(),
-				st::settingsButtonNoIcon))->toggleOn(
-					rpl::single(
-						Core::App().settings().usePlatformTranslation()));
-		platformTranslateEnabled->toggledValue(
-		) | rpl::filter([](bool checked) {
-			return (checked
-				!= Core::App().settings().usePlatformTranslation());
-		}) | rpl::on_next([=](bool checked) {
-			Core::App().settings().setUsePlatformTranslation(checked);
-			Core::App().saveSettingsDelayed();
-		}, platformTranslateEnabled->lifetime());
-		if (Platform::IsMac()) {
-			Ui::AddSkip(platformTranslateWrap->entity());
-			Ui::AddDividerText(
-				platformTranslateWrap->entity(),
-				tr::lng_translate_settings_use_platform_mac_about());
-			Ui::AddSkip(platformTranslateWrap->entity());
-		}
-	}
-
 	using namespace rpl::mappers;
-	auto premium = Data::AmPremiumValue(&_controller->session()) | rpl::map([=](bool val)
-	{
-		return true;
-	});
+	auto premium = rpl::single(true);
 	const auto translateChat = container->add(object_ptr<Ui::SettingsButton>(
 		container,
 		tr::lng_translate_settings_chat(),
@@ -1630,14 +1590,7 @@ void LanguageBox::setupTop(not_null<Ui::VerticalLayout*> container) {
 	}, translateChat->lifetime());
 
 	translateChat->toggledValue(
-	) | rpl::filter([=](bool checked) {
-		/*const auto premium = _controller->session().premium();
-		if (checked && !premium) {
-			ShowPremiumPreviewToBuy(
-				_controller,
-				PremiumFeature::RealTimeTranslation);
-			_translateChatTurnOff.fire(false);
-		}*/
+	) | rpl::filter([](bool checked) {
 		return checked != Core::App().settings().translateChatEnabled();
 	}) | rpl::on_next([=](bool checked) {
 		Core::App().settings().setTranslateChatEnabled(checked);

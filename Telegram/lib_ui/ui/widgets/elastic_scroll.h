@@ -180,7 +180,8 @@ public:
 	// Receives wheel input on the axis this scroll doesn't handle:
 	// without lockWheelDirection() every event where that axis dominates,
 	// with it whole gestures locked to that axis.
-	void setCrossAxisWheelProcess(Fn<bool(QPoint)> process) {
+	void setCrossAxisWheelProcess(
+			Fn<bool(QPoint, Qt::ScrollPhase)> process) {
 		_crossAxisWheelProcess = std::move(process);
 	}
 
@@ -192,6 +193,11 @@ public:
 		_wheelDirectionLocked = true;
 	}
 
+	// For setHandleTouch(false) owners, their deltas are not rescaled.
+	bool touchScrollBy(QPoint delta, bool pressed);
+	void touchScrollRelease();
+	void touchScrollFinish(bool cancelled = false);
+
 	enum class OverscrollType : uchar {
 		None,
 		Virtual,
@@ -199,6 +205,10 @@ public:
 	};
 	void setOverscrollTypes(OverscrollType from, OverscrollType till);
 	void setOverscrollDefaults(int from, int till, bool shift = false);
+	void clearOverscroll();
+	void returnToOverscrollDefaults();
+	// Shrinks a plain bottom bounce so the content stays at that position.
+	void absorbBottomOverscroll(int position);
 	void setOverscrollBg(QColor bg);
 	void setContentBottomInset(int inset);
 
@@ -210,6 +220,19 @@ public:
 	// overscroll; a disallowed edge just drops the accumulated overscroll,
 	// the same way an edge with OverscrollType::None does.
 	void setOverscrollEdges(Fn<bool()> allowTop, Fn<bool()> allowBottom);
+
+	// Marks a Real edge as hosting a pull-to-action control (like the
+	// pull to the next channel in the chat history) reachable within
+	// the given distance of visual stretch, 0 - a plain bounce edge.
+	// Pull edges stretch with a much softer linear stiffness while the
+	// stretch is within that distance and without the minimum-delta
+	// threshold, so the affordance follows the finger closely from the
+	// first pixel; past the distance the stiff bounce mapping takes
+	// over, in both directions - an edge resting at an expanded
+	// overscroll default collapses through the soft range again.
+	// Virtual edges are pull edges implicitly, 0 meaning an uncapped
+	// soft range for them.
+	void setOverscrollPullDistances(int from, int till);
 
 	// Called synchronously when a user scroll gesture (wheel, trackpad,
 	// touch or Down/PageDown key) pushes past the bottom edge, before
@@ -239,6 +262,12 @@ public:
 	void setBarBottomInset(int inset);
 
 private:
+	enum class WheelSource : uchar {
+		Wheel,
+		Touch,
+		ExactTouch,
+	};
+
 	bool eventHook(QEvent *e) override;
 	bool eventFilter(QObject *obj, QEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
@@ -247,12 +276,9 @@ private:
 	void paintEvent(QPaintEvent *e) override;
 	void enterEventHook(QEnterEvent *e) override;
 	void leaveEventHook(QEvent *e) override;
-	bool handleWheelEvent(not_null<QWheelEvent*> e, bool touch = false);
-	bool handleScrollEvent(
-		Qt::ScrollPhase phase,
-		int delta,
-		bool ignore = false,
-		bool touch = false);
+	bool handleWheelEvent(
+		not_null<QWheelEvent*> e,
+		WheelSource source = WheelSource::Wheel);
 	bool requestBottomContent(int delta);
 	void handleTouchEvent(QTouchEvent *e);
 
@@ -262,6 +288,8 @@ private:
 	void tryScrollTo(int position, bool synthMouseMove = true);
 	void applyScrollTo(int position, bool synthMouseMove = true);
 	void applyOverscroll(int overscroll);
+	[[nodiscard]] std::optional<int> lookupOverscrollPinnedEdge() const;
+	void reanchorOverscroll();
 
 	void doSetOwnedWidget(object_ptr<QWidget> widget);
 	object_ptr<QWidget> doTakeWidget();
@@ -269,7 +297,10 @@ private:
 	bool filterOutTouchEvent(QEvent *e);
 	void touchScrollTimer();
 	void touchScrollUpdated();
-	void sendWheelEvent(Qt::ScrollPhase phase, QPoint delta = {});
+	void sendWheelEvent(
+		Qt::ScrollPhase phase,
+		QPoint delta = {},
+		WheelSource source = WheelSource::Touch);
 
 	void touchResetSpeed();
 	void touchUpdateSpeed();
@@ -282,11 +313,28 @@ private:
 	[[nodiscard]] AccumulatedParts computeAccumulatedParts() const;
 	[[nodiscard]] int currentOverscrollDefault() const;
 	[[nodiscard]] int currentOverscrollDefaultAccumulated() const;
+	[[nodiscard]] int overscrollFromAccumulated(
+		int side,
+		int accumulated) const;
+	[[nodiscard]] int overscrollToAccumulated(int side, int overscroll) const;
 	void overscrollReturn();
 	void overscrollReturnCancel();
 	void overscrollCheckReturnFinish();
 	bool overscrollFinish();
 	void applyAccumulatedScroll();
+
+	[[nodiscard]] bool overscrollSpringSide(int side) const;
+	[[nodiscard]] bool overscrollPullSide(int side) const;
+	[[nodiscard]] float64 overscrollPullDistance(int side) const;
+	[[nodiscard]] bool overscrollCollapsing() const;
+	void trackWheelVelocity(
+		Qt::ScrollPhase phase,
+		int delta,
+		crl::time timestamp);
+	void overscrollSpringStart(int side);
+	void overscrollSpringUpdate();
+	void updateBarState();
+	void overscrollSpringFinish();
 
 	const style::ScrollArea &_st;
 	std::unique_ptr<ElasticScrollBar> _bar;
@@ -294,9 +342,6 @@ private:
 	int _barBottomInset = 0;
 	int _contentBottomInset = 0;
 	ScrollState _state;
-
-	QPointer<QScroller> _scroller;
-	QPoint _wheelPos;
 
 	base::Timer _touchTimer;
 	base::Timer _touchScrollTimer;
@@ -325,16 +370,19 @@ private:
 	bool _overscrollReturning : 1 = false;
 	bool _wheelDirectionLocked : 1 = false;
 	bool _insideBottomContentRequest : 1 = false;
+	bool _touchOwnerGesture : 1 = false;
 
 	Fn<bool(not_null<QWheelEvent*>)> _customWheelProcess;
 	Fn<bool(not_null<QTouchEvent*>)> _customTouchProcess;
-	Fn<bool(QPoint)> _crossAxisWheelProcess;
+	Fn<bool(QPoint, Qt::ScrollPhase)> _crossAxisWheelProcess;
 	ScrollDirectionLock _wheelDirectionLock;
 	int _overscroll = 0;
 	int _overscrollDefaultFrom = 0;
 	int _overscrollDefaultTill = 0;
 	OverscrollType _overscrollTypeFrom = OverscrollType::Real;
 	OverscrollType _overscrollTypeTill = OverscrollType::Real;
+	int _overscrollPullFrom = 0;
+	int _overscrollPullTill = 0;
 	Fn<bool()> _overscrollAllowFrom;
 	Fn<bool()> _overscrollAllowTill;
 	Fn<bool()> _bottomContentRequest;
@@ -342,6 +390,17 @@ private:
 	Ui::Animations::Simple _overscrollReturnAnimation;
 	rpl::variable<Position> _position;
 	rpl::variable<Movement> _movement;
+
+	float64 _wheelVelocity = 0.;
+	crl::time _wheelVelocityTime = 0;
+	crl::time _lastWheelEventTime = 0;
+	bool _lastWheelPhaseMomentum = false;
+	int _pendingOverscrollDelta = 0;
+	int _springSide = 0;
+	int _springTarget = 0;
+	float64 _springX0 = 0.;
+	float64 _springV0 = 0.;
+	float64 _springPeakTime = 0.;
 
 	object_ptr<QWidget> _widget = { nullptr };
 
@@ -351,8 +410,5 @@ private:
 	rpl::event_stream<> _geometryChanged;
 
 };
-
-[[nodiscard]] int OverscrollFromAccumulated(int accumulated);
-[[nodiscard]] int OverscrollToAccumulated(int overscroll);
 
 } // namespace Ui

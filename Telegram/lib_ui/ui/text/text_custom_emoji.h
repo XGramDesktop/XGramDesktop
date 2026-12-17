@@ -6,6 +6,8 @@
 //
 #pragma once
 
+#include "ui/text/text_entity.h"
+
 #include <QtGui/QColor>
 #include <QtGui/QImage>
 #include <QtCore/QSize>
@@ -86,12 +88,19 @@ public:
 	[[nodiscard]] virtual QString replacementText() {
 		return QString();
 	}
+	[[nodiscard]] virtual EntitiesInText replacementEntities() {
+		return {};
+	}
 	[[nodiscard]] virtual CustomEmojiSemantics semantics() {
 		return {};
 	}
 
 	using Context = CustomEmojiPaintContext;
 	virtual void paint(QPainter &p, const Context &context) = 0;
+	virtual void paintWithRepaint(
+		QPainter &p,
+		const Context &context,
+		const Fn<bool(QRect)> &repaint);
 	virtual void unload() = 0;
 	[[nodiscard]] virtual bool ready() = 0;
 	[[nodiscard]] virtual bool readyInDefaultState() = 0;
@@ -107,6 +116,7 @@ public:
 	std::optional<CustomEmojiVerticalMetrics> vertical(
 		const style::TextStyle &st) override;
 	QString replacementText() override;
+	EntitiesInText replacementEntities() override;
 	CustomEmojiSemantics semantics() override;
 	void paint(QPainter &p, const Context &context) override;
 	void unload() override;
@@ -128,6 +138,7 @@ public:
 	std::optional<CustomEmojiVerticalMetrics> vertical(
 		const style::TextStyle &st) override;
 	QString replacementText() override;
+	EntitiesInText replacementEntities() override;
 	CustomEmojiSemantics semantics() override;
 	void paint(QPainter &p, const Context &context) override;
 	void unload() override;
@@ -151,8 +162,13 @@ public:
 	std::optional<CustomEmojiVerticalMetrics> vertical(
 		const style::TextStyle &st) override;
 	QString replacementText() override;
+	EntitiesInText replacementEntities() override;
 	CustomEmojiSemantics semantics() override;
 	void paint(QPainter &p, const Context &context) override;
+	void paintWithRepaint(
+		QPainter &p,
+		const Context &context,
+		const Fn<bool(QRect)> &repaint) override;
 	void unload() override;
 	bool ready() override;
 	bool readyInDefaultState() override;
@@ -199,6 +215,7 @@ private:
 	QMargins _padding;
 	QImage _frame;
 	int _paletteVersion = 0;
+	uint64 _paletteIdentity = 0;
 
 };
 

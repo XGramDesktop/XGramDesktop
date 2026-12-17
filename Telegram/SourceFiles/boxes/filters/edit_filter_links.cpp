@@ -26,15 +26,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/invite_link_buttons.h"
 #include "ui/controls/invite_link_label.h"
 #include "ui/text/text_utilities.h"
-#include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/vertical_layout.h"
-#include "ui/wrap/slide_wrap.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
 #include "ui/vertical_list.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_info.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
@@ -154,16 +154,19 @@ void ChatFilterLinkBox(
 		labelField->setFocusFast();
 	});
 
-	const auto &saveLabel = link.isEmpty()
-		? tr::lng_formatting_link_create
-		: tr::lng_settings_save;
-	box->addButton(saveLabel(), [=] {
+	const auto save = [=] {
 		session->data().chatsFilters().edit(
 			data.id,
 			data.url,
 			labelField->getLastText().trimmed());
 		box->closeBox();
-	});
+	};
+	labelField->submits() | rpl::on_next(save, labelField->lifetime());
+
+	const auto &saveLabel = link.isEmpty()
+		? tr::lng_formatting_link_create
+		: tr::lng_settings_save;
+	box->addButton(saveLabel(), save);
 	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
 }
 
@@ -194,7 +197,7 @@ public:
 	QSize rightActionSize() const override;
 	QMargins rightActionMargins() const override;
 	void rightActionPaint(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int outerWidth,
@@ -302,7 +305,7 @@ QMargins LinkRow::rightActionMargins() const {
 }
 
 void LinkRow::rightActionPaint(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int outerWidth,
@@ -333,7 +336,7 @@ PaintRoundImageCallback ChatRow::generatePaintUserpicCallback(
 		? Ui::PeerUserpicView()
 		: ensureUserpicView();
 	auto paint = [=](
-			Painter &p,
+			QPainter &p,
 			int x,
 			int y,
 			int outerWidth,
@@ -353,7 +356,7 @@ PaintRoundImageCallback ChatRow::generatePaintUserpicCallback(
 		return paint;
 	}
 	return [=](
-			Painter &p,
+			QPainter &p,
 			int x,
 			int y,
 			int outerWidth,
@@ -378,7 +381,7 @@ PaintRoundImageCallback ChatRow::generatePaintUserpicCallback(
 			_userpicKey = peer->userpicUniqueKey(userpic);
 
 			_disabledFrame.fill(Qt::transparent);
-			auto p = Painter(&_disabledFrame);
+			auto p = QPainter(&_disabledFrame);
 			paint(p, 0, 0, wide, size);
 
 			auto hq = PainterHighQualityEnabler(p);
@@ -997,8 +1000,7 @@ std::vector<not_null<PeerData*>> CollectFilterLinkChats(
 bool GoodForExportFilterLink(
 		not_null<Window::SessionController*> window,
 		const Data::ChatFilter &filter) {
-	using Flag = Data::ChatFilter::Flag;
-	if (!filter.never().empty() || (filter.flags() & Flag::RulesMask)) {
+	if (!filter.chosenChatsOnly()) {
 		window->showToast(tr::lng_filters_link_cant(tr::now));
 		return false;
 	}

@@ -13,7 +13,7 @@ XGram is under active development. Back up your local data before testing a new 
 - Global and per-chat Ghost Mode
 - History for deleted messages and expiring media
 - Optional cryptocurrency price widget
-- Batch actions for contacts and accounts
+- Batch actions for accounts and Telegram’s built-in contact selection and deletion
 - Extended profile information and interface customization
 
 ## Downloads
@@ -22,7 +22,7 @@ Stable and test builds are available on the [Releases page](https://github.com/X
 
 ## Building
 
-- [Windows](building-win-x64.md)
+- [Windows](building-win.md)
 - [Linux](building-linux.md)
 - [macOS](building-mac.md)
 

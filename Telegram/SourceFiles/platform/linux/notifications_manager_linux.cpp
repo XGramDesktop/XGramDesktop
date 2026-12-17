@@ -12,6 +12,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/base_platform_info.h"
 #include "base/platform/linux/base_linux_dbus_utilities.h"
 #include "platform/platform_specific.h"
+#include "calls/group/calls_group_call.h"
+#include "calls/calls_call.h"
+#include "calls/calls_instance.h"
 #include "core/application.h"
 #include "core/sandbox.h"
 #include "core/version.h"
@@ -22,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item.h"
 #include "main/main_session.h"
 #include "media/audio/media_audio_local_cache.h"
+#include "media/audio/media_audio_track.h"
 #include "lang/lang_keys.h"
 #include "base/weak_ptr.h"
 #include "window/notifications_utilities.h"
@@ -150,6 +154,14 @@ bool UseGNotification() {
 	return KSandbox::isFlatpak() && !ServiceRegistered;
 }
 
+[[nodiscard]] bool ScreenSharingWithAudio() {
+	const auto &calls = Core::App().calls();
+	const auto call = calls.currentCall();
+	const auto group = calls.currentGroupCall();
+	return (call && call->isSharingScreen() && call->screenSharingWithAudio())
+		|| (group && group->screenSharingWithAudio());
+}
+
 } // namespace
 
 class Manager::Private : public base::has_weak_ptr {
@@ -177,11 +189,15 @@ private:
 	};
 	using Notification = std::unique_ptr<NotificationData>;
 
+	void playSound(const Media::Audio::LocalSound &sound);
+
 	const not_null<Manager*> _manager;
 	Gio::Application _application;
 	XdgNotifications::NotificationsProxy _proxy;
 	XdgNotifications::Notifications _interface;
 	Media::Audio::LocalDiskCache _sounds;
+	std::unique_ptr<Media::Audio::Track> _soundTrack;
+	DocumentId _soundTrackId = 0;
 	base::flat_map<
 		ContextId,
 		base::flat_map<MsgId, Notification>> _notifications;
@@ -425,6 +441,30 @@ Manager::Private::Private(not_null<Manager*> manager)
 					{});
 			});
 		});
+
+		auto customAction = Gio::SimpleAction::new_(
+			"notification-action",
+			notificationIdVariantType);
+
+		actionMap.add_action(customAction);
+		_lifetime.add([=]() mutable {
+			actionMap.remove_action("notification-action");
+		});
+
+		customAction.signal_activate().connect([=](
+				Gio::SimpleAction,
+				GLib::Variant parameter) {
+			Core::Sandbox::Instance().customEnterFromEventLoop([&] {
+				auto dict = GLib::VariantDict::new_(parameter);
+				auto action = dict.lookup_value("action");
+				if (!action) {
+					return;
+				}
+				_manager->notificationActionActivated(
+					dictToNotificationId(dict),
+					QString::fromUtf8(action.get_string(nullptr).c_str()));
+			});
+		});
 	}
 }
 
@@ -449,6 +489,10 @@ void Manager::Private::init(XdgNotifications::NotificationsProxy proxy) {
 							_manager->notificationActivated({ key, msgId });
 						} else if (actionName == "mail-mark-read") {
 							_manager->notificationReplied({ key, msgId }, {});
+						} else if (actionName != "inline-reply") {
+							_manager->notificationActionActivated(
+								{ key, msgId },
+								QString::fromStdString(actionName));
 						}
 						return;
 					}
@@ -544,6 +588,7 @@ void Manager::Private::showNotification(
 
 	std::vector<gi::cstring> actions;
 	auto hints = GLib::VariantDict::new_();
+	auto sound = std::optional<Media::Audio::LocalSound>();
 	if (notification) {
 		notification.set_body(info.subtitle.isEmpty()
 			? info.message.toStdString()
@@ -613,6 +658,17 @@ void Manager::Private::showNotification(
 				"app.notification-mark-as-read",
 				notificationVariant);
 		}
+
+		for (const auto &action : info.actions) {
+			auto target = GLib::VariantDict::new_(notificationVariant);
+			target.insert_value(
+				"action",
+				GLib::Variant::new_string(action.id.toStdString()));
+			notification.add_button_with_target(
+				action.text.toStdString(),
+				"app.notification-action",
+				target.end());
+		}
 	} else {
 		if (HasCapability("actions")) {
 			actions.push_back("default");
@@ -631,34 +687,26 @@ void Manager::Private::showNotification(
 				actions.push_back(
 					tr::lng_notification_reply(tr::now).toStdString());
 			}
+
+			for (const auto &action : info.actions) {
+				actions.push_back(action.id.toStdString());
+				actions.push_back(action.text.toStdString());
+			}
 		}
 
 		actions.push_back({});
 
-		if (HasCapability("action-icons")) {
+		// Custom actions have arbitrary texts and no icons to display.
+		if (HasCapability("action-icons") && info.actions.empty()) {
 			hints.insert_value(
 				"action-icons",
 				GLib::Variant::new_boolean(true));
 		}
 
 		if (HasCapability("sound")) {
-			const auto sound = info.sound
+			sound = info.sound
 				? info.sound()
 				: Media::Audio::LocalSound();
-
-			const auto path = sound
-				? _sounds.path(sound).toStdString()
-				: std::string();
-
-			if (!path.empty()) {
-				hints.insert_value(
-					"sound-file",
-					GLib::Variant::new_string(path));
-			} else {
-				hints.insert_value(
-					"suppress-sound",
-					GLib::Variant::new_boolean(true));
-			}
 		}
 
 		if (HasCapability("x-canonical-append")) {
@@ -735,6 +783,30 @@ void Manager::Private::showNotification(
 		StartServiceAsync(
 			_proxy.get_connection(),
 			crl::guard(weak, [=]() mutable {
+				if (sound) {
+					// A screen share with sound captures the service's player.
+					const auto local = *sound && ScreenSharingWithAudio();
+					if (local) {
+						invokeIfNotInhibited([=] {
+							playSound(*sound);
+						});
+					}
+
+					const auto path = (*sound && !local)
+						? _sounds.path(*sound).toStdString()
+						: std::string();
+
+					if (!path.empty()) {
+						hints.insert_value(
+							"sound-file",
+							GLib::Variant::new_string(path));
+					} else {
+						hints.insert_value(
+							"suppress-sound",
+							GLib::Variant::new_boolean(true));
+					}
+				}
+
 				const auto hasImage = !imageKey.empty()
 					&& hints.lookup_value(imageKey);
 
@@ -811,12 +883,7 @@ void Manager::Private::clearAll() {
 }
 
 void Manager::Private::clearFromItem(not_null<HistoryItem*> item) {
-	const auto i = _notifications.find(ContextId{
-		.sessionId = item->history()->session().uniqueId(),
-		.peerId = item->history()->peer->id,
-		.topicRootId = item->topicRootId(),
-		.monoforumPeerId = item->sublistPeerId(),
-	});
+	const auto i = _notifications.find(ItemContextId(item));
 	if (i != _notifications.cend()
 			&& i->second.remove(item->id)
 			&& i->second.empty()) {
@@ -834,11 +901,7 @@ void Manager::Private::clearFromTopic(not_null<Data::ForumTopic*> topic) {
 
 void Manager::Private::clearFromSublist(
 		not_null<Data::SavedSublist*> sublist) {
-	_notifications.remove(ContextId{
-		.sessionId = sublist->session().uniqueId(),
-		.peerId = sublist->owningHistory()->peer->id,
-		.monoforumPeerId = sublist->sublistPeer()->id,
-	});
+	_notifications.remove(SublistContextId(sublist));
 }
 
 void Manager::Private::clearFromHistory(not_null<History*> history) {
@@ -878,6 +941,17 @@ void Manager::Private::invokeIfNotInhibited(Fn<void()> callback) {
 	if (!_interface.get_inhibited()) {
 		callback();
 	}
+}
+
+void Manager::Private::playSound(const Media::Audio::LocalSound &sound) {
+	if (!_soundTrack
+		|| _soundTrackId != sound.id
+		|| _soundTrack->failed()) {
+		_soundTrack = Media::Audio::Current().createTrack();
+		_soundTrack->fillFromData(bytes::make_vector(sound.wav));
+		_soundTrackId = sound.id;
+	}
+	_soundTrack->playOnce(1.);
 }
 
 Manager::Manager(not_null<Window::Notifications::System*> system)

@@ -8,21 +8,21 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_cloud_themes.h"
 
 #include "api/api_premium.h"
+#include "apiwrap.h"
+#include "data/data_document.h"
+#include "data/data_document_media.h"
+#include "data/data_file_origin.h"
+#include "data/data_session.h"
+#include "lang/lang_keys.h"
+#include "main/main_session.h"
+#include "media/view/media_view_open_common.h"
+#include "ui/boxes/confirm_box.h"
 #include "window/themes/window_theme.h"
-#include "window/themes/window_themes_chat.h"
-#include "window/themes/window_theme_preview.h"
 #include "window/themes/window_theme_editor_box.h"
+#include "window/themes/window_theme_preview.h"
+#include "window/themes/window_themes_chat.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
-#include "data/data_session.h"
-#include "data/data_document.h"
-#include "data/data_file_origin.h"
-#include "data/data_document_media.h"
-#include "main/main_session.h"
-#include "ui/boxes/confirm_box.h"
-#include "media/view/media_view_open_common.h"
-#include "lang/lang_keys.h"
-#include "apiwrap.h"
 
 namespace Data {
 namespace {
@@ -62,6 +62,19 @@ constexpr auto kGiftThemesLimit = 24;
 }
 
 bool IsTestingColors/* = false*/;
+
+[[nodiscard]] Window::SessionController *ChatThemeWindow(
+		not_null<Main::Session*> session) {
+	const auto &windows = session->windows();
+	if (windows.empty()) {
+		return nullptr;
+	}
+	const auto primary = ranges::find_if(windows, [](
+			not_null<Window::SessionController*> window) {
+		return window->isPrimary();
+	});
+	return (primary != end(windows)) ? *primary : windows.front();
+}
 
 } // namespace
 
@@ -187,9 +200,12 @@ CloudTheme CloudTheme::Parse(
 	};
 	const auto outgoingAccentColor = [&](const MTPThemeSettings &settings) {
 		const auto &data = settings.data();
-		return Ui::MaybeColorFromSerialized(
-			data.voutbox_accent_color()
-		);// .value_or(gift->unique->backdrop.patternColor);
+		const auto result = Ui::MaybeColorFromSerialized(
+			data.voutbox_accent_color());
+		return (result || basedOnDark(settings) || data.vmessage_colors())
+			? result
+			: std::make_optional(Ui::ColorFromSerialized(
+				data.vaccent_color()));
 	};
 	const auto settings = [&] {
 		auto result = base::flat_map<Type, Settings>();
@@ -308,14 +324,23 @@ void CloudThemes::reloadCurrent() {
 
 void CloudThemes::applyUpdate(const MTPTheme &theme) {
 	theme.match([&](const MTPDtheme &data) {
-		const auto cloud = CloudTheme::Parse(_session, data);
+		const auto cloud = CloudTheme::Parse(_session, data, true);
 		const auto &object = Window::Theme::Background()->themeObject();
-		if ((cloud.id != object.cloud.id)
-			|| (cloud.documentId == object.cloud.documentId)
-			|| !cloud.documentId) {
+		if (cloud.id != object.cloud.id) {
+			return;
+		} else if (cloud.documentId
+			&& (cloud.documentId != object.cloud.documentId)) {
+			applyFromDocument(cloud);
+			return;
+		} else if (cloud.settings.empty()) {
 			return;
 		}
-		applyFromDocument(cloud);
+		auto updated = object;
+		updated.cloud = cloud;
+		Window::Theme::Background()->setThemeObject(updated);
+		if (const auto controller = ChatThemeWindow(_session)) {
+			Window::Theme::CheckChatThemeWallPaper(controller);
+		}
 	});
 	scheduleReload();
 }
@@ -324,17 +349,18 @@ void CloudThemes::resolve(
 		not_null<Window::Controller*> controller,
 		const QString &slug,
 		const FullMsgId &clickFromMessageId) {
+	const auto sessionController = controller->sessionController();
 	_session->api().request(_resolveRequestId).cancel();
 	_resolveRequestId = _session->api().request(MTPaccount_GetTheme(
 		MTP_string(Format()),
 		MTP_inputThemeSlug(MTP_string(slug))
-	)).done([=](const MTPTheme &result) {
+	)).done(crl::guard(sessionController, [=](const MTPTheme &result) {
 		showPreview(controller, result);
-	}).fail([=](const MTP::Error &error) {
+	})).fail(crl::guard(sessionController, [=](const MTP::Error &error) {
 		if (error.type() == u"THEME_FORMAT_INVALID"_q) {
 			controller->show(Ui::MakeInformBox(tr::lng_theme_no_desktop()));
 		}
-	}).send();
+	})).send();
 }
 
 void CloudThemes::showPreview(
@@ -404,12 +430,15 @@ void CloudThemes::previewFromDocument(
 	if (!sessionController) {
 		return;
 	}
+	const auto weak = base::make_weak(sessionController);
 	const auto document = _session->data().document(cloud.documentId);
 	loadDocumentAndInvoke(_previewFrom, cloud, document, [=](
 			std::shared_ptr<Data::DocumentMedia> media) {
-		const auto document = media->owner();
-		using Open = Media::View::OpenRequest;
-		controller->openInMediaView(Open(sessionController, document, cloud));
+		if (const auto strong = weak.get()) {
+			const auto document = media->owner();
+			using Open = Media::View::OpenRequest;
+			strong->window().openInMediaView(Open(strong, document, cloud));
+		}
 	});
 }
 
@@ -421,6 +450,10 @@ void CloudThemes::loadDocumentAndInvoke(
 	const auto alreadyWaiting = (value.document != nullptr);
 	if (alreadyWaiting) {
 		value.document->cancel();
+	}
+	if (document->size > Window::Theme::kThemeFileSizeLimit) {
+		value = LoadingDocument();
+		return;
 	}
 	value.document = document;
 	value.documentMedia = document->createMediaView();
@@ -819,17 +852,10 @@ void CloudThemes::checkAppliedChatTheme() {
 	if (!fresh) {
 		return;
 	}
-	const auto &windows = _session->windows();
-	if (windows.empty()) {
+	const auto controller = ChatThemeWindow(_session);
+	if (!controller) {
 		return;
 	}
-	const auto primary = ranges::find_if(windows, [](
-			not_null<Window::SessionController*> window) {
-		return window->isPrimary();
-	});
-	const auto controller = (primary != end(windows))
-		? *primary
-		: windows.front();
 	if (!SameThemeSettings(cloud.settings, fresh->settings)) {
 		ApplyChatTheme(
 			controller,

@@ -7,11 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/components/sponsored_messages.h"
 
-#include "api/api_text_entities.h"
 #include "api/api_peer_search.h" // SponsoredSearchResult
+#include "api/api_text_entities.h"
 #include "apiwrap.h"
 #include "core/click_handler_types.h"
-#include "data/data_channel.h"
 #include "data/data_document.h"
 #include "data/data_file_origin.h"
 #include "data/data_media_preload.h"
@@ -19,15 +18,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_photo.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
-#include "history/history.h"
 #include "history/view/history_view_element.h"
+#include "history/history.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "ui/chat/sponsored_message_bar.h"
-#include "ui/text/text_utilities.h" // tr::rich.
 
-// XGram includes
-#include "xgram/xgram_settings.h"
+// AyuGram includes
+#include "ayu/ayu_settings.h"
 
 
 namespace Data {
@@ -242,8 +240,71 @@ void SponsoredMessages::inject(
 	}
 }
 
+auto SponsoredMessages::injectState(not_null<History*> history)
+-> std::optional<InjectState> {
+	if (!canHaveFor(history)) {
+		return std::nullopt;
+	}
+	const auto it = _data.find(history);
+	if (it == end(_data)) {
+		return std::nullopt;
+	}
+	auto &list = it->second;
+	if (!list.postsBetween) {
+		return std::nullopt;
+	}
+	const auto entryIt = ranges::find_if(list.entries, [](const Entry &e) {
+		return e.item == nullptr;
+	});
+	if (entryIt == end(list.entries)) {
+		if (!list.entries.empty()) {
+			list.showedAll = true;
+		}
+		return std::nullopt;
+	}
+	return InjectState{
+		.lastInjected = (entryIt != begin(list.entries))
+			? (entryIt - 1)->item.get()
+			: nullptr,
+		.postsBetween = list.postsBetween,
+		.injectedAny = (list.injectedCount > 0),
+	};
+}
+
+HistoryItem *SponsoredMessages::injectItem(
+		not_null<History*> history,
+		not_null<HistoryItem*> after) {
+	const auto it = _data.find(history);
+	if (it == end(_data)) {
+		return nullptr;
+	}
+	auto &list = it->second;
+	if (!list.postsBetween) {
+		return nullptr;
+	}
+	const auto entryIt = ranges::find_if(list.entries, [](const Entry &e) {
+		return e.item == nullptr;
+	});
+	if (entryIt == end(list.entries)) {
+		return nullptr;
+	}
+	// SponsoredMessages::Details can be requested within
+	// the constructor of HistoryItem, so itemFullId is used as a key.
+	entryIt->itemFullId = FullMsgId(
+		history->peer->id,
+		_session->data().nextLocalMessageId());
+	const auto makedMessage = history->makeMessage(
+		entryIt->itemFullId.msg,
+		entryIt->sponsored.from,
+		entryIt->sponsored.textWithEntities,
+		after.get());
+	entryIt->item.reset(makedMessage.get());
+	list.injectedCount++;
+	return entryIt->item.get();
+}
+
 bool SponsoredMessages::canHaveFor(not_null<History*> history) const {
-	const auto &settings = XGramSettings::getInstance();
+	const auto &settings = AyuSettings::getInstance();
 	if (settings.disableAds()) {
 		return false;
 	}
@@ -257,7 +318,7 @@ bool SponsoredMessages::canHaveFor(not_null<History*> history) const {
 }
 
 bool SponsoredMessages::canHaveFor(not_null<HistoryItem*> item) const {
-	const auto &settings = XGramSettings::getInstance();
+	const auto &settings = AyuSettings::getInstance();
 	if (settings.disableAds()) {
 		return false;
 	}
@@ -267,7 +328,7 @@ bool SponsoredMessages::canHaveFor(not_null<HistoryItem*> item) const {
 }
 
 bool SponsoredMessages::isTopBarFor(not_null<History*> history) const {
-	const auto &settings = XGramSettings::getInstance();
+	const auto &settings = AyuSettings::getInstance();
 	if (settings.disableAds()) {
 		return false;
 	}
@@ -291,7 +352,7 @@ void SponsoredMessages::request(not_null<History*> history, Fn<void()> done) {
 	{
 		const auto it = _data.find(history);
 		if (it != end(_data)) {
-			auto &list = it->second;
+			const auto &list = it->second;
 			// Don't rebuild currently displayed messages.
 			const auto proj = [](const Entry &e) {
 				return e.item != nullptr;
@@ -343,7 +404,7 @@ void SponsoredMessages::requestForVideo(
 	{
 		const auto it = _dataForVideo.find(peer);
 		if (it != end(_dataForVideo)) {
-			auto &list = it->second;
+			const auto &list = it->second;
 			// Don't rebuild currently displayed messages.
 			const auto proj = [](const Entry &e) {
 				return e.item != nullptr;
@@ -453,9 +514,31 @@ void SponsoredMessages::parseForVideo(
 	});
 }
 
+SponsoredForNews SponsoredMessages::parseForNews(
+		const MTPmessages_sponsoredMessages &list) const {
+	return list.match([&](const MTPDmessages_sponsoredMessages &data) {
+		_session->data().processUsers(data.vusers());
+		_session->data().processChats(data.vchats());
+
+		const auto &messages = data.vmessages().v;
+		const auto postsBetween = data.vposts_between().value_or_empty();
+		auto result = SponsoredForNews{
+			.firstAfter = data.vfirst_after_posts().value_or(postsBetween),
+			.postsBetween = postsBetween,
+		};
+		result.list.reserve(messages.size());
+		for (const auto &message : messages) {
+			result.list.push_back(parseMessage(message));
+		}
+		return result;
+	}, [](const MTPDmessages_sponsoredMessagesEmpty &) {
+		return SponsoredForNews();
+	});
+}
+
 SponsoredForVideo SponsoredMessages::prepareForVideo(
 		not_null<PeerData*> peer) {
-	const auto &settings = XGramSettings::getInstance();
+	const auto &settings = AyuSettings::getInstance();
 	if (settings.disableAds()) {
 		return {};
 	}
@@ -479,7 +562,7 @@ FullMsgId SponsoredMessages::fillTopBar(
 		not_null<Ui::RpWidget*> widget) {
 	const auto it = _data.find(history);
 	if (it != end(_data)) {
-		auto &list = it->second;
+		const auto &list = it->second;
 		if (!list.entries.empty()) {
 			const auto &entry = list.entries.front();
 			const auto fullId = entry.itemFullId;
@@ -522,10 +605,8 @@ rpl::producer<> SponsoredMessages::itemRemoved(const FullMsgId &fullId) {
 	) | rpl::filter(rpl::mappers::_1 == fullId) | rpl::to_empty;
 }
 
-void SponsoredMessages::append(
-		Fn<not_null<std::vector<Entry>*>()> entries,
-		not_null<History*> history,
-		const MTPSponsoredMessage &message) {
+SponsoredMessage SponsoredMessages::parseMessage(
+		const MTPSponsoredMessage &message) const {
 	const auto &data = message.data();
 	const auto randomId = data.vrandom_id().v;
 	auto mediaPhoto = (PhotoData*)nullptr;
@@ -569,7 +650,7 @@ void SponsoredMessages::append(
 		.mediaDocumentId = (mediaDocument ? mediaDocument->id : 0),
 		.backgroundEmojiId = BackgroundEmojiIdFromColor(data.vcolor()),
 		.colorIndex = ColorIndexFromColor(data.vcolor()).value_or(0),
-		.isLinkInternal = !UrlRequiresConfirmation(qs(data.vurl())),
+		.isLinkInternal = !UrlRequiresConfirmation(_session, qs(data.vurl())),
 		.isRecommended = data.is_recommended(),
 		.canReport = data.is_can_report(),
 	};
@@ -582,7 +663,7 @@ void SponsoredMessages::append(
 		: TextWithEntities();
 	auto additionalInfo = TextWithEntities::Simple(
 		data.vadditional_info() ? qs(*data.vadditional_info()) : QString());
-	auto sharedMessage = SponsoredMessage{
+	return SponsoredMessage{
 		.randomId = randomId,
 		.from = from,
 		.textWithEntities = {
@@ -591,13 +672,25 @@ void SponsoredMessages::append(
 				_session,
 				data.ventities().value_or_empty()),
 		},
-		.history = history,
 		.link = from.link,
 		.sponsorInfo = std::move(sponsorInfo),
 		.additionalInfo = std::move(additionalInfo),
 		.durationMin = data.vmin_display_duration().value_or_empty() * kMs,
 		.durationMax = data.vmax_display_duration().value_or_empty() * kMs,
 	};
+}
+
+void SponsoredMessages::append(
+		Fn<not_null<std::vector<Entry>*>()> entries,
+		not_null<History*> history,
+		const MTPSponsoredMessage &message) {
+	auto sharedMessage = parseMessage(message);
+	const auto mediaPhoto = sharedMessage.from.mediaPhotoId
+		? _session->data().photo(sharedMessage.from.mediaPhotoId).get()
+		: nullptr;
+	const auto mediaDocument = sharedMessage.from.mediaDocumentId
+		? _session->data().document(sharedMessage.from.mediaDocumentId).get()
+		: nullptr;
 	const auto itemId = FullMsgId(
 		history->peer->id,
 		_session->data().nextLocalMessageId());
@@ -670,7 +763,7 @@ const SponsoredMessages::Entry *SponsoredMessages::find(
 	if (it == end(_data)) {
 		return nullptr;
 	}
-	auto &list = it->second;
+	const auto &list = it->second;
 	const auto entryIt = ranges::find_if(list.entries, [&](const Entry &e) {
 		return e.itemFullId == fullId;
 	});
@@ -717,6 +810,7 @@ SponsoredMessages::Details SponsoredMessages::lookupDetails(
 		const SponsoredMessage &data) const {
 	return {
 		.info = Prepare(data),
+		.text = data.textWithEntities,
 		.link = data.link,
 		.buttonText = data.from.buttonText,
 		.photoId = data.from.photoId,
@@ -783,7 +877,8 @@ SponsoredReportAction SponsoredMessages::createReportCallback(
 
 SponsoredReportAction SponsoredMessages::createReportCallback(
 		const QByteArray &randomId,
-		Fn<void()> erase) {
+		Fn<void()> erase,
+		bool eraseOnHidden) {
 	using TLChoose = MTPDchannels_sponsoredMessageReportResultChooseOption;
 	using TLAdsHidden = MTPDchannels_sponsoredMessageReportResultAdsHidden;
 	using TLReported = MTPDchannels_sponsoredMessageReportResultReported;
@@ -827,7 +922,10 @@ SponsoredReportAction SponsoredMessages::createReportCallback(
 					});
 				}
 				return Result{ .options = std::move(list), .title = t };
-			}, [](const TLAdsHidden &data) -> Result {
+			}, [&](const TLAdsHidden &data) -> Result {
+				if (eraseOnHidden) {
+					erase();
+				}
 				return { .result = Result::FinalStep::Hidden };
 			}, [&](const TLReported &data) -> Result {
 				erase();

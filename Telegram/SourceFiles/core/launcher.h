@@ -53,6 +53,7 @@ protected:
 private:
 	void prepareSettings();
 	void initQtMessageLogging();
+	void initFFmpegMessageLogging();
 	void processArguments();
 
 	QStringList readArguments(int argc, char *argv[]) const;
@@ -85,7 +86,8 @@ private:
 	int _argc;
 	char **_argv;
 	QStringList _arguments;
-	BaseIntegration _baseIntegration;
+	// Never freed: background threads may still be inside a log call at exit.
+	const not_null<BaseIntegration*> _baseIntegration;
 
 	QString _initialWorkingDir;
 	QString _customWorkingDir;

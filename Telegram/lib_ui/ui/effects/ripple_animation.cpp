@@ -81,7 +81,7 @@ RippleAnimation::Ripple::Ripple(
 			_radiusTo,
 			style::point::dotProduct(_origin - point, _origin - point));
 	}
-	_radiusTo = qRound(sqrt(_radiusTo));
+	_radiusTo = int(base::SafeRound(sqrt(_radiusTo)));
 
 	_show.start(_update, 0., 1., _st.showDuration, anim::easeOutQuint);
 }
@@ -255,7 +255,7 @@ QImage RippleAnimation::MaskByDrawer(
 	result.setDevicePixelRatio(style::DevicePixelRatio());
 	result.fill(filled ? QColor(255, 255, 255) : Qt::transparent);
 	if (drawer) {
-		Painter p(&result);
+		auto p = QPainter(&result);
 		PainterHighQualityEnabler hq(p);
 
 		p.setPen(Qt::NoPen);

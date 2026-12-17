@@ -8,14 +8,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "api/api_peer_search.h"
+#include "api/api_single_message_search.h"
 #include "base/timer.h"
 #include "dialogs/dialogs_key.h"
-#include "window/section_widget.h"
+#include "mtproto/sender.h"
 #include "ui/controls/swipe_handler_data.h"
 #include "ui/effects/animations.h"
 #include "ui/userpic_view.h"
-#include "mtproto/sender.h"
-#include "api/api_single_message_search.h"
+#include "window/section_widget.h"
 
 class ChannelData;
 
@@ -41,7 +41,6 @@ class ContactStatus;
 
 namespace Ui {
 class AbstractButton;
-class FlatLabel;
 class IconButton;
 class PopupMenu;
 class DropdownMenu;
@@ -62,10 +61,6 @@ class SlideWrap;
 class VerticalLayout;
 } // namespace Ui
 
-namespace XGram {
-class CryptoTicker;
-} // namespace XGram
-
 namespace Window {
 class SessionController;
 class ConnectionState;
@@ -78,10 +73,16 @@ class List;
 struct Content;
 } // namespace Dialogs::Stories
 
+namespace XGram {
+class AccountHub;
+class CryptoTicker;
+} // namespace XGram
+
 namespace Dialogs {
 
 extern const char kOptionForumHideChatsList[];
 
+class BottomButton;
 struct RowDescriptor;
 class Row;
 class FakeRow;
@@ -91,15 +92,9 @@ class InnerWidget;
 struct SearchRequestType;
 enum class SearchRequestDelay : uchar;
 class Suggestions;
-class AccountHubList;
-class GlobalPinsModule;
 class ChatSearchIn;
 enum class ChatSearchTab : uchar;
 enum class HashOrCashtag : uchar;
-
-void ShowAccountHub();
-void HideAccountHub();
-[[nodiscard]] rpl::producer<bool> AccountHubModeValue();
 
 class Widget final : public Window::AbstractSectionWidget {
 public:
@@ -128,6 +123,7 @@ public:
 	[[nodiscard]] Data::Forum *openedForum() const;
 
 	void jumpToTop(bool belowPinned = false);
+	void checkActivation();
 	void raiseWithTooltip();
 
 	[[nodiscard]] QPixmap grabNonNarrowScrollFrame();
@@ -173,6 +169,11 @@ protected:
 	void paintEvent(QPaintEvent *e) override;
 
 private:
+	[[nodiscard]] bool updateStoriesDrag(not_null<QDragMoveEvent*> e);
+	[[nodiscard]] bool addStoryDragAccepted(
+		not_null<QDropEvent*> e) const;
+	[[nodiscard]] bool updateAddStoryDrag(not_null<QDragMoveEvent*> e);
+	void addStoryDragLeft();
 	struct SearchProcessState {
 		base::flat_map<QString, MTPmessages_Messages> cache;
 		base::flat_map<mtpRequestId, QString> queries;
@@ -223,9 +224,17 @@ private:
 	void setupConnectingWidget();
 	void setupMainMenuToggle();
 	void setupMoreChatsBar();
+	void switchToChatsFilter(FilterId id);
+	[[nodiscard]] QPixmap grabForChatsFilterSlide();
+	void startChatsFilterSlide(
+		QPixmap wasCache,
+		QPixmap nowCache,
+		bool slideLeft,
+		crl::time duration);
 	void setupDownloadBar();
 	void setupShortcuts();
 	void setupStories();
+	void setupAddStory();
 	void setupSwipeBack();
 	void setupTopBarSuggestions();
 #ifdef _DEBUG
@@ -240,6 +249,7 @@ private:
 
 	// Child list may be unable to set specific search state.
 	bool applySearchState(SearchState state);
+	void trackSearchInChatDestroyed();
 
 	void showCalendar();
 	void showSearchFrom();
@@ -253,15 +263,20 @@ private:
 	[[nodiscard]] bool communityOverlaysShown() const;
 	void updateFrozenAccountBar();
 	void updateControlsVisibility(bool fast = false);
+	[[nodiscard]] bool showingSuggestionsDuringWidthAnimation() const;
+	[[nodiscard]] bool searchHidesTopBarContent() const;
+	void updateTopBarActionsVisibility(anim::type animated);
+	void updateChatBatchActions();
+	void transitionAccountHub(QPixmap outgoing);
 	void updateLockUnlockVisibility(
 		anim::type animated = anim::type::instant);
 	void updateLoadMoreChatsVisibility();
-	void updateStoriesVisibility();
+	void updateStoriesVisibility(anim::type animated
+		= anim::type::normal);
 	void updateStoriesTitleShown();
 	void updateJumpToDateVisibility(bool fast = false);
 	void updateSearchFromVisibility(bool fast = false);
 	void updateControlsGeometry();
-	void updateAccountHubMode(bool active);
 	void refreshTopBars();
 	void showSearchInTopBar(anim::type animated);
 	void checkUpdateStatus();
@@ -310,10 +325,11 @@ private:
 	void updateScrollUpVisibility();
 	void startScrollUpButtonAnimation(bool shown);
 	void updateScrollUpPosition();
-	void updateLockUnlockPosition();
+	void updateTopBarActionsPosition();
 	void updateSuggestions(anim::type animated);
 	void processSearchFocusChange();
 	void closeSuggestions();
+	[[nodiscard]] bool suggestionsCoverList() const;
 	[[nodiscard]] bool searchActive() const;
 
 	[[nodiscard]] bool redirectToSearchPossible() const;
@@ -323,8 +339,10 @@ private:
 	struct CancelSearchOptions {
 		bool forceFullCancel = false;
 		bool jumpBackToSearchedChat = false;
+		bool leaveSearch = false;
 	};
 	bool cancelSearch(CancelSearchOptions options);
+	void escape(CancelSearchOptions options);
 
 	MTP::Sender _api;
 
@@ -338,6 +356,8 @@ private:
 	std::unique_ptr<Ui::AbstractButton> _frozenAccountBar;
 
 	object_ptr<Ui::RpWidget> _searchControls;
+	XGram::CryptoTicker *_cryptoTicker = nullptr;
+	XGram::AccountHub *_accountHub = nullptr;
 	object_ptr<HistoryView::TopBarWidget> _subsectionTopBar = { nullptr };
 	struct {
 		object_ptr<Ui::IconButton> toggle;
@@ -345,14 +365,11 @@ private:
 	} _mainMenu;
 	object_ptr<Ui::IconButton> _searchForNarrowLayout;
 	object_ptr<Ui::InputField> _search;
-	object_ptr<Ui::RpWidget> _cryptoTickerWrap;
-	object_ptr<Ui::FlatLabel> _cryptoTicker;
-	std::unique_ptr<XGram::CryptoTicker> _cryptoTickerSource;
-	base::unique_qptr<Ui::PopupMenu> _cryptoTickerMenu;
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _chooseFromUser;
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _jumpToDate;
 	object_ptr<Ui::CrossButton> _cancelSearch;
 	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _lockUnlock;
+	object_ptr<Ui::FadeWrapScaled<Ui::IconButton>> _addStory;
 
 	std::unique_ptr<Ui::MoreChatsBar> _moreChatsBar;
 
@@ -377,19 +394,19 @@ private:
 	rpl::event_stream<> _communityAddChatRefresh;
 	rpl::event_stream<bool> _searchStateForTopBarSuggestion;
 	rpl::event_stream<> _prepareTopBarSnapshot;
-	rpl::event_stream<bool> _openedFolderOrForumChanges;
+	rpl::variable<bool> _openedFolderOrForum;
+	rpl::variable<FilterId> _chatsFilterForTopBarSuggestion;
 
 	object_ptr<Ui::ElasticScroll> _scroll;
 	Ui::VerticalLayout *_innerList = nullptr;
 	InnerWidget *_inner = nullptr;
-	object_ptr<Ui::ElasticScroll> _accountHubScroll;
-	AccountHubList *_accountHub = nullptr;
-	GlobalPinsModule *_globalPinsModule = nullptr;
-	bool _accountHubActive = false;
-	bool _accountHubScrollRestoring = false;
+	Ui::RpWidget *_chatBatchActions = nullptr;
+	rpl::variable<int> _chatBatchActionCount = 0;
+	Ui::RpWidget *_hubTransition = nullptr;
+	Ui::Animations::Simple _hubTransitionFade;
+	QPixmap _hubTransitionImage;
 	std::unique_ptr<Suggestions> _suggestions;
 	std::vector<std::unique_ptr<Suggestions>> _hidingSuggestions;
-	class BottomButton;
 	object_ptr<BottomButton> _updateTelegram = { nullptr };
 	object_ptr<BottomButton> _loadMoreChats = { nullptr };
 	std::unique_ptr<Ui::DownloadBar> _downloadBar;
@@ -413,6 +430,7 @@ private:
 	SearchState _searchState;
 	History *_searchInMigrated = nullptr;
 	rpl::lifetime _searchTagsLifetime;
+	rpl::lifetime _searchInChatLifetime;
 	QString _lastSearchText;
 	bool _searchSuggestionsLocked = false;
 	bool _searchHasFocus = false;
@@ -446,14 +464,18 @@ private:
 	ChatSearchTab _searchQueryTab = {};
 	ChannelData *_searchQueryCommunity = nullptr;
 	ChatTypeFilter _searchQueryFilter = {};
+	bool _searchQueryFromArchive = true;
 
 	Ui::Controls::SwipeBackResult _swipeBackData;
+	bool _chatsFilterSwipeSwitch = false;
 	bool _swipeBackMirrored = false;
 	bool _swipeBackIconMirrored = false;
+	bool _swipeSearchTabs = false;
 
 	SearchProcessState _searchProcess;
 	SearchProcessState _migratedProcess;
 	SearchProcessState _postsProcess;
+	uint64 _searchGeneration = 0;
 	int _historiesRequest = 0; // Not real mtpRequestId.
 
 	Api::PeerSearch _peerSearch;
@@ -470,7 +492,9 @@ private:
 	std::unique_ptr<Ui::RpWidget> _childListShadow;
 	rpl::variable<float64> _childListShown;
 	rpl::variable<PeerId> _childListPeerId;
+	bool _childListPostponed = false;
 	std::unique_ptr<Ui::RpWidget> _hideChildListCanvas;
+	base::unique_qptr<Ui::RpWidget> _chatsFilterSlideCanvas;
 
 };
 

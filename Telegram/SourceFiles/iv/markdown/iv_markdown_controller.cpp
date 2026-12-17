@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "iv/markdown/iv_markdown_controller.h"
+
 #include "base/event_filter.h"
 #include "core/click_handler_types.h"
 #include "core/credits_amount.h"
@@ -17,6 +18,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "iv/iv_search_controller.h"
 #include "iv/iv_zoom_controls.h"
 #include "lang/lang_keys.h"
+#include "logs.h"
+#include "styles/palette.h"
 #include "ui/layers/layer_manager.h"
 #include "ui/layers/show.h"
 #include "ui/widgets/buttons.h"
@@ -26,9 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/rp_window.h"
 #include "ui/wrap/fade_wrap.h"
 #include "ui/ui_utility.h"
-#include "logs.h"
 
-#include "styles/palette.h"
 #include "styles/style_iv.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_window.h"
@@ -147,10 +148,6 @@ struct PageHistoryTarget {
 	QString hash;
 };
 
-[[nodiscard]] bool IsReadableLocalFile(const QFileInfo &info) {
-	return info.exists() && info.isFile() && info.isReadable();
-}
-
 struct ReadSource {
 	QString path;
 	QString name;
@@ -160,6 +157,7 @@ struct ReadSource {
 		return !path.isEmpty();
 	}
 };
+
 [[nodiscard]] ReadSource ReadLocalSource(
 		const QString &path,
 		const MarkdownParseLimits &limits) {
@@ -576,10 +574,7 @@ void Controller::updateOptions(OpenOptions options) {
 	}
 	refreshTitle();
 	if (!initialFragment.isEmpty() && _preview) {
-		const auto scrolled = ScrollMarkdownPreviewToAnchor(
-			_preview.get(),
-			initialFragment);
-		static_cast<void>(scrolled);
+		ScrollMarkdownPreviewToAnchor(_preview.get(), initialFragment);
 	}
 	if (_window && _window->isActiveWindow() && _preview) {
 		_preview->setFocus();
@@ -600,6 +595,12 @@ void Controller::minimize() {
 	if (_window) {
 		_window->setWindowState(_window->windowState() | Qt::WindowMinimized);
 	}
+}
+
+void Controller::clearBeforeDestroy() {
+	_layerManager->hideAll(anim::type::instant);
+	_history.clear();
+	ClearMarkdownPreviewWidget(_preview.get());
 }
 
 void Controller::close() {
@@ -1115,6 +1116,13 @@ void Controller::createPreview() {
 
 	_preview->show();
 	updateHistoryButtons();
+	MarkdownPreviewSearchSourcesChanges(
+		_preview.get()
+	) | rpl::on_next([=] {
+		if (_search) {
+			_search->refresh();
+		}
+	}, _preview->lifetime());
 	if (_search) {
 		_search->refresh();
 	}

@@ -10,8 +10,6 @@
 #include "ui/rp_widget.h"
 #include "ui/widgets/menu/menu_common.h"
 
-#include <QtWidgets/QMenu>
-
 namespace Ui {
 struct ScrollToRequest;
 } // namespace Ui
@@ -27,33 +25,28 @@ extern const style::Menu &defaultMenu;
 
 namespace Ui::Menu {
 
+class Action;
 class ItemBase;
 class RippleAnimation;
 
 class Menu : public RpWidget {
 public:
 	Menu(QWidget *parent, const style::Menu &st = st::defaultMenu);
-	Menu(QWidget *parent, QMenu *menu, const style::Menu &st = st::defaultMenu);
 	~Menu();
 
 	[[nodiscard]] const style::Menu &st() const {
 		return _st;
 	}
 
-	not_null<QAction*> addAction(base::unique_qptr<ItemBase> widget);
-	not_null<QAction*> addAction(
+	not_null<ItemBase*> addAction(base::unique_qptr<ItemBase> widget);
+	not_null<Action*> addAction(
 		const QString &text,
 		Fn<void()> callback,
 		const style::icon *icon = nullptr,
 		const style::icon *iconOver = nullptr);
-	not_null<QAction*> addAction(
-		const QString &text,
-		std::unique_ptr<QMenu> submenu,
-		const style::icon *icon = nullptr,
-		const style::icon *iconOver = nullptr);
-	not_null<QAction*> addSeparator(
+	not_null<ItemBase*> addSeparator(
 		const style::MenuSeparator *st = nullptr);
-	not_null<QAction*> insertAction(
+	not_null<ItemBase*> insertAction(
 		int position,
 		base::unique_qptr<ItemBase> widget);
 	void removeAction(int position);
@@ -65,14 +58,27 @@ public:
 
 	void clearSelection();
 
-	void setChildShownAction(QAction *action) {
-		_childShownAction = action;
+	// Global position of the last mouse event over this menu.
+	[[nodiscard]] QPoint lastMouseGlobal() const;
+	void setLastMouseGlobal(QPoint position);
+	void setMouseMovedCallback(Fn<void(QPoint globalPosition)> callback) {
+		_mouseMovedCallback = std::move(callback);
 	}
+
+	// While frozen mouse moves don't change the selected item.
+	[[nodiscard]] bool mouseSelectionFrozen() const {
+		return _mouseSelectionFrozen;
+	}
+	void setMouseSelectionFrozen(bool frozen) {
+		_mouseSelectionFrozen = frozen;
+	}
+
+	void setChildShownAction(ItemBase *item);
 	void setShowSource(TriggeredSource source);
 	void setForceWidth(int forceWidth);
 
-	[[nodiscard]] const std::vector<not_null<QAction*>> &actions() const;
-	[[nodiscard]] ItemBase *itemForAction(not_null<QAction*> action) const;
+	[[nodiscard]] auto items() const
+		-> const std::vector<base::unique_qptr<ItemBase>> &;
 
 	void setActivatedCallback(Fn<void(const CallbackData &data)> callback) {
 		_activatedCallback = std::move(callback);
@@ -123,11 +129,6 @@ private:
 	void updateSelected(QPoint globalPosition);
 	void init();
 
-	not_null<QAction*> addAction(
-		not_null<QAction*> action,
-		const style::icon *icon = nullptr,
-		const style::icon *iconOver = nullptr);
-
 	void clearMouseSelection();
 
 	void itemPressed(TriggeredSource source);
@@ -142,6 +143,9 @@ private:
 		int visibleBottom) override;
 
 	const style::Menu &_st;
+	std::optional<QPoint> _lastMouseGlobal;
+	Fn<void(QPoint globalPosition)> _mouseMovedCallback;
+	bool _mouseSelectionFrozen = false;
 
 	Fn<void(const CallbackData &data)> _activatedCallback;
 	Fn<void(const CallbackData &data)> _triggeredCallback;
@@ -150,9 +154,7 @@ private:
 	Fn<void(QPoint globalPosition)> _mousePressDelegate;
 	Fn<void(QPoint globalPosition)> _mouseReleaseDelegate;
 
-	QMenu *_wappedMenu = nullptr;
-	std::vector<not_null<QAction*>> _actions;
-	std::vector<base::unique_qptr<ItemBase>> _actionWidgets;
+	std::vector<base::unique_qptr<ItemBase>> _items;
 
 	int _forceWidth = 0;
 	int _visibleTop = 0;
@@ -163,7 +165,7 @@ private:
 	int _motions = 0;
 	QPoint _mousePopupPosition;
 
-	QPointer<QAction> _childShownAction;
+	QPointer<ItemBase> _childShownAction;
 
 	rpl::event_stream<> _resizesFromInner;
 	rpl::event_stream<ScrollToRequest> _scrollToRequests;

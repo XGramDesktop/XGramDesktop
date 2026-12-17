@@ -21,7 +21,7 @@ enum class ImageRoundRadius {
 	Large,
 	Small,
 	Ellipse,
-	XGramUserpic,
+	AyuUserpic,
 };
 
 namespace Images {
@@ -127,6 +127,9 @@ struct ReadResult {
 	bool animated = false;
 };
 [[nodiscard]] ReadResult Read(ReadArgs &&args);
+
+[[nodiscard]] QByteArray DetectFormat(not_null<QIODevice*> device);
+[[nodiscard]] QByteArray DetectFormat(const QString &path);
 
 enum class Option {
 	None                  = 0,

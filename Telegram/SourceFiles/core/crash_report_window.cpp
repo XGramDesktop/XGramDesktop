@@ -28,8 +28,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QStandardPaths>
 #include <QtCore/QTimer>
 
-// XGram includes
-#include "xgram/xgram_settings.h"
+// AyuGram includes
+#include "ayu/ayu_settings.h"
 
 
 namespace {
@@ -38,7 +38,7 @@ constexpr auto kDefaultProxyPort = 80;
 
 } // namespace
 
-PreLaunchWindow *PreLaunchWindowInstance = nullptr;
+auto PreLaunchWindowInstance = (PreLaunchWindow*)nullptr;
 
 PreLaunchWindow::PreLaunchWindow(QString title) {
 	setWindowIcon(Window::CreateIcon());
@@ -322,7 +322,7 @@ LastCrashedWindow::LastCrashedWindow(
 	excludeReportUsername();
 
 #ifndef TDESKTOP_DISABLE_AUTOUPDATE
-	const auto &settings = XGramSettings::getInstance();
+	const auto &settings = AyuSettings::getInstance();
 	if (!settings.crashReporting()) {
 #else
 	if (true) {
@@ -335,7 +335,7 @@ LastCrashedWindow::LastCrashedWindow(
 	if (_sendingState != SendingNoReport) {
 		qint64 dumpsize = 0;
 		QString dumpspath = cWorkingDir() + u"tdata/dumps"_q;
-#if defined Q_OS_MAC && !defined MAC_USE_BREAKPAD
+#if defined Q_OS_MACOS && !defined MAC_USE_BREAKPAD
 		dumpspath += u"/completed"_q;
 #endif
 		QString possibleDump = getReportField(qstr("minidump"), qstr("Minidump:"));
@@ -361,7 +361,10 @@ LastCrashedWindow::LastCrashedWindow(
 				QString name = list.at(i).fileName();
 				if (name.endsWith(qstr(".dmp"))) {
 					QDateTime modified = list.at(i).lastModified();
-					if (maxDump.isEmpty() || qAbs(workingModified.secsTo(modified)) < qAbs(workingModified.secsTo(maxDumpModified))) {
+					if (maxDump.isEmpty()
+						|| std::abs(workingModified.secsTo(modified))
+							< std::abs(
+								workingModified.secsTo(maxDumpModified))) {
 						maxDump = name;
 						maxDumpModified = modified;
 						maxDumpFull = list.at(i).absoluteFilePath();
@@ -369,7 +372,8 @@ LastCrashedWindow::LastCrashedWindow(
 					}
 				}
 			}
-			if (!maxDump.isEmpty() && qAbs(workingModified.secsTo(maxDumpModified)) < 10) {
+			if (!maxDump.isEmpty()
+				&& std::abs(workingModified.secsTo(maxDumpModified)) < 10) {
 				_minidumpName = maxDump;
 				_minidumpFull = maxDumpFull;
 			}
@@ -493,12 +497,10 @@ LastCrashedWindow::LastCrashedWindow(
 	connect(&_saveReport, &QPushButton::clicked, [=] { saveReport(); });
 	_getApp.setText(u"GET THE LATEST VERSION OF XGRAM DESKTOP"_q);
 	connect(&_getApp, &QPushButton::clicked, [=] {
-		QDesktopServices::openUrl(u"https://t.me/tomatuvorsov"_q);
+		QDesktopServices::openUrl(u"https://github.com/XGramDesktop/XGramDesktop"_q);
 	});
 
-	// XGram does not upload private crash data to the previous project's server.
-	// Keep the report available locally until an XGram-owned endpoint exists.
-	_send.setText(u"SAVE CRASH REPORT"_q);
+	_send.setText(u"SEND CRASH REPORT"_q);
 	connect(&_send, &QPushButton::clicked, [=] { sendReport(); });
 
 	_sendSkip.setText(u"SKIP"_q);
@@ -578,7 +580,21 @@ void LastCrashedWindow::addReportFieldPart(const QLatin1String &name, const QLat
 }
 
 void LastCrashedWindow::sendReport() {
-	saveReport();
+	if (_checkReply) {
+		_checkReply->deleteLater();
+		_checkReply = nullptr;
+	}
+	if (_sendReply) {
+		_sendReply->deleteLater();
+		_sendReply = nullptr;
+	}
+
+	checkingFinished();
+
+	_pleaseSendReport.setText(u"Sending crash report..."_q);
+	_sendingState = SendingProgress;
+	_reportShown = false;
+	updateControls();
 }
 
 QString LastCrashedWindow::minidumpFileName() {
@@ -591,7 +607,71 @@ QString LastCrashedWindow::minidumpFileName() {
 }
 
 void LastCrashedWindow::checkingFinished() {
-	// Intentionally disabled: the former endpoint is not controlled by XGram.
+	if (_sendReply) return;
+
+	auto multipart = new QHttpMultiPart(QHttpMultiPart::FormDataType);
+
+	const auto addFormPart = [&](const QString &name, const QString &value) {
+		auto part = QHttpPart();
+		part.setHeader(
+			QNetworkRequest::ContentDispositionHeader,
+			QVariant(u"form-data; name=\"%1\""_q.arg(name)));
+		part.setBody(value.toUtf8());
+		multipart->append(part);
+	};
+	const auto version = getReportField(qstr("version"), qstr("Version:"));
+	if (!version.isEmpty()) {
+		addFormPart(
+			u"sentry[release]"_q,
+			u"ayugram-desktop@%1"_q.arg(version));
+	}
+	auto dumpFile = minidumpFileName();
+	if (!dumpFile.isEmpty()) {
+		addFormPart(
+			u"sentry[tags][dump-id]"_q,
+			dumpFile.replace(u".dmp"_q, QString()));
+	}
+
+	QHttpPart reportPart;
+	reportPart.setHeader(QNetworkRequest::ContentTypeHeader, QVariant("application/octet-stream"));
+	reportPart.setHeader(QNetworkRequest::ContentDispositionHeader, QVariant("form-data; name=\"report\"; filename=\"report.txt\""));
+	reportPart.setBody(getCrashReportRaw());
+	multipart->append(reportPart);
+
+	QString dmpName = minidumpFileName();
+	if (!dmpName.isEmpty()) {
+		QFile file(_minidumpFull);
+		if (file.open(QIODevice::ReadOnly)) {
+			QByteArray minidump = file.readAll();
+			file.close();
+
+			QHttpPart dumpPart;
+			dumpPart.setHeader(QNetworkRequest::ContentTypeHeader, QVariant("application/octet-stream"));
+			dumpPart.setHeader(QNetworkRequest::ContentDispositionHeader, QVariant(u"form-data; name=\"upload_file_minidump\"; filename=\"%1\""_q.arg(dmpName)));
+			dumpPart.setBody(minidump);
+			multipart->append(dumpPart);
+
+			_minidump.setText(u"+ %1 (%2 KB)"_q.arg(dmpName).arg(minidump.size() / 1024));
+		}
+	}
+
+	_sendReply = _sendManager.post(QNetworkRequest(u"https://sentry.radolyn.com/api/2/minidump/?sentry_key=cad638b2ec4a692e57c3dcc4af1508bf"_q), multipart);
+	multipart->setParent(_sendReply);
+
+	connect(
+		_sendReply,
+		&QNetworkReply::errorOccurred,
+		[=](QNetworkReply::NetworkError code) { sendingError(code); });
+	connect(
+		_sendReply,
+		&QNetworkReply::finished,
+		[=] { sendingFinished(); });
+	connect(
+		_sendReply,
+		&QNetworkReply::uploadProgress,
+		[=](qint64 sent, qint64 total) { sendingProgress(sent, total); });
+
+	updateControls();
 }
 
 void LastCrashedWindow::updateControls() {

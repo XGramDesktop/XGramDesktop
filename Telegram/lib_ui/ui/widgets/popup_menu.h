@@ -6,15 +6,19 @@
 //
 #pragma once
 
-#include "styles/style_widgets.h"
-#include "ui/widgets/menu/menu.h"
+#include "base/object_ptr.h"
+#include "base/unique_qptr.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/panel_animation.h"
+#include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/shadow.h"
 #include "ui/round_rect.h"
 #include "ui/rp_widget.h"
-#include "base/object_ptr.h"
-#include "base/unique_qptr.h"
+#include "ui/ui_touch_forward.h"
+
+#include "styles/style_widgets.h"
+
+class QMenu;
 
 namespace style {
 struct MenuSeparator;
@@ -65,30 +69,32 @@ public:
 		return _animatePhase.value();
 	}
 
-	not_null<QAction*> addAction(base::unique_qptr<Menu::ItemBase> widget);
-	not_null<QAction*> addAction(
+	not_null<Menu::ItemBase*> addAction(
+		base::unique_qptr<Menu::ItemBase> widget);
+	not_null<Menu::Action*> addAction(
 		const QString &text,
 		Fn<void()> callback,
 		const style::icon *icon = nullptr,
 		const style::icon *iconOver = nullptr);
-	not_null<QAction*> addAction(
+	not_null<Menu::Action*> addAction(
 		const QString &text,
 		std::unique_ptr<PopupMenu> submenu,
 		const style::icon *icon = nullptr,
 		const style::icon *iconOver = nullptr);
-	not_null<QAction*> addSeparator(
+	not_null<Menu::ItemBase*> addSeparator(
 		const style::MenuSeparator *st = nullptr);
-	not_null<QAction*> insertAction(
+	not_null<Menu::ItemBase*> insertAction(
 		int position,
 		base::unique_qptr<Menu::ItemBase> widget);
 	void removeAction(int position);
 	void clearActions();
 
-	[[nodiscard]] const std::vector<not_null<QAction*>> &actions() const;
+	[[nodiscard]] auto items() const
+		-> const std::vector<base::unique_qptr<Menu::ItemBase>> &;
 	[[nodiscard]] not_null<PopupMenu*> ensureSubmenu(
-		not_null<QAction*> action,
+		not_null<Menu::ItemBase*> action,
 		const style::PopupMenu &st);
-	void removeSubmenu(not_null<QAction*> action);
+	void removeSubmenu(not_null<Menu::ItemBase*> action);
 	void checkSubmenuShow();
 	bool empty() const;
 
@@ -100,6 +106,7 @@ public:
 	bool prepareGeometryFor(const QPoint &p);
 	void popupPrepared();
 	void hideMenu(bool fast = false);
+	void refreshAnimationCache();
 	void setTopShift(int topShift);
 	void setForceWidth(int forceWidth);
 	void setForcedOrigin(PanelAnimation::Origin origin);
@@ -153,8 +160,11 @@ protected:
 	void mousePressEvent(QMouseEvent *e) override;
 
 	bool eventFilter(QObject *o, QEvent *e) override;
+	bool focusNextPrevChild(bool next) override;
 
 private:
+	struct SubmenuAim;
+
 	void paintBg(QPainter &p);
 	void hideFast();
 	void setOrigin(PanelAnimation::Origin origin);
@@ -162,6 +172,7 @@ private:
 	void hideAnimated();
 
 	QImage grabForPanelAnimation();
+	void prepareShowAnimation();
 	void startShowAnimation();
 	void startOpacityAnimation(bool hiding);
 	void prepareCache();
@@ -198,12 +209,20 @@ private:
 	}
 	void handleMouseRelease(QPoint globalPosition);
 
+	not_null<PopupMenu*> attachSubmenu(
+		not_null<Menu::ItemBase*> item,
+		base::unique_qptr<PopupMenu> submenu);
 	bool popupSubmenuFromAction(const Menu::CallbackData &data);
 	void popupSubmenu(
-		not_null<QAction*> action,
+		not_null<Menu::ItemBase*> action,
 		not_null<PopupMenu*> submenu,
 		int actionTop,
 		TriggeredSource source);
+	[[nodiscard]] not_null<SubmenuAim*> submenuAim();
+	[[nodiscard]] bool insideSubmenuAim(QPoint position) const;
+	void watchMouseMoves();
+	void handleMouseMoved(QPoint globalPosition);
+	void clearSubmenuAim();
 	bool prepareGeometryFor(
 		const QPoint &p,
 		PopupMenu *parent,
@@ -220,7 +239,7 @@ private:
 	object_ptr<RpWidget> _roundingOverlay = { nullptr };
 
 	base::flat_map<
-		not_null<QAction*>,
+		not_null<Menu::ItemBase*>,
 		base::unique_qptr<PopupMenu>> _submenus;
 
 	PopupMenu *_parent = nullptr;
@@ -232,6 +251,9 @@ private:
 	QMargins _additionalMenuMargins;
 
 	QPointer<PopupMenu> _activeSubmenu;
+
+	// Filled in only while a submenu of this menu is shown.
+	std::unique_ptr<SubmenuAim> _submenuAim;
 
 	std::optional<VerticalOrigin> _forcedVerticalOrigin;
 	PanelAnimation::Origin _origin = PanelAnimation::Origin::TopLeft;
@@ -251,7 +273,9 @@ private:
 	bool _deleteLater = false;
 	bool _reactivateParent = true;
 	bool _grabbingForPanelAnimation = false;
+	bool _refreshingAnimationCache = false;
 
+	TouchForward _touchForward;
 	int _touchBeginCounter = 0;
 	int _topShift = 0;
 	bool _clearLastSeparator = true;
@@ -284,5 +308,20 @@ private:
 	void startSwitchAnimation(not_null<SwitchState*> raw, float64 from);
 
 };
+
+// Where to show a context menu for the given event: at the mouse cursor for
+// a mouse-invoked one, on the anchor for a keyboard-invoked one - the mouse
+// may sit nowhere near the control then (or outside the window altogether),
+// and the position Qt puts into the keyboard event is no help either, it is
+// synthesized from the input method rect, which plain controls leave empty.
+// The rect is in the anchor's coordinates and defaults to its whole area -
+// pass one to anchor on a painted element inside the anchor widget.
+[[nodiscard]] QPoint ContextMenuPosition(
+	not_null<QWidget*> anchor,
+	not_null<QContextMenuEvent*> e);
+[[nodiscard]] QPoint ContextMenuPosition(
+	not_null<QWidget*> anchor,
+	not_null<QContextMenuEvent*> e,
+	QRect rect);
 
 } // namespace Ui

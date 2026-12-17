@@ -7,28 +7,32 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/player/media_player_float.h"
 
+#include "core/application.h"
+#include "core/core_settings.h"
 #include "data/data_document.h"
 #include "data/data_session.h"
 #include "history/view/media/history_view_media.h"
-#include "history/history_item.h"
-#include "history/history.h"
 #include "history/view/history_view_element.h"
-#include "media/audio/media_audio.h"
+#include "history/history.h"
+#include "history/history_item.h"
+#include "main/main_account.h"
+#include "main/main_session.h"
+#include "media/player/media_player_instance.h"
 #include "media/streaming/media_streaming_instance.h"
 #include "media/view/media_view_playback_progress.h"
-#include "media/player/media_player_instance.h"
-#include "window/window_session_controller.h"
-#include "window/section_widget.h"
-#include "core/application.h"
-#include "core/core_settings.h"
-#include "main/main_session.h"
-#include "main/main_account.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
-#include "styles/style_media_player.h"
+#include "window/section_widget.h"
+#include "window/window_session_controller.h"
+
 #include "styles/style_chat.h"
+#include "styles/style_media_player.h"
 
 #include <QtWidgets/QApplication>
+
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+
 
 namespace Media {
 namespace Player {
@@ -51,7 +55,15 @@ bool RoundPainter::fillFrame(const QSize &size) {
 	auto frameInner = [&] {
 		return QRect(QPoint(), _frame.size() / ratio);
 	};
-	if (const auto streamed = instance()->roundVideoStreamed(_item)) {
+	const auto media = _item->media();
+	const auto covered = media
+		&& media->ttlSeconds()
+		&& _item->isIncomingUnreadMedia()
+		&& !AyuSettings::getInstance().saveDeletedMessages();
+	const auto streamed = covered
+		? nullptr
+		: instance()->roundVideoStreamed(_item);
+	if (streamed) {
 		auto request = Streaming::FrameRequest::NonStrict();
 		request.outer = request.resize = _frame.size();
 		if (_roundingMask.size() != request.outer) {
@@ -63,7 +75,7 @@ bool RoundPainter::fillFrame(const QSize &size) {
 			_frame.fill(Qt::transparent);
 
 			auto p = QPainter(&_frame);
-			PainterHighQualityEnabler hq(p);
+			auto hq = PainterHighQualityEnabler(p);
 			p.drawImage(frameInner(), frame);
 			return true;
 		}
@@ -72,7 +84,7 @@ bool RoundPainter::fillFrame(const QSize &size) {
 		_frame.fill(Qt::transparent);
 
 		auto p = QPainter(&_frame);
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::imageBg);
 		p.drawEllipse(frameInner());
@@ -219,7 +231,7 @@ void Float::prepareShadow() {
 	shadow.setDevicePixelRatio(ratio);
 	{
 		auto p = QPainter(&shadow);
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(st::shadowFg);
 		auto extend = 2 * st::lineWidth;
@@ -260,10 +272,10 @@ void Float::paintEvent(QPaintEvent *e) {
 		p.setOpacity(_opacity * st::historyVideoMessageProgressOpacity);
 
 		auto from = arc::kQuarterLength;
-		auto len = -qRound(arc::kFullLength * progress);
+		auto len = -int(base::SafeRound(arc::kFullLength * progress));
 		auto stepInside = st::radialLine / 2;
 		{
-			PainterHighQualityEnabler hq(p);
+			auto hq = PainterHighQualityEnabler(p);
 			p.drawArc(inner.marginsRemoved(QMargins(stepInside, stepInside, stepInside, stepInside)), from, len);
 		}
 
@@ -400,7 +412,7 @@ void FloatController::checkCurrent() {
 	if (const auto item = audio->session().data().message(fullId)) {
 		if (const auto media = item->media()) {
 			if (const auto document = media->document()) {
-				if (document->isVideoMessage()) {
+				if (document->isVideoMessage() && !media->ttlSeconds()) {
 					create(item);
 				}
 			}
@@ -595,7 +607,7 @@ void FloatController::updateColumnCorner(QPoint center) {
 	Expects(!_items.empty());
 
 	auto size = _items.back()->widget->size();
-	auto min = INT_MAX;
+	auto min = std::numeric_limits<int>::max();
 	auto column = Core::App().settings().floatPlayerColumn();
 	auto corner = Core::App().settings().floatPlayerCorner();
 	auto checkSection = [&](

@@ -7,8 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/effects/outline_segments.h"
 
-// XGram includes
-#include "xgram/ui/xgram_userpic.h"
+// AyuGram includes
+#include "ayu/ui/ayu_userpic.h"
 
 
 namespace Ui {
@@ -20,8 +20,9 @@ void PaintOutlineSegments(
 		float64 fromFullProgress) {
 	Expects(!segments.empty());
 
-	if (!XGramUserpic::IsCircle()) {
-		const auto r = XGramUserpic::ComputeRadiusF(std::min(ellipse.width(), ellipse.height()));
+	if (!AyuUserpic::IsCircle()) {
+		const auto r = AyuUserpic::ComputeRadiusF(
+			std::min(ellipse.width(), ellipse.height()));
 		PaintOutlineSegments(p, ellipse, r, segments);
 		return;
 	}

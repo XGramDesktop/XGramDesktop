@@ -7,8 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "ui/rp_widget.h"
 #include "boxes/peer_list_box.h"
+#include "ui/rp_widget.h"
 
 class ParticipantsBoxController;
 
@@ -51,6 +51,11 @@ public:
 	rpl::producer<Ui::ScrollToRequest> scrollToRequests() const;
 
 	void applySearchQuery(const QString &query);
+
+	void setGroupByRole(bool grouped);
+	[[nodiscard]] rpl::producer<bool> groupByRoleValue() const;
+	[[nodiscard]] rpl::producer<bool> groupByRoleAvailableValue() const;
+	[[nodiscard]] rpl::producer<bool> rowsVisibleValue() const;
 
 	std::unique_ptr<MembersState> saveState();
 	void restoreState(std::unique_ptr<MembersState> state);
@@ -136,6 +141,7 @@ private:
 	//base::Timer _searchTimer;
 
 	rpl::event_stream<Ui::ScrollToRequest> _scrollToRequests;
+	rpl::variable<bool> _rowsVisible = false;
 
 };
 

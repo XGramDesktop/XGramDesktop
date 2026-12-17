@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "api/api_common.h"
+
 #include <optional>
 
 class HistoryItem;
@@ -21,14 +23,15 @@ class Error;
 
 namespace Api {
 
-struct SendOptions;
-struct RemoteFileInfo;
+inline const auto kAlbumOrderFailed = u"ALBUM_ORDER_FAILED"_q;
 
 const auto kDefaultEditMessagesErrors = {
 	u"MESSAGE_ID_INVALID"_q,
 	u"CHAT_ADMIN_REQUIRED"_q,
 	u"MESSAGE_EDIT_TIME_EXPIRED"_q,
 };
+
+[[nodiscard]] MsgId EditMessageRequestId(not_null<HistoryItem*> item);
 
 void RescheduleMessage(
 	not_null<HistoryItem*> item,
@@ -51,6 +54,14 @@ mtpRequestId EditCaption(
 	Fn<void()> done,
 	Fn<void(const QString &)> fail);
 
+mtpRequestId EditAlbumMedia(
+	not_null<HistoryItem*> item,
+	const TextWithEntities *caption,
+	SendOptions options,
+	MTPInputMedia media,
+	Fn<void()> done,
+	Fn<void(const QString &)> fail);
+
 mtpRequestId EditTextMessage(
 	not_null<HistoryItem*> item,
 	const TextWithEntities &caption,
@@ -58,7 +69,9 @@ mtpRequestId EditTextMessage(
 	SendOptions options,
 	Fn<void(mtpRequestId requestId)> done,
 	Fn<void(const QString &error, mtpRequestId requestId)> fail,
-	bool spoilered);
+	bool spoilered,
+	VideoCoverEdit videoCover = {},
+	std::shared_ptr<AlbumOrder> albumOrder = nullptr);
 mtpRequestId EditRichMessage(
 	not_null<HistoryItem*> item,
 	Fn<std::optional<MTPInputRichMessage>()> richMessage,

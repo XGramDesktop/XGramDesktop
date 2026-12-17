@@ -7,21 +7,22 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "calls/calls_userpic.h"
 
-#include "data/data_peer.h"
-#include "main/main_session.h"
+#include "apiwrap.h" // requestFullPeer.
 #include "data/data_changes.h"
-#include "data/data_peer.h"
-#include "data/data_session.h"
 #include "data/data_cloud_file.h"
-#include "data/data_photo_media.h"
 #include "data/data_file_origin.h"
+#include "data/data_peer.h"
+#include "data/data_peer.h"
+#include "data/data_photo_media.h"
+#include "data/data_session.h"
+#include "main/main_session.h"
 #include "ui/empty_userpic.h"
 #include "ui/painter.h"
-#include "apiwrap.h" // requestFullPeer.
+
 #include "styles/style_calls.h"
 
-// XGram includes
-#include "xgram/ui/xgram_userpic.h"
+// AyuGram includes
+#include "ayu/ui/ayu_userpic.h"
 #include "ui/image/image_prepare.h"
 
 
@@ -105,7 +106,7 @@ void Userpic::paint() {
 		pen.setWidth(_muteStroke);
 		p.setPen(pen);
 		p.setBrush(st::callHangupBg);
-		const auto pos = XGramUserpic::OnlineBadgePosition(
+		const auto pos = AyuUserpic::OnlineBadgePosition(
 			size(),
 			_muteSize);
 		const auto rect = QRect(
@@ -113,7 +114,7 @@ void Userpic::paint() {
 			int(std::round(pos.y())),
 			_muteSize,
 			_muteSize);
-		XGramUserpic::PaintShape(p, QRectF(rect));
+		AyuUserpic::PaintShape(p, QRectF(rect));
 		st::callMutedPeerIcon.paintInCenter(p, rect);
 	}
 }
@@ -188,10 +189,10 @@ void Userpic::createCache(Image *image) {
 		auto width = image->width();
 		auto height = image->height();
 		if (width > height) {
-			width = qMax((width * real) / height, 1);
+			width = std::max((width * real) / height, 1);
 			height = real;
 		} else {
-			height = qMax((height * real) / width, 1);
+			height = std::max((height * real) / width, 1);
 			width = real;
 		}
 		auto result = image->pixNoCache(
@@ -201,7 +202,7 @@ void Userpic::createCache(Image *image) {
 			}).toImage();
 		result = Images::Round(
 			std::move(result),
-			ImageRoundRadius::XGramUserpic);
+			ImageRoundRadius::AyuUserpic);
 		_userPhoto = Images::PixmapFast(std::move(result));
 		_userPhoto.setDevicePixelRatio(style::DevicePixelRatio());
 	} else {

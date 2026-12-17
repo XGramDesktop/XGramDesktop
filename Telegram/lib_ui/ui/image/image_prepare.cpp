@@ -7,6 +7,8 @@
 #include "ui/image/image_prepare.h"
 
 #include "ui/effects/animation_value.h"
+#include "ui/image/image_blur_simd.h"
+#include "ui/image/svg_safety.h"
 #include "ui/style/style_core.h"
 #include "ui/painter.h"
 #include "base/flat_map.h"
@@ -14,12 +16,13 @@
 #include "base/bytes.h"
 #include "styles/palette.h"
 #include "styles/style_basic.h"
-#include "xgram/xgram_ui_settings.h"
+#include "ayu/ayu_ui_settings.h"
 
 #include <zlib.h>
 #include <QtCore/QFile>
 #include <QtCore/QBuffer>
 #include <QtCore/QMutex>
+#include <QtGui/QImageIOHandler>
 #include <QtGui/QImageReader>
 #include <QtSvg/QSvgRenderer>
 
@@ -391,32 +394,78 @@ std::array<QImage, 4> PrepareCorners(
 		}
 	}
 	result.resize(result.size() - stream.avail_out);
+
+	// resize() down never sheds capacity, so without this the caller keeps
+	// the whole kMaxGzipFileSize scratch buffer alive for however little was
+	// actually unpacked - and Lottie copies it onto a worker thread.
+	result.squeeze();
+
 	return result;
 }
 
-[[nodiscard]] ReadResult ReadGzipSvg(const ReadArgs &args) {
-	auto bytes = UnpackGzip(args.content);
-	if (bytes.isEmpty()) {
-		LOG(("Svg Error: Couldn't unpack gzip-ed content."));
+QByteArray DetectFormat(not_null<QIODevice*> device) {
+	struct Format {
+		QByteArray name;
+		QByteArray magic;
+		int offset = 0;
+	};
+	static const auto kFormats = std::array{
+		Format{ "jpeg"_q, "\xFF\xD8"_q },
+		Format{ "webp"_q, "WEBP"_q, 8 },
+		Format{ "png"_q, "\x89PNG\r\n\x1A\n"_q },
+		Format{ "gif"_q, "GIF8"_q },
+		Format{ "bmp"_q, "BM"_q },
+		Format{ "avif"_q, "ftyp"_q, 4 },
+		Format{ "heif"_q, "ftyp"_q, 4 },
+		Format{ "jxl"_q, "\xFF\x0A"_q },
+		Format{ "jxl"_q, "JXL "_q, 4 },
+		Format{ "qoi"_q, "qoif"_q },
+	};
+	if (!device->isOpen() && !device->open(QIODevice::ReadOnly)) {
 		return {};
 	}
-	auto result = ReadResult();
-	if (const auto &id = args.svgCutOutId; !id.isEmpty()) {
-		const auto start = bytes.indexOf("<g id=\""_q + id + '"');
-		if (start > 0) {
-			const auto end = bytes.indexOf("</g>"_q, start);
-			if (end > start) {
-				result.svgCutOutContent = bytes.mid(start, end + 4 - start);
-				bytes.remove(start, end + 4 - start);
-			}
+	const auto head = device->peek(12);
+	for (const auto &format : kFormats) {
+		const auto &magic = format.magic;
+		if (head.mid(format.offset, magic.size()) != magic) {
+			continue;
+		}
+		auto reader = QImageReader(device, format.name);
+		reader.setAutoDetectImageFormat(false);
+		if (reader.canRead()) {
+			return format.name;
 		}
 	}
+	return {};
+}
+
+QByteArray DetectFormat(const QString &path) {
+	auto file = QFile(path);
+	return file.open(QIODevice::ReadOnly)
+		? DetectFormat(&file)
+		: QByteArray();
+}
+
+namespace {
+
+[[nodiscard]] ReadResult RenderSanitizedSvg(
+		const QByteArray &bytes,
+		const ReadArgs &args) {
 	auto renderer = QSvgRenderer(bytes);
 	if (!renderer.isValid()) {
 		LOG(("Svg Error: Invalid data."));
 		return {};
 	}
 	const auto original = renderer.defaultSize();
+	if (!args.gzipSvg
+		&& (original.width() <= 0
+			|| original.height() <= 0
+			|| original.width() > 0xffff
+			|| original.height() > 0xffff
+			|| (qint64(original.width()) * original.height()
+				> kReadMaxArea))) {
+		return {};
+	}
 	auto size = original;
 	if (!args.maxSize.isEmpty()
 		&& (size.width() > args.maxSize.width()
@@ -425,16 +474,33 @@ std::array<QImage, 4> PrepareCorners(
 	}
 	if (size.isEmpty()) {
 		LOG(("Svg Error: Bad size %1x%2."
-			).arg(renderer.defaultSize().width()
-			).arg(renderer.defaultSize().height()));
+			).arg(original.width()
+			).arg(original.height()));
 		return {};
 	}
+	auto result = ReadResult();
 	if (size != original) {
 		result.scale = (size.width() > size.height())
 			? float64(size.width()) / original.width()
 			: float64(size.height()) / original.height();
 	}
-	result.image = QImage(size, QImage::Format_ARGB32_Premultiplied);
+	if (args.gzipSvg) {
+		result.image = QImage(size, QImage::Format_ARGB32_Premultiplied);
+	} else {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+		if (!QImageIOHandler::allocateImage(
+				size,
+				QImage::Format_ARGB32_Premultiplied,
+				&result.image)) {
+			return {};
+		}
+#else // QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+		result.image = QImage(size, QImage::Format_ARGB32_Premultiplied);
+#endif // QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+		if (result.image.isNull()) {
+			return {};
+		}
+	}
 	result.image.fill(Qt::transparent);
 	{
 		QPainter p(&result.image);
@@ -444,17 +510,50 @@ std::array<QImage, 4> PrepareCorners(
 	return result;
 }
 
+} // namespace
+
+[[nodiscard]] ReadResult ReadGzipSvg(const ReadArgs &args) {
+	auto bytes = UnpackGzip(args.content);
+	if (bytes.isEmpty()) {
+		LOG(("Svg Error: Couldn't unpack gzip-ed content."));
+		return {};
+	}
+	auto svgCutOutContent = QByteArray();
+	if (const auto &id = args.svgCutOutId; !id.isEmpty()) {
+		const auto start = bytes.indexOf("<g id=\""_q + id + '"');
+		if (start > 0) {
+			const auto end = bytes.indexOf("</g>"_q, start);
+			if (end > start) {
+				svgCutOutContent = bytes.mid(start, end + 4 - start);
+				bytes.remove(start, end + 4 - start);
+			}
+		}
+	}
+	bytes = SanitizeSvg(bytes);
+	if (bytes.isEmpty()) {
+		LOG(("Svg Error: Unsafe data."));
+		return {};
+	}
+	auto result = RenderSanitizedSvg(bytes, args);
+	if (!result.image.isNull()) {
+		result.svgCutOutContent = std::move(svgCutOutContent);
+	}
+	return result;
+}
+
 [[nodiscard]] ReadResult ReadOther(const ReadArgs &args) {
 	auto bytes = args.content;
 	if (bytes.isEmpty()) {
 		return {};
 	}
 	auto buffer = QBuffer(&bytes);
-	auto reader = QImageReader(&buffer);
-	reader.setAutoTransform(true);
-	if (!reader.canRead()) {
+	const auto format = DetectFormat(&buffer);
+	if (format.isEmpty()) {
 		return {};
 	}
+	auto reader = QImageReader(&buffer, format);
+	reader.setAutoDetectImageFormat(false);
+	reader.setAutoTransform(true);
 	const auto size = reader.size();
 	if (size.width() <= 0
 		|| size.height() <= 0
@@ -462,7 +561,7 @@ std::array<QImage, 4> PrepareCorners(
 		return {};
 	}
 	auto result = ReadResult();
-	result.format = reader.format().toLower();
+	result.format = format;
 	result.animated = reader.supportsAnimation()
 		&& (reader.imageCount() > 1);
 	if (!reader.read(&result.image) || result.image.isNull()) {
@@ -532,7 +631,7 @@ ReadResult Read(ReadArgs &&args) {
 		: (radius == ImageRoundRadius::Small)
 		? Option::RoundSmall
 		: (radius == ImageRoundRadius::Ellipse
-			|| radius == ImageRoundRadius::XGramUserpic)
+			|| radius == ImageRoundRadius::AyuUserpic)
 		? Option::RoundCircle
 		: Option::None);
 }
@@ -664,6 +763,111 @@ yi += stride;
 	return std::move(image);
 }
 
+namespace StackBlur {
+
+template <int Lanes, bool Contiguous>
+TG_FORCE_INLINE void LoadLanes(const uchar *from, int laneStep, Quad *quads) {
+	if constexpr (Contiguous) {
+		Load4(from, quads);
+	} else {
+		for (auto lane = 0; lane != Lanes; ++lane) {
+			quads[lane] = Load(from + lane * laneStep);
+		}
+	}
+}
+
+template <int Lanes, bool Contiguous, bool KeepAlpha>
+TG_FORCE_INLINE void StoreLanes(uchar *to, int laneStep, const Quad *quads) {
+	if constexpr (Contiguous && KeepAlpha) {
+		Store4KeepAlpha(to, quads);
+	} else {
+		for (auto lane = 0; lane != Lanes; ++lane) {
+			const auto packed = Pack(quads[lane]);
+			const auto at = to + lane * laneStep;
+			if constexpr (KeepAlpha) {
+				at[0] = uchar(packed);
+				at[1] = uchar(packed >> 8);
+				at[2] = uchar(packed >> 16);
+			} else {
+				memcpy(at, &packed, 4);
+			}
+		}
+	}
+}
+
+// One separable pass along count positions step bytes apart.
+template <int Lanes, bool Contiguous, bool KeepAlpha>
+void Pass(
+		const uchar *source,
+		uchar *destination,
+		int count,
+		int step,
+		int laneStep,
+		int radius,
+		Divider divider,
+		Quad *stack,
+		const int *ahead) {
+	const auto div = 2 * radius + 1;
+	const auto radius_p1 = radius + 1;
+	const auto last = count - 1;
+
+	Quad insum[Lanes], outsum[Lanes], sum[Lanes], pixel[Lanes];
+	for (auto lane = 0; lane != Lanes; ++lane) {
+		insum[lane] = outsum[lane] = sum[lane] = Zero();
+	}
+	for (auto i = -radius; i != radius_p1; ++i) {
+		const auto slot = stack + (i + radius) * Lanes;
+		LoadLanes<Lanes, Contiguous>(
+			source + std::clamp(i, 0, last) * step,
+			laneStep,
+			slot);
+		const auto weight = radius_p1 - std::abs(i);
+		for (auto lane = 0; lane != Lanes; ++lane) {
+			sum[lane] = Add(sum[lane], Scale(slot[lane], weight));
+			if (i > 0) {
+				insum[lane] = Add(insum[lane], slot[lane]);
+			} else {
+				outsum[lane] = Add(outsum[lane], slot[lane]);
+			}
+		}
+	}
+
+	auto stackpointer = radius;
+	auto stackstart = 0;
+	for (auto i = 0; i != count; ++i) {
+		Quad result[Lanes];
+		for (auto lane = 0; lane != Lanes; ++lane) {
+			result[lane] = Divide(sum[lane], divider);
+		}
+		StoreLanes<Lanes, Contiguous, KeepAlpha>(
+			destination + i * step,
+			laneStep,
+			result);
+
+		const auto out = stack + stackstart * Lanes;
+		if (++stackstart == div) {
+			stackstart = 0;
+		}
+		LoadLanes<Lanes, Contiguous>(source + ahead[i], laneStep, pixel);
+		if (++stackpointer == div) {
+			stackpointer = 0;
+		}
+		const auto in = stack + stackpointer * Lanes;
+
+		for (auto lane = 0; lane != Lanes; ++lane) {
+			sum[lane] = Sub(sum[lane], outsum[lane]);
+			outsum[lane] = Sub(outsum[lane], out[lane]);
+			out[lane] = pixel[lane];
+			insum[lane] = Add(insum[lane], pixel[lane]);
+			sum[lane] = Add(sum[lane], insum[lane]);
+			outsum[lane] = Add(outsum[lane], in[lane]);
+			insum[lane] = Sub(insum[lane], in[lane]);
+		}
+	}
+}
+
+} // namespace StackBlur
+
 [[nodiscard]] QImage BlurLargeImage(QImage &&image, int radius) {
 	const auto width = image.width();
 	const auto height = image.height();
@@ -677,205 +881,78 @@ yi += stride;
 			QImage::Format_ARGB32_Premultiplied);
 	}
 	const auto pixels = image.bits();
+	const auto stride = width * 4;
+	const auto divider = StackBlur::MakeDivider(radius);
+	constexpr auto kLanes = StackBlur::kLanes;
 
-	const auto width_m1 = width - 1;
-	const auto height_m1 = height - 1;
-	const auto widthxheight = width * height;
-	const auto div = 2 * radius + 1;
-	const auto radius_p1 = radius + 1;
-	const auto divsum = radius_p1 * radius_p1;
+	auto storage = std::vector<StackBlur::QuadStorage>(
+		size_t(2 * radius + 1) * kLanes);
+	const auto stack = reinterpret_cast<StackBlur::Quad*>(storage.data());
+	auto ahead = std::vector<int>(std::max(width, height));
+	auto middle = std::make_unique_for_overwrite<uchar[]>(
+		size_t(width) * height * 4);
+	const auto blurred = middle.get();
 
-	const auto dvcount = 256 * divsum;
-	const auto buffers = (div * 3) // stack
-		+ std::max(width, height) // vmin
-		+ widthxheight * 3 // rgb
-		+ dvcount; // dv
-	auto storage = std::vector<int>(buffers);
-	auto taken = 0;
-	const auto take = [&](int size) {
-		const auto result = gsl::make_span(storage).subspan(taken, size);
-		taken += size;
-		return result;
-	};
-
-	// Small buffers
-	const auto stack = take(div * 3).data();
-	const auto vmin = take(std::max(width, height)).data();
-
-	// Large buffers
-	const auto rgb = take(widthxheight * 3).data();
-	const auto dvs = take(dvcount);
-
-	auto &&ints = ranges::views::ints;
-	for (auto &&[value, index] : ranges::views::zip(dvs, ints(0, ranges::unreachable))) {
-		value = (index / divsum);
+	// Horizontally: lanes are rows, positions run along a row.
+	for (auto x = 0; x != width; ++x) {
+		ahead[x] = std::min(x + radius + 1, width - 1) * 4;
 	}
-	const auto dv = dvs.data();
-
-	// Variables
-	auto stackpointer = 0;
-	for (const auto x : ints(0, width)) {
-		vmin[x] = std::min(x + radius_p1, width_m1);
+	auto y = 0;
+	for (; y + kLanes <= height; y += kLanes) {
+		StackBlur::Pass<kLanes, false, false>(
+			pixels + y * stride,
+			blurred + y * stride,
+			width,
+			4,
+			stride,
+			radius,
+			divider,
+			stack,
+			ahead.data());
 	}
-	for (const auto y : ints(0, height)) {
-		auto rinsum = 0;
-		auto ginsum = 0;
-		auto binsum = 0;
-		auto routsum = 0;
-		auto goutsum = 0;
-		auto boutsum = 0;
-		auto rsum = 0;
-		auto gsum = 0;
-		auto bsum = 0;
-
-		const auto y_width = y * width;
-		for (const auto i : ints(-radius, radius + 1)) {
-			const auto sir = &stack[(i + radius) * 3];
-			const auto x = std::clamp(i, 0, width_m1);
-			const auto offset = (y_width + x) * 4;
-			sir[0] = pixels[offset];
-			sir[1] = pixels[offset + 1];
-			sir[2] = pixels[offset + 2];
-
-			const auto rbs = radius_p1 - std::abs(i);
-			rsum += sir[0] * rbs;
-			gsum += sir[1] * rbs;
-			bsum += sir[2] * rbs;
-
-			if (i > 0) {
-				rinsum += sir[0];
-				ginsum += sir[1];
-				binsum += sir[2];
-			} else {
-				routsum += sir[0];
-				goutsum += sir[1];
-				boutsum += sir[2];
-			}
-		}
-		stackpointer = radius;
-
-		for (const auto x : ints(0, width)) {
-			const auto position = (y_width + x) * 3;
-			rgb[position] = dv[rsum];
-			rgb[position + 1] = dv[gsum];
-			rgb[position + 2] = dv[bsum];
-
-			rsum -= routsum;
-			gsum -= goutsum;
-			bsum -= boutsum;
-
-			const auto stackstart = (stackpointer - radius + div) % div;
-			const auto sir = &stack[stackstart * 3];
-
-			routsum -= sir[0];
-			goutsum -= sir[1];
-			boutsum -= sir[2];
-
-			const auto offset = (y_width + vmin[x]) * 4;
-			sir[0] = pixels[offset];
-			sir[1] = pixels[offset + 1];
-			sir[2] = pixels[offset + 2];
-			rinsum += sir[0];
-			ginsum += sir[1];
-			binsum += sir[2];
-
-			rsum += rinsum;
-			gsum += ginsum;
-			bsum += binsum;
-			{
-				stackpointer = (stackpointer + 1) % div;
-				const auto sir = &stack[stackpointer * 3];
-
-				routsum += sir[0];
-				goutsum += sir[1];
-				boutsum += sir[2];
-
-				rinsum -= sir[0];
-				ginsum -= sir[1];
-				binsum -= sir[2];
-			}
-		}
+	for (; y != height; ++y) {
+		StackBlur::Pass<1, false, false>(
+			pixels + y * stride,
+			blurred + y * stride,
+			width,
+			4,
+			stride,
+			radius,
+			divider,
+			stack,
+			ahead.data());
 	}
 
-	for (const auto y : ints(0, height)) {
-		vmin[y] = std::min(y + radius_p1, height_m1) * width;
+	// Vertically: lanes are neighbouring columns, so they load and store whole.
+	for (auto y = 0; y != height; ++y) {
+		ahead[y] = std::min(y + radius + 1, height - 1) * stride;
 	}
-	for (const auto x : ints(0, width)) {
-		auto rinsum = 0;
-		auto ginsum = 0;
-		auto binsum = 0;
-		auto routsum = 0;
-		auto goutsum = 0;
-		auto boutsum = 0;
-		auto rsum = 0;
-		auto gsum = 0;
-		auto bsum = 0;
-		for (const auto i : ints(-radius, radius + 1)) {
-			const auto y = std::clamp(i, 0, height_m1);
-			const auto position = (y * width + x) * 3;
-			const auto sir = &stack[(i + radius) * 3];
-
-			sir[0] = rgb[position];
-			sir[1] = rgb[position + 1];
-			sir[2] = rgb[position + 2];
-
-			const auto rbs = radius_p1 - std::abs(i);
-			rsum += sir[0] * rbs;
-			gsum += sir[1] * rbs;
-			bsum += sir[2] * rbs;
-			if (i > 0) {
-				rinsum += sir[0];
-				ginsum += sir[1];
-				binsum += sir[2];
-			} else {
-				routsum += sir[0];
-				goutsum += sir[1];
-				boutsum += sir[2];
-			}
-		}
-		stackpointer = radius;
-		for (const auto y : ints(0, height)) {
-			const auto offset = (y * width + x) * 4;
-			pixels[offset] = dv[rsum];
-			pixels[offset + 1] = dv[gsum];
-			pixels[offset + 2] = dv[bsum];
-			rsum -= routsum;
-			gsum -= goutsum;
-			bsum -= boutsum;
-
-			const auto stackstart = (stackpointer - radius + div) % div;
-			const auto sir = &stack[stackstart * 3];
-
-			routsum -= sir[0];
-			goutsum -= sir[1];
-			boutsum -= sir[2];
-
-			const auto position = (vmin[y] + x) * 3;
-			sir[0] = rgb[position];
-			sir[1] = rgb[position + 1];
-			sir[2] = rgb[position + 2];
-
-			rinsum += sir[0];
-			ginsum += sir[1];
-			binsum += sir[2];
-
-			rsum += rinsum;
-			gsum += ginsum;
-			bsum += binsum;
-			{
-				stackpointer = (stackpointer + 1) % div;
-				const auto sir = &stack[stackpointer * 3];
-
-				routsum += sir[0];
-				goutsum += sir[1];
-				boutsum += sir[2];
-
-				rinsum -= sir[0];
-				ginsum -= sir[1];
-				binsum -= sir[2];
-			}
-		}
+	auto x = 0;
+	for (; x + kLanes <= width; x += kLanes) {
+		StackBlur::Pass<kLanes, true, true>(
+			blurred + x * 4,
+			pixels + x * 4,
+			height,
+			stride,
+			4,
+			radius,
+			divider,
+			stack,
+			ahead.data());
 	}
+	for (; x != width; ++x) {
+		StackBlur::Pass<1, false, true>(
+			blurred + x * 4,
+			pixels + x * 4,
+			height,
+			stride,
+			4,
+			radius,
+			divider,
+			stack,
+			ahead.data());
+	}
+
 	return std::move(image);
 }
 
@@ -1134,9 +1211,9 @@ QImage Round(
 		QRect target) {
 	if (!static_cast<int>(corners)) {
 		return std::move(image);
-	} else if (radius == ImageRoundRadius::XGramUserpic) {
-		const auto corners_val = XGramUiSettings::getAvatarCorners();
-		if (corners_val >= XGramUiSettings::kMaxAvatarCorners) {
+	} else if (radius == ImageRoundRadius::AyuUserpic) {
+		const auto corners_val = AyuUiSettings::getAvatarCorners();
+		if (corners_val >= AyuUiSettings::kMaxAvatarCorners) {
 			return Circle(std::move(image), target);
 		} else if (corners_val <= 0) {
 			return std::move(image);
@@ -1144,7 +1221,7 @@ QImage Round(
 		const auto size = target.isEmpty()
 			? std::min(image.width(), image.height())
 			: std::min(target.width(), target.height());
-		const auto r = int(double(corners_val) / XGramUiSettings::kMaxAvatarCorners * size / 2.0)
+		const auto r = int(double(corners_val) / AyuUiSettings::kMaxAvatarCorners * size / 2.0)
 			/ style::DevicePixelRatio();
 		return Round(std::move(image), CornersMask(r), corners, target);
 	} else if (radius == ImageRoundRadius::Ellipse) {

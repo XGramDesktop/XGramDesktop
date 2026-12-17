@@ -22,6 +22,8 @@
 #include <QOpenGLWidget>
 #include <Cocoa/Cocoa.h>
 
+#include <optional>
+
 using FullScreenEvent = Ui::Platform::FullScreenEvent;
 
 @interface WindowObserver : NSObject {
@@ -67,6 +69,28 @@ using FullScreenEvent = Ui::Platform::FullScreenEvent;
 namespace Ui::Platform {
 namespace {
 
+bool UseManualWindowDrag() {
+	// https://github.com/warpdotdev/warp/issues/16508
+	static const auto enabled = [] {
+		const auto info = [NSProcessInfo processInfo];
+		const auto version = [info operatingSystemVersion];
+		return version.majorVersion == 27 && version.minorVersion == 2;
+	}();
+	return enabled;
+}
+
+void MoveWindowWithMouse(NSWindow *window, NSPoint mouse, NSPoint offset) {
+	auto origin = NSMakePoint(mouse.x - offset.x, mouse.y - offset.y);
+	for (NSScreen *screen in [NSScreen screens]) {
+		if (NSMouseInRect(mouse, [screen frame], NO)) {
+			origin.y = std::min(origin.y,
+				NSMaxY([screen visibleFrame]) - [window frame].size.height);
+			break;
+		}
+	}
+	[window setFrameOrigin:origin];
+}
+
 class LayerCreationChecker : public QObject {
 public:
 	LayerCreationChecker(NSView * __weak view, Fn<void()> callback)
@@ -103,10 +127,10 @@ public:
 	}
 
 	bool nativeEventFilter(
-			const QByteArray &eventType,
+			const QByteArray &,
 			void *message,
-			native_event_filter_result *result) {
-		if (NSEvent *e = static_cast<NSEvent*>(message)) {
+			native_event_filter_result *) override {
+		if (const auto e = static_cast<NSEvent*>(message)) {
 			if ([e type] == NSEventTypeLeftMouseDown) {
 				_dragStarted = _checkStartDrag();
 			} else if (([e type] == NSEventTypeLeftMouseDragged)
@@ -127,6 +151,59 @@ private:
 
 };
 
+class ManualDragFilter : public QObject, public QAbstractNativeEventFilter {
+public:
+	ManualDragFilter(
+		not_null<QObject*> parent,
+		Fn<bool(NSEvent*)> canStartDrag)
+	: QObject(parent)
+	, _canStartDrag(std::move(canStartDrag)) {
+	}
+
+	bool nativeEventFilter(
+			const QByteArray &,
+			void *message,
+			native_event_filter_result *) override {
+		if (const auto event = static_cast<NSEvent*>(message)) {
+			if ([event type] == NSEventTypeLeftMouseDown) {
+				_manualDragStarted = false;
+				_press.reset(_canStartDrag(event) ? [event retain] : nil);
+			} else if ([event type] == NSEventTypeLeftMouseUp) {
+				_manualDragStarted = false;
+				_press.reset();
+			} else if ([event type] == NSEventTypeLeftMouseDragged
+					&& _press) {
+				return moveDraggedWindow(event);
+			}
+		}
+		return false;
+	}
+
+private:
+	bool moveDraggedWindow(NSEvent *event) {
+		const auto window = [_press.get() window];
+		if (!window || window != [event window]
+			|| ([window styleMask] & NSWindowStyleMaskFullScreen)) {
+			_press.reset();
+			return false;
+		}
+		const auto offset = [_press.get() locationInWindow];
+		const auto mouse = [NSEvent mouseLocation];
+		if (!std::exchange(_manualDragStarted, true)) {
+			[window makeKeyAndOrderFront:window];
+		}
+		MoveWindowWithMouse(window, mouse, offset);
+		return true;
+	}
+
+	std::unique_ptr<NSEvent, decltype([](NSEvent *event) {
+		[event release];
+	})> _press;
+	bool _manualDragStarted = false;
+	Fn<bool(NSEvent*)> _canStartDrag;
+
+};
+
 } // namespace
 
 class WindowHelper::Private final {
@@ -138,6 +215,7 @@ public:
 	[[nodiscard]] QRect controlsRect() const;
 	[[nodiscard]] bool checkNativeMove(void *nswindow) const;
 	void activateBeforeNativeMove();
+	[[nodiscard]] std::optional<QPoint> dragStartPoint(NSEvent *event) const;
 	void setStaysOnTop(bool enabled);
 	void setNativeTitleVisibility(bool visible);
 	void reapplyCustomTitle();
@@ -215,13 +293,17 @@ QRect WindowHelper::Private::controlsRect() const {
 bool WindowHelper::Private::checkNativeMove(void *nswindow) const {
 	revalidateWeakPointers();
 	if (_nativeWindow != nswindow
-		|| ([_nativeWindow styleMask] & NSWindowStyleMaskFullScreen) == NSWindowStyleMaskFullScreen) {
+		|| ([_nativeWindow styleMask] & NSWindowStyleMaskFullScreen)) {
 		return false;
 	}
 	const auto cgReal = [NSEvent mouseLocation];
 	const auto real = QPointF(cgReal.x, cgReal.y);
 	const auto cgFrame = [_nativeWindow frame];
-	const auto frame = QRectF(cgFrame.origin.x, cgFrame.origin.y, cgFrame.size.width, cgFrame.size.height);
+	const auto frame = QRectF(
+		cgFrame.origin.x,
+		cgFrame.origin.y,
+		cgFrame.size.width,
+		cgFrame.size.height);
 	const auto border = QMarginsF{ 3., 3., 3., 3. };
 	return frame.marginsRemoved(border).contains(real);
 }
@@ -229,6 +311,27 @@ bool WindowHelper::Private::checkNativeMove(void *nswindow) const {
 void WindowHelper::Private::activateBeforeNativeMove() {
 	revalidateWeakPointers();
 	[_nativeWindow makeKeyAndOrderFront:_nativeWindow];
+}
+
+std::optional<QPoint> WindowHelper::Private::dragStartPoint(
+		NSEvent *event) const {
+	revalidateWeakPointers();
+	if (!_nativeView
+		|| !_nativeWindow
+		|| [event window] != _nativeWindow
+		|| ([_nativeWindow styleMask] & NSWindowStyleMaskFullScreen)) {
+		return std::nullopt;
+	}
+	const auto location = [event locationInWindow];
+	const auto frame = [_nativeWindow frame];
+	const auto border = QMarginsF{ 3., 3., 3., 3. };
+	const auto bounds = QRectF(0., 0., frame.size.width, frame.size.height);
+	const auto windowPoint = QPointF(location.x, location.y);
+	if (!bounds.marginsRemoved(border).contains(windowPoint)) {
+		return std::nullopt;
+	}
+	const auto point = [_nativeView convertPoint:location fromView:nil];
+	return QPointF(point.x, point.y).toPoint();
 }
 
 void WindowHelper::Private::setStaysOnTop(bool enabled) {
@@ -345,21 +448,26 @@ void WindowHelper::Private::initCustomTitle() {
 	const auto guard = base::make_weak(_owner->window());
 	const auto savedWindow = _nativeWindow;
 	const auto poll = std::make_shared<Fn<void(int)>>();
-	*poll = [this, guard, savedWindow, poll](int attempts) {
+	const auto repeat = [weak = std::weak_ptr(poll)](int attempts) {
+		const auto strong = weak.lock();
+		if (!strong) {
+			return;
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			(*strong)(attempts);
+		});
+	};
+	*poll = [this, guard, savedWindow, repeat](int attempts) {
 		if (!guard || attempts <= 0) return;
 		const auto wid = _owner->window()->winId();
 		if (!wid) {
-			dispatch_async(dispatch_get_main_queue(), ^{
-				(*poll)(attempts - 1);
-			});
+			repeat(attempts - 1);
 			return;
 		}
 		const auto freshView = reinterpret_cast<NSView*>(wid);
 		const auto freshWindow = freshView ? [freshView window] : nil;
 		if (!freshWindow) {
-			dispatch_async(dispatch_get_main_queue(), ^{
-				(*poll)(attempts - 1);
-			});
+			repeat(attempts - 1);
 			return;
 		}
 		if (freshWindow != savedWindow) {
@@ -377,7 +485,9 @@ void WindowHelper::Private::initCustomTitle() {
 
 	auto inner = [_nativeWindow contentLayoutRect];
 	auto full = [_nativeView frame];
-	_customTitleHeight = qMax(qRound(full.size.height - inner.size.height), 0);
+	_customTitleHeight = std::max(
+		int(base::SafeRound(full.size.height - inner.size.height)),
+		0);
 
 	// Qt still has some bug with layer-backed widgets containing QOpenGLWidgets.
 	// See https://github.com/telegramdesktop/tdesktop/issues/4150
@@ -417,6 +527,10 @@ WindowHelper::~WindowHelper() {
 
 not_null<RpWidget*> WindowHelper::body() {
 	return _body;
+}
+
+RpWidget *WindowHelper::titleWidget() {
+	return _title.get();
 }
 
 QMargins WindowHelper::frameMargins() {
@@ -460,21 +574,40 @@ void WindowHelper::setGeometry(QRect rect) {
 }
 
 void WindowHelper::setupBodyTitleAreaEvents() {
-	const auto controls = _private->controlsRect();
-	qApp->installNativeEventFilter(new EventFilter(window(), [=] {
-		const auto point = body()->mapFromGlobal(QCursor::pos());
-		return (bodyTitleAreaHit(point) & WindowTitleHitTestFlag::Move);
-	}, [=](void *nswindow) {
-		const auto point = body()->mapFromGlobal(QCursor::pos());
-		if (_private->checkNativeMove(nswindow)
-			&& !controls.contains(point)
-			&& (bodyTitleAreaHit(point) & WindowTitleHitTestFlag::Move)) {
-			_private->activateBeforeNativeMove();
-			window()->windowHandle()->startSystemMove();
-			return true;
+	if (!UseManualWindowDrag()) {
+		const auto controls = _private->controlsRect();
+		const auto checkStartDrag = [=] {
+			const auto point = body()->mapFromGlobal(QCursor::pos());
+			return bodyTitleAreaHit(point) & WindowTitleHitTestFlag::Move;
+		};
+		const auto checkPerformDrag = [=](void *nswindow) {
+			const auto point = body()->mapFromGlobal(QCursor::pos());
+			if (_private->checkNativeMove(nswindow)
+				&& !controls.contains(point)
+				&& (bodyTitleAreaHit(point) & WindowTitleHitTestFlag::Move)) {
+				_private->activateBeforeNativeMove();
+				window()->windowHandle()->startSystemMove();
+				return true;
+			}
+			return false;
+		};
+		qApp->installNativeEventFilter(Ui::CreateChild<EventFilter>(
+			window().get(),
+			checkStartDrag,
+			checkPerformDrag));
+		return;
+	}
+	const auto canStartDrag = [=](NSEvent *event) {
+		const auto point = _private->dragStartPoint(event);
+		if (!point || _private->controlsRect().contains(*point)) {
+			return false;
 		}
-		return false;
-	}));
+		const auto bodyPoint = body()->mapFrom(window().get(), *point);
+		return bool(bodyTitleAreaHit(bodyPoint)
+			& WindowTitleHitTestFlag::Move);
+	};
+	qApp->installNativeEventFilter(
+		Ui::CreateChild<ManualDragFilter>(window().get(), canStartDrag));
 }
 
 void WindowHelper::close() {

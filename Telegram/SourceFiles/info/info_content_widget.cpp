@@ -9,36 +9,35 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "api/api_who_reacted.h"
 #include "boxes/peer_list_box.h"
-#include "data/data_chat.h"
 #include "data/data_channel.h"
-#include "data/data_session.h"
-#include "data/data_forum_topic.h"
+#include "data/data_chat.h"
 #include "data/data_forum.h"
-#include "info/profile/info_profile_widget.h"
-#include "info/media/info_media_widget.h"
+#include "data/data_forum_topic.h"
+#include "data/data_saved_messages.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
 #include "info/common_groups/info_common_groups_widget.h"
+#include "info/media/info_media_widget.h"
 #include "info/peer_gifts/info_peer_gifts_common.h"
+#include "info/profile/info_profile_widget.h"
 #include "info/saved/info_saved_music_common.h"
 #include "info/stories/info_stories_common.h"
+#include "info/info_controller.h"
 #include "info/info_layer_widget.h"
 #include "info/info_section_widget.h"
-#include "info/info_controller.h"
-#include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "menu/menu_send.h"
 #include "ui/controls/swipe_handler.h"
-#include "ui/widgets/scroll_area.h"
 #include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/scroll_area.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/search_field_controller.h"
 #include "ui/ui_utility.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_info.h"
 #include "styles/style_profile.h"
-#include "styles/style_layers.h"
-
-#include <QtCore/QCoreApplication>
 
 namespace Info {
 namespace {
@@ -111,6 +110,13 @@ ContentWidget::ContentWidget(
 	) | rpl::on_next([this] {
 		updateControlsGeometry();
 	}, lifetime());
+
+	_scroll->scrollTopChanges(
+	) | rpl::on_next([this] {
+		if (!_applyingScrollTopRestore) {
+			_scrollTopRestore = std::nullopt;
+		}
+	}, lifetime());
 }
 
 void ContentWidget::resizeEvent(QResizeEvent *e) {
@@ -123,7 +129,6 @@ void ContentWidget::updateControlsGeometry() {
 	}
 	_innerWrap->resizeToWidth(width());
 
-	auto newScrollTop = _scroll->scrollTop() + _topDelta;
 	auto scrollGeometry = rect().marginsRemoved(
 		{ 0, _scrollTopSkip.current(), 0, _scrollBottomSkip.current() });
 	if (_scroll->geometry() != scrollGeometry) {
@@ -131,9 +136,6 @@ void ContentWidget::updateControlsGeometry() {
 	}
 
 	if (!_scroll->isHidden()) {
-		if (_topDelta) {
-			_scroll->scrollToY(newScrollTop);
-		}
 		auto scrollTop = _scroll->scrollTop();
 		_innerWrap->setVisibleTopBottom(
 			scrollTop,
@@ -170,21 +172,6 @@ void ContentWidget::paintEvent(QPaintEvent *e) {
 	}
 }
 
-void ContentWidget::setGeometryWithTopMoved(
-		const QRect &newGeometry,
-		int topDelta) {
-	_topDelta = topDelta;
-	auto willBeResized = (size() != newGeometry.size());
-	if (geometry() != newGeometry) {
-		setGeometry(newGeometry);
-	}
-	if (!willBeResized) {
-		QResizeEvent fake(size(), size());
-		QCoreApplication::sendEvent(this, &fake);
-	}
-	_topDelta = 0;
-}
-
 Ui::RpWidget *ContentWidget::doSetInnerWidget(
 		object_ptr<RpWidget> inner) {
 	using namespace rpl::mappers;
@@ -198,32 +185,43 @@ Ui::RpWidget *ContentWidget::doSetInnerWidget(
 
 	setupSwipeHandler(_innerWrap);
 
-	// MSVC BUG + REGRESSION rpl::mappers::tuple :(
 	rpl::combine(
 		_scroll->scrollTopValue(),
 		_scroll->heightValue(),
-		_innerWrap->entity()->desiredHeightValue()
+		_innerWrap->entity()->desiredHeightValue(),
+		_innerTopReserve.value(),
+		tuple(_1, _1 + _2, _3, _4)
 	) | rpl::on_next([this](
 			int top,
-			int height,
-			int desired) {
-		const auto bottom = top + height;
+			int bottom,
+			int desired,
+			int reserve) {
 		_innerDesiredHeight = desired;
 		_innerWrap->setVisibleTopBottom(top, bottom);
-		_scrollTillBottomChanges.fire_copy(std::max(desired - bottom, 0));
+		_scrollTillBottomChanges.fire_copy(
+			std::max(desired + reserve - bottom, 0));
+	}, _innerWrap->lifetime());
+
+	rpl::merge(
+		_scroll->heightValue() | rpl::to_empty,
+		_innerWrap->heightValue() | rpl::to_empty
+	) | rpl::on_next([=] {
+		applyScrollTopRestore();
 	}, _innerWrap->lifetime());
 
 	rpl::combine(
 		_scroll->heightValue(),
 		_innerWrap->entity()->heightValue(),
-		_controller->wrapValue()
+		_controller->wrapValue(),
+		_innerTopReserve.value()
 	) | rpl::on_next([=](
 			int scrollHeight,
 			int innerHeight,
-			Wrap wrap) {
+			Wrap wrap,
+			int reserve) {
 		const auto added = (wrap == Wrap::Layer)
 			? 0
-			: std::max(scrollHeight - innerHeight - _innerTopReserve, 0);
+			: std::max(scrollHeight - innerHeight - reserve, 0);
 		if (_addedHeight != added) {
 			_addedHeight = added;
 			updateInnerPadding();
@@ -269,7 +267,7 @@ int ContentWidget::scrollTillBottom(int forHeight) const {
 		- _scrollTopSkip.current()
 		- _scrollBottomSkip.current();
 	const auto scrollBottom = _scroll->scrollTop() + scrollHeight;
-	const auto desired = _innerDesiredHeight;
+	const auto desired = _innerDesiredHeight + _innerTopReserve.current();
 	return std::max(desired - scrollBottom, 0);
 }
 
@@ -300,11 +298,12 @@ void ContentWidget::applyAdditionalScroll(int additionalScroll) {
 
 void ContentWidget::updateInnerPadding() {
 	const auto addedToBottom = std::max(_additionalScroll, _addedHeight);
-	_innerWrap->setPadding({ 0, _innerTopReserve, 0, addedToBottom });
+	const auto reserve = _innerTopReserve.current();
+	_innerWrap->setPadding({ 0, reserve, 0, addedToBottom });
 }
 
 void ContentWidget::setInnerTopReserve(int reserve) {
-	if (_innerTopReserve != reserve) {
+	if (_innerTopReserve.current() != reserve) {
 		_innerTopReserve = reserve;
 		if (_innerWrap) {
 			updateInnerPadding();
@@ -330,7 +329,7 @@ void ContentWidget::setupFlexibleRegularScroll(
 }
 
 void ContentWidget::applyMaxVisibleHeight(int maxVisibleHeight) {
-	if (_maxVisibleHeight != maxVisibleHeight) {
+	if (_maxVisibleHeight.current() != maxVisibleHeight) {
 		_maxVisibleHeight = maxVisibleHeight;
 		update();
 	}
@@ -341,11 +340,12 @@ rpl::producer<int> ContentWidget::desiredHeightValue() const {
 	return rpl::combine(
 		_innerWrap->entity()->desiredHeightValue(),
 		_scrollTopSkip.value(),
-		_scrollBottomSkip.value()
+		_scrollBottomSkip.value(),
+		_innerTopReserve.value()
 	//) | rpl::map(_1 + _2 + _3);
-	) | rpl::map([=](int desired, int, int) {
+	) | rpl::map([=](int desired, int, int, int) {
 		return desired
-			+ _innerTopReserve
+			+ _innerTopReserve.current()
 			+ _scrollTopSkip.current()
 			+ _scrollBottomSkip.current();
 	});
@@ -380,7 +380,21 @@ rpl::producer<int> ContentWidget::scrollTopValue() const {
 }
 
 void ContentWidget::scrollTopRestore(int scrollTop) {
-	_scroll->scrollToY(scrollTop);
+	_scrollTopRestore = scrollTop;
+	applyScrollTopRestore();
+}
+
+void ContentWidget::applyScrollTopRestore() {
+	if (!_scrollTopRestore || _applyingScrollTopRestore) {
+		return;
+	}
+	const auto top = *_scrollTopRestore;
+	if (_scroll->scrollTopMax() >= top) {
+		_scrollTopRestore = std::nullopt;
+	}
+	_applyingScrollTopRestore = true;
+	_scroll->scrollToY(top);
+	_applyingScrollTopRestore = false;
 }
 
 void ContentWidget::scrollTo(const Ui::ScrollToRequest &request) {
@@ -396,6 +410,12 @@ QRect ContentWidget::floatPlayerAvailableRect() const {
 }
 
 void ContentWidget::fillTopBarMenu(const Ui::Menu::MenuCallback &addAction) {
+	fillPeerTopBarMenu(addAction, nullptr);
+}
+
+void ContentWidget::fillPeerTopBarMenu(
+		const Ui::Menu::MenuCallback &addAction,
+		Fn<void()> restartBot) {
 	const auto peer = _controller->key().peer();
 	const auto topic = _controller->key().topic();
 	const auto sublist = _controller->key().sublist();
@@ -413,7 +433,8 @@ void ContentWidget::fillTopBarMenu(const Ui::Menu::MenuCallback &addAction) {
 				: Dialogs::Key{ peer->owner().history(peer) }),
 			.section = Dialogs::EntryState::Section::Profile,
 		},
-		addAction);
+		addAction,
+		std::move(restartBot));
 }
 
 void ContentWidget::checkBeforeCloseByEscape(Fn<void()> close) {
@@ -462,6 +483,23 @@ bool ContentWidget::processChosenSticker(ChatHelpers::FileChosen &&) {
 	return false;
 }
 
+bool ContentWidget::processScrollKey(not_null<QKeyEvent*> e) {
+	const auto key = e->key();
+	const auto modifiers = e->modifiers()
+		& ~(Qt::KeypadModifier | Qt::GroupSwitchModifier);
+	const auto scrollKey = (key == Qt::Key_Up)
+		|| (key == Qt::Key_Down)
+		|| (key == Qt::Key_PageUp)
+		|| (key == Qt::Key_PageDown);
+	if ((modifiers != Qt::NoModifier)
+		|| !scrollKey
+		|| _scroll->isHidden()) {
+		return false;
+	}
+	_scroll->keyPressEvent(e);
+	return true;
+}
+
 void ContentWidget::refreshSearchField(bool shown) {
 	auto search = _controller->searchFieldController();
 	if (search && shown) {
@@ -470,6 +508,7 @@ void ContentWidget::refreshSearchField(bool shown) {
 			st::infoLayerMediaSearch);
 		_searchWrap = std::move(rowView.wrap);
 		_searchField = rowView.field;
+		_searchField->customUpDown(true);
 
 		const auto view = _searchWrap.get();
 		widthValue(
@@ -607,6 +646,8 @@ Key ContentMemento::key() const {
 		return Key(topic);
 	} else if (const auto sublist = this->sublist()) {
 		return Key(sublist);
+	} else if (const auto savedMessages = this->savedMessages()) {
+		return Key(savedMessages);
 	} else if (const auto peer = this->peer()) {
 		return Key(peer);
 	} else if (const auto poll = this->poll()) {
@@ -658,6 +699,12 @@ ContentMemento::ContentMemento(
 			}
 		}, _lifetime);
 	}
+}
+
+ContentMemento::ContentMemento(not_null<Data::SavedMessages*> savedMessages)
+: _peer(savedMessages->session().user().get())
+, _savedMessages(savedMessages) {
+	Expects(!savedMessages->parentChat());
 }
 
 ContentMemento::ContentMemento(Settings::Tag settings)

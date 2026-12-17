@@ -7,36 +7,37 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/reactions/history_view_reactions.h"
 
-#include "history/history_item.h"
-#include "history/history.h"
-#include "history/view/history_view_message.h"
-#include "history/view/history_view_cursor_state.h"
-#include "history/view/history_view_group_call_bar.h"
 #include "core/click_handler_types.h"
 #include "data/stickers/data_custom_emoji.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
 #include "data/data_message_reactions.h"
 #include "data/data_peer.h"
-#include "data/data_user.h"
 #include "data/data_session.h"
-#include "main/main_session.h"
+#include "data/data_user.h"
+#include "history/view/history_view_cursor_state.h"
+#include "history/view/history_view_group_call_bar.h"
+#include "history/view/history_view_message.h"
+#include "history/history.h"
+#include "history/history_item.h"
 #include "lang/lang_tag.h"
-#include "ui/text/text_custom_emoji.h"
+#include "main/main_session.h"
 #include "ui/chat/chat_style.h"
 #include "ui/effects/reaction_fly_animation.h"
 #include "ui/effects/ripple_animation.h"
+#include "ui/text/text_custom_emoji.h"
 #include "ui/painter.h"
-#include "ui/rect.h"
 #include "ui/power_saving.h"
+#include "ui/rect.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
 
-// XGram includes
-#include "xgram/xgram_settings.h"
-#include "xgram/features/message_shot/message_shot.h"
-#include "xgram/ui/xgram_userpic.h"
-#include "xgram/features/filters/filters_controller.h"
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+#include "ayu/features/filters/filters_controller.h"
+#include "ayu/features/message_shot/message_shot.h"
+#include "ayu/ui/ayu_userpic.h"
 
 
 namespace HistoryView::Reactions {
@@ -455,16 +456,8 @@ void InlineList::flipToRight() {
 	}
 }
 
-int InlineList::placeAndResizeGetHeight(QRect available) {
-	const auto result = resizeGetHeight(available.width());
-	for (auto &button : _buttons) {
-		button.geometry.translate(available.x(), 0);
-	}
-	return result;
-}
-
 void InlineList::paint(
-		Painter &p,
+		QPainter &p,
 		const PaintContext &context,
 		int outerWidth,
 		const QRect &clip) const {
@@ -542,7 +535,12 @@ void InlineList::paint(
 				flipped ? 0 : bubbleSkip,
 				0,
 			});
-			paintSingleBg(p, fill, color, opacity);
+			p.setOpacity(opacity);
+			if (tags) {
+				paintTagBg(p, fill, color);
+			} else {
+				st->paintReactionBackground(p, fill, color);
+			}
 			if (inbubble && !chosen) {
 				p.setOpacity(bubbleProgress);
 			}
@@ -637,7 +635,8 @@ void InlineList::paint(
 			p.setOpacity(1.);
 		}
 	}
-	if (!animations.empty() && !XGramFeatures::MessageShot::isTakingShot()) { // fix crash when taking shot
+	if (!animations.empty() && context.reactionInfo
+		&& !AyuFeatures::MessageShot::isTakingShot()) {
 		const auto now = context.now;
 		context.reactionInfo->effectPaint = [
 			now,
@@ -716,18 +715,10 @@ void InlineList::validateTagBg(const QColor &color) const {
 	_tagBg = PrepareTagBg(color, anim::with_alpha(color, TagDotAlpha()));
 }
 
-void InlineList::paintSingleBg(
-		Painter &p,
+void InlineList::paintTagBg(
+		QPainter &p,
 		const QRect &fill,
-		const QColor &color,
-		float64 opacity) const {
-	p.setOpacity(opacity);
-	if (!areTags()) {
-		const auto radius = XGramUserpic::ComputeRadiusF(fill.height());
-		p.setBrush(color);
-		p.drawRoundedRect(fill, radius, radius);
-		return;
-	}
+		const QColor &color) const {
 	validateTagBg(color);
 	const auto ratio = style::DevicePixelRatio();
 	const auto left = st::reactionInlineTagLeftRadius;
@@ -861,7 +852,7 @@ void InlineList::resolveUserpicsImage(const Button &button) const {
 }
 
 void InlineList::paintCustomFrame(
-		Painter &p,
+		QPainter &p,
 		not_null<Ui::Text::CustomEmoji*> emoji,
 		QPoint innerTopLeft,
 		const PaintContext &context,
@@ -923,18 +914,13 @@ void InlineList::continueAnimations(base::flat_map<
 InlineListData InlineListDataFromMessage(not_null<Element*> view) {
 	using Flag = InlineListData::Flag;
 	const auto item = view->data();
-	const auto &settings = XGramSettings::getInstance();
-	if (!settings.showChannelReactions()
-		&& item->history()->peer->isChannel()
-		&& !item->history()->peer->isMegagroup()) {
-		return InlineListData();
-	}
-	if (!settings.showGroupReactions()
-		&& item->history()->peer->isMegagroup()) {
-		return InlineListData();
-	}
-	if (!settings.showPrivateChatReactions()
-		&& item->history()->peer->isUser()) {
+	const auto peer = item->history()->peer;
+	const auto &settings = AyuSettings::getInstance();
+	if ((peer->isChannel()
+			&& !peer->isMegagroup()
+			&& !settings.showChannelReactions())
+		|| (peer->isMegagroup() && !settings.showGroupReactions())
+		|| (peer->isUser() && !settings.showPrivateChatReactions())) {
 		return InlineListData();
 	}
 	auto result = InlineListData();
@@ -1009,26 +995,25 @@ InlineListData InlineListDataFromMessage(not_null<Element*> view) {
 			}
 		}
 	}
-	if (XGramSettings::getInstance().filtersEnabled()) {
+	if (settings.filtersEnabled()) {
 		for (auto &[id, peers] : result.recent) {
-			peers.erase(ranges::remove_if(peers, [](not_null<PeerData*> peer) {
-				return FiltersController::isBlocked(peer);
+			peers.erase(ranges::remove_if(peers, [](not_null<PeerData*> p) {
+				return FiltersController::isBlocked(p);
 			}), end(peers));
 		}
-		for (auto i = result.reactions.begin(); i != result.reactions.end();) {
+		auto &reactions = result.reactions;
+		for (auto i = reactions.begin(); i != reactions.end();) {
 			const auto j = result.recent.find(i->id);
 			if (j == end(result.recent)) {
 				++i;
 				continue;
 			}
-			if (const auto hidden = i->count - int(j->second.size()); hidden > 0) {
-				i->count -= hidden;
-			}
+			i->count = std::min(i->count, int(j->second.size()));
 			if (i->count > 0) {
 				++i;
 			} else {
 				result.recent.erase(j);
-				i = result.reactions.erase(i);
+				i = reactions.erase(i);
 			}
 		}
 	}

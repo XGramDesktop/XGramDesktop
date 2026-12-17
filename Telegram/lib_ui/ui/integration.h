@@ -44,6 +44,7 @@ public:
 	virtual void unregisterLeaveSubscription(not_null<QWidget*> widget) = 0;
 
 	[[nodiscard]] virtual QString emojiCacheFolder() = 0;
+	[[nodiscard]] virtual QString fontsCacheFolder() = 0;
 	[[nodiscard]] virtual QString openglCheckFilePath() = 0;
 	[[nodiscard]] virtual QString angleBackendFilePath() = 0;
 
@@ -69,6 +70,7 @@ public:
 	// 	const ClickContext &context);
 
 	[[nodiscard]] virtual rpl::producer<> forcePopupMenuHideRequests();
+	virtual void preparePopupMenu(not_null<QWidget*> widget);
 
 	[[nodiscard]] virtual QString phraseContextCopyText();
 	[[nodiscard]] virtual QString phraseContextCopyEmail();

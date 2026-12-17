@@ -10,8 +10,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/image/image_prepare.h"
 #include "ui/widgets/shadow.h"
 #include "ui/painter.h"
-#include "styles/style_media_view.h"
-#include "styles/style_widgets.h"
 
 namespace Media::View {
 namespace {
@@ -70,7 +68,7 @@ Pip::RendererSW::RendererSW(not_null<Pip*> owner)
 }
 
 void Pip::RendererSW::paintFallback(
-		Painter &p,
+		QPainter &p,
 		const QRegion &clip,
 		Ui::GL::Backend backend) {
 	_p = &p;
@@ -196,7 +194,7 @@ void Pip::RendererSW::paintTransformedImage(
 			_p->save();
 			_p->rotate(rotation);
 		}
-		PainterHighQualityEnabler hq(*_p);
+		auto hq = PainterHighQualityEnabler(*_p);
 		_p->drawImage(RotatedRect(rect, rotation), image);
 		if (rotation) {
 			_p->restore();

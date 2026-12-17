@@ -7,46 +7,48 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/polls/info_polls_list_widget.h"
 
-#include "data/data_poll_messages.h"
-#include "data/data_shared_media.h"
 #include "data/data_chat_participant_status.h"
-#include "data/data_peer.h"
-#include "data/data_session.h"
 #include "data/data_forum_topic.h"
+#include "data/data_peer.h"
 #include "data/data_peer_values.h"
+#include "data/data_poll_messages.h"
 #include "data/data_saved_sublist.h"
-#include "history/history.h"
-#include "history/history_item.h"
-#include "history/view/history_view_list_widget.h"
+#include "data/data_session.h"
+#include "data/data_shared_media.h"
+#include "history/view/reactions/history_view_reactions_button.h"
 #include "history/view/history_view_corner_buttons.h"
 #include "history/view/history_view_element.h"
+#include "history/view/history_view_list_widget.h"
 #include "history/view/history_view_service_message.h"
-#include "history/view/reactions/history_view_reactions_button.h"
-#include "lottie/lottie_icon.h"
-#include "ui/painter.h"
-#include "ui/rect.h"
+#include "history/history.h"
+#include "history/history_item.h"
 #include "info/info_controller.h"
 #include "info/info_memento.h"
+#include "info/info_wrap_widget.h"
 #include "lang/lang_keys.h"
+#include "lottie/lottie_icon.h"
 #include "main/main_session.h"
 #include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme.h"
+#include "ui/widgets/menu/menu_add_action_callback.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/scroll_area.h"
+#include "ui/rect.h"
 #include "ui/ui_utility.h"
-#include "window/section_widget.h"
 #include "window/themes/window_theme.h"
 #include "window/main_window.h"
-#include "window/window_session_controller.h"
-#include "ui/widgets/buttons.h"
-#include "ui/widgets/menu/menu_add_action_callback.h"
-#include "info/info_wrap_widget.h"
+#include "window/section_widget.h"
 #include "window/window_peer_menu.h"
+#include "window/window_session_controller.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_polls.h"
 #include "styles/style_widgets.h"
+
+#include <QtGui/QPainter>
 
 namespace Info::Polls {
 
@@ -107,6 +109,7 @@ private:
 	bool listIsLessInOrder(
 		not_null<HistoryItem*> first,
 		not_null<HistoryItem*> second) override;
+	bool listInvertedOrder() override;
 	void listSelectionChanged(
 		HistoryView::SelectedItems &&items) override;
 	void listMarkReadTill(not_null<HistoryItem*> item) override;
@@ -150,7 +153,7 @@ private:
 		FullMsgId context,
 		bool showInMediaView) override;
 	void listPaintEmpty(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatPaintContext &context) override;
 	QString listElementAuthorRank(
 		not_null<const HistoryView::Element*> view) override;
@@ -224,7 +227,7 @@ private:
 	bool _newPollButtonShown = true;
 
 	std::unique_ptr<Lottie::Icon> _emptyIcon;
-	Ui::Text::String _emptyText;
+	Ui::Text::String _emptyText = { 1 };
 	bool _emptyAnimated = false;
 
 	QImage _bg;
@@ -365,7 +368,8 @@ void ListWidget::Inner::updateGeometry(QRect rect) {
 		return;
 	}
 	_inlineViewportHeight = rect.height();
-	_list->resizeToWidth(rect.width(), rect.height());
+	// Short inline list would sink to bottom of viewport.
+	_list->resizeToWidth(rect.width(), _scroll ? rect.height() : 0);
 	if (!_viewerRefreshed) {
 		_viewerRefreshed = true;
 		_list->refreshViewer();
@@ -560,20 +564,24 @@ bool ListWidget::Inner::listAllowsMultiSelect() {
 
 bool ListWidget::Inner::listIsItemGoodForSelection(
 		not_null<HistoryItem*> item) {
-	return item->isRegular() && !item->isService();
+	return item->canBeSelected();
 }
 
 bool ListWidget::Inner::listIsLessInOrder(
 		not_null<HistoryItem*> first,
 		not_null<HistoryItem*> second) {
 	if (first->isRegular() && second->isRegular()) {
-		return first->id < second->id;
+		return first->id > second->id;
 	} else if (first->isRegular()) {
-		return true;
-	} else if (second->isRegular()) {
 		return false;
+	} else if (second->isRegular()) {
+		return true;
 	}
-	return first->id < second->id;
+	return first->id > second->id;
+}
+
+bool ListWidget::Inner::listInvertedOrder() {
+	return true;
 }
 
 void ListWidget::Inner::listSelectionChanged(
@@ -680,7 +688,7 @@ void ListWidget::Inner::listOpenDocument(
 }
 
 void ListWidget::Inner::listPaintEmpty(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatPaintContext &context) {
 	if (!_emptyIcon) {
 		const auto size = st::recentPeersEmptySize;
@@ -896,11 +904,10 @@ bool ListWidget::Inner::cornerButtonsIgnoreVisibility() {
 }
 
 std::optional<bool> ListWidget::Inner::cornerButtonsDownShown() {
-	const auto top = _scroll->scrollTop() + st::historyToDownShownAfter;
-	if (top < _scroll->scrollTopMax()) {
+	if (_scroll->scrollTop() > st::historyToDownShownAfter) {
 		return true;
-	} else if (_list->loadedAtBottomKnown()) {
-		return !_list->loadedAtBottom();
+	} else if (_list->loadedAtTopKnown()) {
+		return !_list->loadedAtTop();
 	}
 	return std::nullopt;
 }
@@ -1059,9 +1066,16 @@ void ListWidget::setInternalState(
 }
 
 std::shared_ptr<ContentMemento> ListWidget::doCreateMemento() {
-	auto result = std::make_shared<ListMemento>(
-		controller()->key().peer(),
-		controller()->migratedPeerId());
+	auto result = std::shared_ptr<ListMemento>();
+	if (const auto sublist = controller()->sublist()) {
+		result = std::make_shared<ListMemento>(sublist);
+	} else if (const auto topic = controller()->topic()) {
+		result = std::make_shared<ListMemento>(topic);
+	} else {
+		result = std::make_shared<ListMemento>(
+			controller()->key().peer(),
+			controller()->migratedPeerId());
+	}
 	saveState(result.get());
 	return result;
 }

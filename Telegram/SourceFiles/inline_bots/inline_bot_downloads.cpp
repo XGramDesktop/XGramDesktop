@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "inline_bots/inline_bot_downloads.h"
 
+#include "base/weak_qptr.h"
 #include "core/file_utilities.h"
 #include "data/data_document.h"
 #include "data/data_peer_id.h"
@@ -18,14 +19,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #include "ui/chat/attach/attach_bot_downloads.h"
 #include "ui/layers/generic_box.h"
-#include "ui/text/text_utilities.h"
 #include "ui/widgets/labels.h"
+
 #include "styles/style_chat.h"
 
 #include <QtCore/QBuffer>
 #include <QtCore/QDataStream>
 
-#include "base/call_delayed.h"
 
 namespace InlineBots {
 namespace {
@@ -99,7 +99,7 @@ void Downloads::progress(PeerId botId, DownloadId id) {
 	const auto total = loader->fullSize();
 	const auto ready = loader->currentOffset();
 
-	auto &list = _lists[botId].list;
+	const auto &list = _lists[botId].list;
 	const auto j = ranges::find(
 		list,
 		id,
@@ -261,7 +261,7 @@ void Downloads::action(
 	}
 }
 
-[[nodiscard]] auto Downloads::progress(not_null<UserData*> bot)
+auto Downloads::progress(not_null<UserData*> bot)
 ->rpl::producer<DownloadsProgress> {
 	read();
 
@@ -340,6 +340,9 @@ void Downloads::read() {
 }
 
 void Downloads::write() {
+	const auto isCompleted = [](const DownloadsEntry &entry) {
+		return entry.total > 0 && entry.ready == entry.total;
+	};
 	auto size = sizeof(quint32) // version
 		+ sizeof(quint32); // lists count
 
@@ -347,7 +350,7 @@ void Downloads::write() {
 		size += sizeof(quint64) // botId
 			+ sizeof(quint32); // list count
 		for (const auto &entry : list.list) {
-			if (entry.total > 0 && entry.ready == entry.total) {
+			if (isCompleted(entry)) {
 				size += Serialize::stringSize(entry.url)
 					+ Serialize::stringSize(entry.path)
 					+ sizeof(quint64); // size
@@ -365,9 +368,10 @@ void Downloads::write() {
 	stream << quint32(kDownloadsVersion) << quint32(_lists.size());
 
 	for (const auto &[botId, list] : _lists) {
-		stream << SerializePeerId(botId) << quint32(list.list.size());
+		const auto count = ranges::count_if(list.list, isCompleted);
+		stream << SerializePeerId(botId) << quint32(count);
 		for (const auto &entry : list.list) {
-			if (entry.total > 0 && entry.ready == entry.total) {
+			if (isCompleted(entry)) {
 				stream << entry.url << entry.path << entry.total;
 			}
 		}
@@ -393,6 +397,7 @@ void DownloadFileBox(not_null<Ui::GenericBox*> box, DownloadBoxArgs args) {
 	const auto name = args.name;
 	const auto session = args.session;
 	const auto chosen = std::make_shared<bool>();
+	const auto weak = base::make_weak(box);
 	box->addButton(tr::lng_bot_download_file_button(), [=] {
 		const auto path = FileNameForSave(
 			session,
@@ -402,11 +407,17 @@ void DownloadFileBox(not_null<Ui::GenericBox*> box, DownloadBoxArgs args) {
 			name,
 			false,
 			QDir());
-		if (!path.isEmpty()) {
-			*chosen = true;
-			box->closeBox();
-			done(path);
+
+		// The native save dialog runs a nested event loop, which may have
+		// closed the Mini App that owns this box, and with it everything
+		// that `done` refers to.
+		const auto strong = weak.get();
+		if (!strong || path.isEmpty()) {
+			return;
 		}
+		*chosen = true;
+		strong->closeBox();
+		done(path);
 	});
 	box->addButton(tr::lng_cancel(), [=] {
 		box->closeBox();

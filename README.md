@@ -6,6 +6,8 @@ XGram is a desktop Telegram client focused on multi-account workflows, privacy c
 
 > XGram is under active development. Back up your local data before testing new builds.
 
+This branch integrates [Telegram Desktop 7.5.3](https://github.com/telegramdesktop/tdesktop/releases/tag/v7.5.3) and [AyuGram Desktop](https://github.com/AyuGram/AyuGramDesktop) with XGram.
+
 ## Highlights
 
 - XGram Preferences with per-feature controls
@@ -14,7 +16,7 @@ XGram is a desktop Telegram client focused on multi-account workflows, privacy c
 - Global and per-chat Ghost Mode
 - Deleted-message and expiring-media history
 - Optional cryptocurrency price widget
-- Contact and account batch actions
+- Batch actions for accounts and Telegram’s built-in contact selection and deletion
 - Extended profile information and interface customization
 
 ## Downloads
@@ -29,7 +31,7 @@ Guides for installing and using XGram are available at [XGram Documentation](htt
 
 ## Building
 
-- [Windows build guide](docs/building-win-x64.md)
+- [Windows build guide](docs/building-win.md)
 - [Linux build guide](docs/building-linux.md)
 - [macOS build guide](docs/building-mac.md)
 

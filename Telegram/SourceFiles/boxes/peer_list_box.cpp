@@ -7,44 +7,48 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/peer_list_box.h"
 
+#include "base/qt/qt_key_modifiers.h"
+#include "base/unixtime.h"
 #include "boxes/peer_list_section_headers.h"
 #include "boxes/peer_list_section_index.h"
+#include "data/stickers/data_custom_emoji.h"
+#include "data/data_changes.h"
+#include "data/data_channel.h"
+#include "data/data_chat.h"
+#include "data/data_peer_values.h"
+#include "data/data_session.h"
 #include "history/history.h" // chatListNameSortKey.
+#include "lang/lang_keys.h"
 #include "main/session/session_show.h"
 #include "main/main_session.h"
 #include "mainwidget.h"
-#include "ui/effects/loading_element.h"
+#include "storage/file_download.h"
 #include "ui/effects/outline_segments.h"
-#include "ui/effects/round_checkbox.h"
 #include "ui/effects/ripple_animation.h"
-#include "ui/widgets/multi_select.h"
-#include "ui/widgets/labels.h"
-#include "ui/widgets/scroll_area.h"
-#include "ui/widgets/popup_menu.h"
-#include "ui/empty_userpic.h"
-#include "ui/wrap/slide_wrap.h"
+#include "ui/effects/round_checkbox.h"
+#include "ui/effects/skeleton_rows.h"
 #include "ui/text/text_options.h"
+#include "ui/widgets/labels.h"
+#include "ui/widgets/multi_select.h"
+#include "ui/widgets/popup_menu.h"
+#include "ui/widgets/scroll_area.h"
+#include "ui/widgets/selecting_scroll.h"
+#include "ui/wrap/slide_wrap.h"
+#include "ui/empty_userpic.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
-#include "lang/lang_keys.h"
-#include "storage/file_download.h"
-#include "data/data_peer_values.h"
-#include "data/data_chat.h"
-#include "data/data_session.h"
-#include "data/data_changes.h"
-#include "data/stickers/data_custom_emoji.h"
-#include "base/unixtime.h"
-#include "styles/style_layers.h"
+
 #include "styles/style_boxes.h"
 #include "styles/style_dialogs.h"
+#include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 
 #include <xxhash.h> // XXH64.
 #include <QtWidgets/QApplication>
 
-// XGram includes
-#include "styles/style_xgram_icons.h"
-#include "xgram/ui/xgram_userpic.h"
+// AyuGram includes
+#include "ayu/ui/ayu_userpic.h"
+#include "styles/style_ayu_icons.h"
 
 
 [[nodiscard]] PeerListRowId UniqueRowIdFromString(const QString &d) {
@@ -66,7 +70,7 @@ PaintRoundImageCallback PaintUserpicCallback(
 		}
 	}
 	auto userpic = Ui::PeerUserpicView();
-	return [=](Painter &p, int x, int y, int outerWidth, int size) mutable {
+	return [=](QPainter &p, int x, int y, int outerWidth, int size) mutable {
 		peer->paintUserpicLeft(p, userpic, x, y, outerWidth, size);
 	};
 }
@@ -74,14 +78,14 @@ PaintRoundImageCallback PaintUserpicCallback(
 PaintRoundImageCallback ForceRoundUserpicCallback(not_null<PeerData*> peer) {
 	auto userpic = Ui::PeerUserpicView();
 	auto cache = std::make_shared<QImage>();
-	return [=](Painter &p, int x, int y, int outerWidth, int size) mutable {
+	return [=](QPainter &p, int x, int y, int outerWidth, int size) mutable {
 		const auto ratio = style::DevicePixelRatio();
 		const auto cacheSize = QSize(size, size) * ratio;
 		if (cache->size() != cacheSize) {
 			*cache = QImage(cacheSize, QImage::Format_ARGB32_Premultiplied);
 			cache->setDevicePixelRatio(ratio);
 		}
-		auto q = Painter(cache.get());
+		auto q = QPainter(cache.get());
 		peer->paintUserpicLeft(q, userpic, 0, 0, outerWidth, size);
 		q.end();
 
@@ -375,7 +379,7 @@ void PeerListBox::peerListSetRowChecked(
 		peerListUpdateRow(row);
 
 		// This call deletes row from _searchRows.
-		if (_select && trackSelected) {
+		if (_select && trackSelected && !base::IsShiftPressed()) {
 			_select->entity()->clearQuery();
 		}
 	} else {
@@ -437,10 +441,6 @@ PeerListController::PeerListController(
 
 const style::PeerList &PeerListController::computeListSt() const {
 	return _listSt ? *_listSt : st::peerListBox;
-}
-
-const style::MultiSelect &PeerListController::computeSelectSt() const {
-	return _selectSt ? *_selectSt : st::defaultMultiSelect;
 }
 
 void PeerListController::showFinished() {
@@ -748,8 +748,12 @@ void PeerListRow::refreshStatus() {
 		}
 	} else if (peer()->isMegagroup()) {
 		setStatusText(tr::lng_group_status(tr::now));
-	} else if (peer()->isChannel()) {
-		setStatusText(tr::lng_channel_status(tr::now));
+	} else if (const auto channel = peer()->asChannel()) {
+		if (channel->isCommunity()) {
+			setStatusText(tr::lng_community_status(tr::now));
+		} else {
+			setStatusText(tr::lng_channel_status(tr::now));
+		}
 	}
 }
 
@@ -812,7 +816,7 @@ void PeerListRow::elementsStopLastRipple() {
 }
 
 void PeerListRow::elementsPaint(
-		Painter &p,
+		QPainter &p,
 		int outerWidth,
 		bool selected,
 		int selectedElement) {
@@ -858,7 +862,7 @@ PaintRoundImageCallback PeerListRow::generatePaintUserpicCallback(
 	if (forceRound && (peer->isForum() || peer->isMonoforum())) {
 		return ForceRoundUserpicCallback(peer);
 	}
-	return [=](Painter &p, int x, int y, int outerWidth, int size) mutable {
+	return [=](QPainter &p, int x, int y, int outerWidth, int size) mutable {
 		using namespace Ui;
 		if (saved) {
 			EmptyUserpic::PaintSavedMessages(p, x, y, outerWidth, size);
@@ -904,7 +908,7 @@ void PeerListRow::invalidatePixmapsCache() {
 }
 
 int PeerListRow::paintNameIconGetWidth(
-		Painter &p,
+		QPainter &p,
 		Fn<void()> repaint,
 		crl::time now,
 		int nameLeft,
@@ -958,7 +962,7 @@ int PeerListRow::paintNameIconGetWidth(
 }
 
 int PeerListRow::paintNameIconGetLeadingWidth(
-		Painter &p,
+		QPainter &p,
 		Fn<void()> repaint,
 		crl::time now,
 		int nameLeft,
@@ -993,12 +997,12 @@ int PeerListRow::paintNameIconGetLeadingWidth(
 	return skip;// ? skip + st::dialogsChatTypeSkip) : 0;
 }
 
-void PeerListRow::paintStatusIcon(Painter &p, crl::time now, bool paused) {
+void PeerListRow::paintStatusIcon(QPainter &p, crl::time now, bool paused) {
 	_badge.paintEmojiStatusFrame(p, now, paused);
 }
 
 void PeerListRow::paintStatusText(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,
@@ -1031,7 +1035,7 @@ void PeerListRow::stopLastRipple() {
 }
 
 void PeerListRow::paintRipple(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,
@@ -1045,15 +1049,34 @@ void PeerListRow::paintRipple(
 }
 
 void PeerListRow::paintUserpic(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,
 		int outerWidth) {
+	if (paintCommunityUserpicEffect()) {
+		if (!_communityUserpicEffect) {
+			_communityUserpicEffect
+				= std::make_unique<Ui::CommunityUserpicEffect>();
+		}
+		Ui::PaintCommunityUserpicEffect(
+			p,
+			*_communityUserpicEffect,
+			x,
+			y,
+			st.photoSize,
+			st::windowSubTextFg->c);
+	} else if (_communityUserpicEffect) {
+		_communityUserpicEffect = nullptr;
+	}
 	if (_disabledState == State::DisabledChecked) {
 		paintDisabledCheckUserpic(p, st, x, y, outerWidth);
 	} else if (_checkbox) {
-		_checkbox->paint(p, x, y, outerWidth);
+		const auto &checkbox = st.checkbox;
+		const auto shift = checkbox.check.size
+			? 0
+			: (st.photoSize - checkbox.imageRadius * 2) / 2;
+		_checkbox->paint(p, x + shift, y + shift, outerWidth);
 	} else if (const auto callback = generatePaintUserpicCallback(false)) {
 		callback(p, x, y, outerWidth, st.photoSize);
 	}
@@ -1063,7 +1086,7 @@ void PeerListRow::paintUserpic(
 
 // Emulates Ui::RoundImageCheckbox::paint() in a checked state.
 void PeerListRow::paintDisabledCheckUserpic(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,
@@ -1094,7 +1117,7 @@ void PeerListRow::paintDisabledCheckUserpic(
 	}
 
 	{
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 
 		p.setPen(userpicBorderPen);
 		p.setBrush(Qt::NoBrush);
@@ -1103,7 +1126,7 @@ void PeerListRow::paintDisabledCheckUserpic(
 				* Ui::ForumUserpicRadiusMultiplier();
 			p.drawRoundedRect(userpicEllipse, radius, radius);
 		} else {
-			XGramUserpic::PaintShape(p, userpicEllipse);
+			AyuUserpic::PaintShape(p, userpicEllipse);
 		}
 
 		p.setPen(iconBorderPen);
@@ -1133,6 +1156,11 @@ void PeerListRow::lazyInitialize(const style::PeerListItem &st) {
 
 bool PeerListRow::useForumLikeUserpic() const {
 	return !special() && peer()->isForum();
+}
+
+bool PeerListRow::paintCommunityUserpicEffect() const {
+	const auto channel = special() ? nullptr : peer()->asChannel();
+	return channel && channel->isCommunity();
 }
 
 void PeerListRow::createCheckbox(
@@ -1178,6 +1206,12 @@ PeerListContent::PeerListContent(
 , _controller(controller)
 , _rowHeight(_st.item.height)
 , _rowsScrollCache([this] { update(); }) {
+	Ui::SetupSelectingScroll(this, [=](int pixels) {
+		_scrollToRequests.fire({ _visibleTop + pixels, -1 });
+	}, [=](QPoint globalPosition) {
+		return dragSelectScrollDelta(globalPosition);
+	});
+
 	_controller->session().downloaderTaskFinished(
 	) | rpl::on_next([=] {
 		invalidateLoadedUserpics();
@@ -1186,7 +1220,10 @@ PeerListContent::PeerListContent(
 
 	using UpdateFlag = Data::PeerUpdate::Flag;
 	_controller->session().changes().peerUpdates(
-		UpdateFlag::Name | UpdateFlag::Photo | UpdateFlag::EmojiStatus
+		UpdateFlag::Name
+		| UpdateFlag::Photo
+		| UpdateFlag::EmojiStatus
+		| UpdateFlag::BarSettings
 	) | rpl::on_next([=](const Data::PeerUpdate &update) {
 		if (update.flags & UpdateFlag::Name) {
 			handleNameChanged(update.peer);
@@ -1194,6 +1231,15 @@ PeerListContent::PeerListContent(
 		if (update.flags & UpdateFlag::Photo) {
 			invalidateLoadedUserpics();
 			this->update();
+		}
+		if (update.flags & UpdateFlag::BarSettings) {
+			const auto byPeer = _rowsByPeer.find(update.peer);
+			if (byPeer != _rowsByPeer.cend()) {
+				for (const auto &row : byPeer->second) {
+					_rowsScrollCache.invalidate(row->id());
+					updateRow(row);
+				}
+			}
 		}
 	}, lifetime());
 
@@ -1601,12 +1647,10 @@ int PeerListContent::labelHeight() const {
 
 void PeerListContent::refreshRows() {
 	if (!_hiddenRows.empty()) {
-		if (!_ignoreHiddenRowsOnSearch || _normalizedSearchQuery.isEmpty()) {
-			_filterResults.clear();
-			for (const auto &row : _rows) {
-				if (!row->hidden()) {
-					_filterResults.push_back(row.get());
-				}
+		_filterResults.clear();
+		for (const auto &row : _rows) {
+			if (!row->hidden()) {
+				_filterResults.push_back(row.get());
 			}
 		}
 	}
@@ -1639,7 +1683,7 @@ void PeerListContent::setSearchMode(PeerListSearchMode mode) {
 				}
 			} else {
 				if (!_loadingAnimation) {
-					_loadingAnimation = Ui::CreateLoadingPeerListItemWidget(
+					_loadingAnimation = Ui::Skeleton::CreatePeerRows(
 						this,
 						_st.item,
 						2,
@@ -1659,7 +1703,7 @@ void PeerListContent::clearSearchRows() {
 }
 
 void PeerListContent::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto clip = e->rect();
 	const auto repaintByStatusAfter = _repaintByStatus.remainingTime();
@@ -1673,8 +1717,11 @@ void PeerListContent::paintEvent(QPaintEvent *e) {
 	if (_mode != Mode::Custom) {
 		auto fill = QRegion(clip);
 		if (count > 0 && !sectionsShown()) {
-			const auto from = floorclamp(yFrom, _rowHeight, 0, count);
-			const auto to = ceilclamp(yTo, _rowHeight, 0, count);
+			const auto [from, to] = Ui::RowsInRange(
+				yFrom,
+				yTo,
+				_rowHeight,
+				count);
 			for (auto index = from; index != to; ++index) {
 				if (getRow(RowIndex(index))->opacity() == 1.) {
 					fill -= QRect(
@@ -1722,8 +1769,11 @@ void PeerListContent::paintEvent(QPaintEvent *e) {
 			p.translate(0, -top);
 		}
 	} else if (count > 0) {
-		const auto from = floorclamp(yFrom, _rowHeight, 0, count);
-		const auto to = ceilclamp(yTo, _rowHeight, 0, count);
+		const auto [from, to] = Ui::RowsInRange(
+			yFrom,
+			yTo,
+			_rowHeight,
+			count);
 		p.translate(0, from * _rowHeight);
 		for (auto index = from; index != to; ++index) {
 			handleRepaintAfter(paintRow(p, now, RowIndex(index)));
@@ -1818,6 +1868,65 @@ void PeerListContent::leaveEventHook(QEvent *e) {
 
 void PeerListContent::mouseMoveEvent(QMouseEvent *e) {
 	handleMouseMove(e->globalPos());
+	if (_dragSelectFrom) {
+		updateDragSelect(e->globalPos());
+	}
+}
+
+void PeerListContent::updateDragSelect(QPoint globalPosition) {
+	const auto row = findRow(*_dragSelectFrom);
+	if (!row) {
+		finishDragSelect();
+		return;
+	}
+	const auto from = findRowIndex(row).value;
+	const auto till = dragSelectIndexAt(globalPosition);
+	if (from < 0 || till < 0) {
+		return;
+	}
+	const auto step = (till < from) ? -1 : 1;
+	auto rows = std::vector<not_null<PeerListRow*>>();
+	rows.reserve(std::abs(till - from) + 1);
+	for (auto i = from; ; i += step) {
+		rows.push_back(getRow(RowIndex(i)));
+		if (i == till) {
+			break;
+		}
+	}
+	_controller->rowDragSelectUpdate(rows);
+}
+
+void PeerListContent::finishDragSelect() {
+	if (base::take(_dragSelectFrom)) {
+		_controller->rowDragSelectFinish();
+	}
+}
+
+int PeerListContent::dragSelectIndexAt(QPoint globalPosition) const {
+	const auto count = shownRowsCount();
+	if (!count) {
+		return -1;
+	}
+	const auto y = mapFromGlobal(globalPosition).y() - rowsTop();
+	if (y < 0) {
+		return 0;
+	} else if (!sectionsShown()) {
+		return std::min(y / _rowHeight, count - 1);
+	}
+	const auto index = _sections->rowFromY(y);
+	return (index >= 0)
+		? index
+		: (y >= sectionsFullHeight())
+		? (count - 1)
+		: -1;
+}
+
+int PeerListContent::dragSelectScrollDelta(QPoint globalPosition) const {
+	return _dragSelectFrom
+		? Ui::SelectingScrollDelta(
+			QRect(0, _visibleTop, width(), _visibleBottom - _visibleTop),
+			mapFromGlobal(globalPosition).y())
+		: 0;
 }
 
 void PeerListContent::handleMouseMove(QPoint globalPosition) {
@@ -1894,8 +2003,12 @@ void PeerListContent::mousePressEvent(QMouseEvent *e) {
 				row->addRipple(_st.item, maskGenerator, point, std::move(updateCallback));
 			}
 		}
-		if (_pressButton == Qt::LeftButton && _controller->rowTrackPress(row)) {
-			_trackPressStart = e->globalPos();
+		if (_pressButton == Qt::LeftButton) {
+			if (_controller->rowDragSelectStart(row)) {
+				_dragSelectFrom = row->id();
+			} else if (_controller->rowTrackPress(row)) {
+				_trackPressStart = e->globalPos();
+			}
 		}
 	}
 	if (anim::Disabled() && !_trackPressStart && !_selected.element) {
@@ -1908,6 +2021,7 @@ void PeerListContent::mouseReleaseEvent(QMouseEvent *e) {
 }
 
 void PeerListContent::mousePressReleased(Qt::MouseButton button) {
+	finishDragSelect();
 	_trackPressStart = {};
 	_controller->rowTrackPressCancel();
 
@@ -2010,7 +2124,7 @@ void PeerListContent::setPressed(Selected pressed) {
 }
 
 crl::time PeerListContent::paintRow(
-		Painter &p,
+		QPainter &p,
 		crl::time now,
 		RowIndex index) {
 	const auto row = getRow(index);
@@ -2056,7 +2170,7 @@ crl::time PeerListContent::paintRow(
 			QSize(width(), _rowHeight) * ratio,
 			ratio,
 			[&](QImage &image) {
-				auto q = Painter(&image);
+				auto q = QPainter(&image);
 				paintRowContent(q, now, index, false, 0);
 				const auto statusRect = row->statusIconRect();
 				if (!statusRect.isEmpty()) {
@@ -2073,7 +2187,7 @@ crl::time PeerListContent::paintRow(
 }
 
 void PeerListContent::paintRowContent(
-		Painter &p,
+		QPainter &p,
 		crl::time now,
 		RowIndex index,
 		bool selected,
@@ -2180,13 +2294,18 @@ void PeerListContent::paintRowContent(
 				highlightedPart = st::contactsStatusFont->elided(highlightedPart, availableWidth);
 			}
 			p.setPen(st.statusFgActive);
-			p.drawTextLeft(statusx, statusy, width(), highlightedPart);
+			Ui::DrawTextLeft(p, statusx, statusy, width(), highlightedPart);
 		} else {
 			grayedPart = st::contactsStatusFont->elided(grayedPart, availableWidth - highlightedWidth);
 			p.setPen(st.statusFgActive);
-			p.drawTextLeft(statusx, statusy, width(), highlightedPart);
+			Ui::DrawTextLeft(p, statusx, statusy, width(), highlightedPart);
 			p.setPen(selected ? st.statusFgOver : st.statusFg);
-			p.drawTextLeft(statusx + highlightedWidth, statusy, width(), grayedPart);
+			Ui::DrawTextLeft(
+				p,
+				statusx + highlightedWidth,
+				statusy,
+				width(),
+				grayedPart);
 		}
 	} else {
 		row->paintStatusText(p, st, statusx, statusy, statusw, width(), selected);
@@ -2364,6 +2483,25 @@ void PeerListContent::loadProfilePhotos() {
 	}
 }
 
+QRegion PeerListContent::changedUserpicRows(QRect clip) {
+	auto result = QRegion();
+	for (auto i = 0, count = shownRowsCount(); i != count; ++i) {
+		const auto index = RowIndex(i);
+		const auto top = getRowTop(index);
+		if (top > clip.bottom()) {
+			break;
+		} else if (top + _rowHeight <= clip.top()) {
+			continue;
+		}
+		const auto row = getRow(index);
+		if (row->userpicKeyChanged()) {
+			_rowsScrollCache.invalidate(row->id());
+			result += QRect(0, top, width(), _rowHeight) & clip;
+		}
+	}
+	return result;
+}
+
 void PeerListContent::invalidateLoadedUserpics() {
 	if (!_rowsScrollCache.scrolling() || _visibleTop >= _visibleBottom) {
 		return;
@@ -2399,13 +2537,10 @@ void PeerListContent::checkScrollForPreload() {
 void PeerListContent::searchQueryChanged(QString query) {
 	const auto searchWordsList = TextUtilities::PrepareSearchWords(query);
 	const auto normalizedQuery = searchWordsList.join(' ');
-	if (_ignoreHiddenRowsOnSearch && !normalizedQuery.isEmpty()) {
-		_filterResults.clear();
-	}
 	if (_normalizedSearchQuery != normalizedQuery) {
 		setSearchQuery(query, normalizedQuery);
 		if (_controller->searchInLocal() && !searchWordsList.isEmpty()) {
-			Assert(_hiddenRows.empty() || _ignoreHiddenRowsOnSearch);
+			Assert(_hiddenRows.empty());
 
 			auto minimalList = (const std::vector<not_null<PeerListRow*>>*)nullptr;
 			for (const auto &searchWord : searchWordsList) {
@@ -2544,10 +2679,6 @@ void PeerListContent::dragLeft() {
 	clearSelection();
 }
 
-void PeerListContent::setIgnoreHiddenRowsOnSearch(bool value) {
-	_ignoreHiddenRowsOnSearch = value;
-}
-
 void PeerListContent::visibleTopBottomUpdated(
 		int visibleTop,
 		int visibleBottom) {
@@ -2557,6 +2688,9 @@ void PeerListContent::visibleTopBottomUpdated(
 	}
 	_visibleTop = visibleTop;
 	_visibleBottom = visibleBottom;
+	if (_dragSelectFrom) {
+		updateDragSelect(QCursor::pos());
+	}
 	loadProfilePhotos();
 	checkScrollForPreload();
 }

@@ -7,91 +7,88 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_main_menu.h"
 
+#include "api/api_news_feed.h"
 #include "apiwrap.h"
-#include "base/call_delayed.h"
 #include "base/event_filter.h"
 #include "base/qt_signal_producer.h"
 #include "boxes/about_box.h"
-#include "boxes/peer_list_controllers.h"
+#include "boxes/contacts_box.h"
 #include "boxes/premium_preview_box.h"
 #include "calls/group/calls_group_common.h"
 #include "calls/calls_box_controller.h"
 #include "calls/calls_instance.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
+#include "core/update_channel.h"
 #include "data/data_changes.h"
-#include "data/data_document_media.h"
 #include "data/data_folder.h"
 #include "data/data_group_call.h"
 #include "data/data_session.h"
 #include "data/data_stories.h"
 #include "data/data_user.h"
-#include "dialogs/dialogs_row.h"
-#include "history/history.h"
-#include "info/info_memento.h"
 #include "info/profile/info_profile_badge.h"
-#include "settings/settings_common.h"
 #include "info/profile/info_profile_emoji_status_panel.h"
-#include "info/profile/info_profile_icon.h"
 #include "info/stories/info_stories_widget.h"
+#include "info/info_memento.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
+#include "main/main_app_config.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
-#include "mtproto/mtproto_config.h"
 #include "settings/sections/settings_advanced.h"
 #include "settings/sections/settings_calls.h"
 #include "settings/sections/settings_information.h"
+#include "settings/settings_common.h"
 #include "storage/localstorage.h"
 #include "storage/storage_account.h"
 #include "support/support_templates.h"
-#include "tde2e/tde2e_api.h"
-#include "tde2e/tde2e_integration.h"
 #include "ui/boxes/confirm_box.h"
-#include "ui/chat/chat_theme.h"
+#include "ui/controls/button_context_menu.h"
 #include "ui/controls/swipe_handler.h"
 #include "ui/controls/userpic_button.h"
 #include "ui/effects/snowflakes.h"
 #include "ui/effects/toggle_arrow.h"
-#include "ui/painter.h"
 #include "ui/text/text_options.h"
-#include "ui/text/text_utilities.h"
-#include "ui/ui_utility.h"
-#include "ui/unread_badge_paint.h"
-#include "ui/vertical_list.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/widgets/shadow.h"
 #include "ui/wrap/slide_wrap.h"
+#include "ui/delayed_activation.h"
+#include "ui/new_badges.h"
+#include "ui/painter.h"
+#include "ui/ui_utility.h"
+#include "ui/unread_badge_paint.h"
+#include "ui/vertical_list.h"
+#include "wallet/wallet_panel.h"
 #include "window/themes/window_theme.h"
 #include "window/window_controller.h"
 #include "window/window_main_menu_helpers.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_chat.h" // popupMenuExpandedSeparator
-#include "styles/style_info.h" // infoTopBarMenu
-#include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
+#include "styles/style_wallet.h"
 #include "styles/style_window.h"
+#include "styles/style_window_main_menu.h"
 
-#include <QtGui/QWindow>
-#include <QtGui/QScreen>
-
-#include <QtGui/QGuiApplication>
 #include <QtGui/QClipboard>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QScreen>
+#include <QtGui/QWindow>
 
-// XGram includes
-#include "xgram/xgram_settings.h"
-#include "xgram/data/messages_storage.h"
-#include "xgram/utils/telegram_helpers.h"
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+#include "ayu/ui/settings/settings_main.h"
+#include "ayu/utils/telegram_helpers.h"
 #include "boxes/abstract_box.h"
-#include "xgram/features/streamer_mode/streamer_mode.h"
-#include "styles/style_xgram_icons.h"
 #include "lang_auto.h"
-#include "xgram/ui/settings/settings_main.h"
+#include "styles/style_ayu_icons.h"
+#include "styles/style_info.h"
+
 
 namespace Window {
 namespace {
@@ -114,8 +111,8 @@ constexpr auto kPlayStatusLimit = 12;
 
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
-	return tr::xgram_XGramPreferences() | rpl::map([](const QString&) {
-		return tr::link(u"XGram Preferences"_q);
+	return tr::ayu_AyuPreferences() | rpl::map([](const QString &text) {
+		return tr::link(text);
 	});
 }
 
@@ -134,7 +131,7 @@ public:
 
 private:
 	void paintEvent(QPaintEvent *e) override;
-	void paintUnreadBadge(Painter &p);
+	void paintUnreadBadge(QPainter &p);
 
 	void validateUnreadBadge();
 	[[nodiscard]] QString computeUnreadBadge() const;
@@ -196,7 +193,7 @@ MainMenu::ToggleAccountsButton::ToggleAccountsButton(
 }
 
 void MainMenu::ToggleAccountsButton::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	const auto path = Ui::ToggleUpDownArrowPath(
 		0. + width() - st::mainMenuTogglePosition.x(),
@@ -211,7 +208,7 @@ void MainMenu::ToggleAccountsButton::paintEvent(QPaintEvent *e) {
 	paintUnreadBadge(p);
 }
 
-void MainMenu::ToggleAccountsButton::paintUnreadBadge(Painter &p) {
+void MainMenu::ToggleAccountsButton::paintUnreadBadge(QPainter &p) {
 	const auto progress = 1. - _toggledAnimation.value(_toggled ? 1. : 0.);
 	if (!progress) {
 		return;
@@ -274,7 +271,7 @@ MainMenu::ResetScaleButton::ResetScaleButton(QWidget *parent)
 }
 
 void MainMenu::ResetScaleButton::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	const auto innerHeight = st::mainMenuCloudSize;
 	const auto radius = innerHeight / 2;
@@ -334,7 +331,9 @@ MainMenu::MainMenu(
 	nullptr,
 	[=] { return controller->isGifPausedAtLeastFor(GifPauseReason::Layer); },
 	0,
-	Info::Profile::BadgeType::Extera | Info::Profile::BadgeType::ExteraSupporter | Info::Profile::BadgeType::ExteraCustom))
+	(Info::Profile::BadgeType::Extera
+		| Info::Profile::BadgeType::ExteraSupporter
+		| Info::Profile::BadgeType::ExteraCustom)))
 , _scroll(this, st::defaultSolidScroll)
 , _inner(_scroll->setOwnedWidget(
 	object_ptr<Ui::VerticalLayout>(_scroll.data())))
@@ -395,15 +394,18 @@ MainMenu::MainMenu(
 	parentResized();
 
 	_telegram->setMarkedText(tr::link(
-		u"XGram"_q,
-		u"https://t.me/tomatuvorsov"_q));
+		u"XGram Desktop"_q,
+		u"https://github.com/XGramDesktop/XGramDocs"_q));
 	_telegram->setLinksTrusted();
+	// The canary version is too long for the "Version {version}" form.
 	_version->setMarkedText(
 		tr::link(
-			tr::lng_settings_current_version(
-				tr::now,
-				lt_version,
-				currentVersionText()),
+			Core::BuildIsCanary
+				? currentVersionShortText()
+				: tr::lng_settings_current_version(
+					tr::now,
+					lt_version,
+					currentVersionShortText()),
 			1) // Link 1.
 		.append(QChar(' '))
 		.append(QChar(8211))
@@ -458,7 +460,7 @@ MainMenu::MainMenu(
 			}, snowRaw->lifetime());
 			snowRaw->paintRequest(
 			) | rpl::on_next([=](const QRect &r) {
-				auto p = Painter(snowRaw);
+				auto p = QPainter(snowRaw);
 				p.fillRect(r, st::mainMenuBg);
 				drawName(p);
 				snow->paint(p, snowRaw->rect());
@@ -542,6 +544,7 @@ void MainMenu::setupArchive() {
 				controller->openFolder(f);
 			}
 			controller->window().hideSettingsAndLayer();
+			controller->removeLayerBlackout();
 		}
 	};
 	const auto checkArchive = [=] {
@@ -628,9 +631,10 @@ void MainMenu::setupArchive() {
 }
 
 void MainMenu::setupUserpicButton() {
+	const auto controller = _controller;
+	_userpicButton->setAccessibleName(tr::lng_menu_my_profile(tr::now));
 	_userpicButton->setClickedCallback([=] {
-		_controller->showSection(
-			Info::Stories::Make(_controller->session().user()));
+		controller->showSection(Info::Stories::Make(controller->session().user()));
 	});
 	_userpicButton->show();
 }
@@ -665,18 +669,15 @@ void MainMenu::setupAccountsToggle() {
 	_toggleAccounts->show();
 	_toggleAccounts->setAcceptBoth();
 	_toggleAccounts->addClickHandler([=](Qt::MouseButton button) {
-		if (button != Qt::LeftButton) {
-			return;
+		if (button == Qt::LeftButton) {
+			toggleAccounts();
 		}
-		// The avatar has its own profile action. The name, XGram Preferences
-		// subtitle and arrow keep Telegram's standard account-list behaviour.
-		toggleAccounts();
 	});
 }
 
 void MainMenu::setupSetEmojiStatus() {
 	_setEmojiStatus->overrideLinkClickHandler([=] {
-		_controller->showSettings(Settings::XGramMain::Id());
+		_controller->showSettings(Settings::AyuMain::Id());
 	});
 }
 
@@ -699,7 +700,7 @@ void MainMenu::showFinished() {
 void MainMenu::setupMenu() {
 	using namespace Settings;
 
-	const auto &settings = XGramSettings::getInstance();
+	const auto &settings = AyuSettings::getInstance();
 
 	const auto controller = _controller;
 	const auto addAction = [&](
@@ -711,6 +712,30 @@ void MainMenu::setupMenu() {
 			st::mainMenuButton,
 			std::move(descriptor));
 	};
+	const auto addBadgedAction = [&](
+			rpl::producer<QString> text,
+			IconDescriptor &&descriptor,
+			rpl::producer<bool> shown,
+			QDate firstPublicReleaseDateWithBadge,
+			int badgeExtraDays = 0) {
+		const auto result = _menu->add(
+			object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
+				_menu,
+				CreateButtonWithIcon(
+					_menu,
+					rpl::duplicate(text),
+					st::mainMenuButton,
+					std::move(descriptor))));
+		Ui::NewBadge::AddAfterButtonText(
+			result->entity(),
+			std::move(text),
+			st::mainMenuButton,
+			firstPublicReleaseDateWithBadge,
+			badgeExtraDays);
+		result->toggleOn(std::move(shown));
+		result->finishAnimating();
+		return result->entity();
+	};
 	if (!_controller->session().supportMode()) {
 		if (settings.showMyProfileInDrawer())
 		_menu->add(
@@ -721,7 +746,7 @@ void MainMenu::setupMenu() {
 				{ &st::menuIconProfile })
 		)->setClickedCallback([=] {
 			controller->showSection(
-				Info::Stories::Make(controller->session().user()));
+				Info::Stories::MakeMyProfile(controller->session().user()));
 		});
 
 		if (settings.showBotsInDrawer())
@@ -773,13 +798,13 @@ void MainMenu::setupMenu() {
 		)->setClickedCallback([=] {
 			controller->showPeerHistory(controller->session().user());
 		});
+
 		if (settings.showLReadToggleInDrawer()) {
 			addAction(
-				tr::xgram_LReadMessages(),
-				{&st::xgramLReadMenuIcon}
-			)->setClickedCallback([=]() mutable
-			{
-				auto &ghost = XGramSettings::ghost(&controller->session());
+				tr::ayu_LReadMessages(),
+				{ &st::ayuLReadMenuIcon }
+			)->setClickedCallback([=] {
+				auto &ghost = AyuSettings::ghost(&controller->session());
 				const auto prev = ghost.sendReadMessages();
 				ghost.setSendReadMessages(false);
 
@@ -791,8 +816,8 @@ void MainMenu::setupMenu() {
 		}
 
 		if (settings.showSReadToggleInDrawer()) {
-			auto callback = [=](Fn<void()> &&close) mutable {
-				auto &ghost = XGramSettings::ghost(&controller->session());
+			const auto callback = [=](Fn<void()> &&close) {
+				auto &ghost = AyuSettings::ghost(&controller->session());
 				const auto prev = ghost.sendReadMessages();
 				ghost.setSendReadMessages(true);
 
@@ -801,23 +826,69 @@ void MainMenu::setupMenu() {
 
 				// slight delay for forums to send packets
 				dispatchToMainThread(crl::guard(controller, [=] {
-					auto &ghost = XGramSettings::ghost(&controller->session());
-					ghost.setSendReadMessages(prev);
+					AyuSettings::ghost(
+						&controller->session()
+					).setSendReadMessages(prev);
 				}), 200);
 				close();
 			};
 
 			addAction(
-				tr::xgram_SReadMessages(),
-				{&st::xgramSReadMenuIcon}
-			)->setClickedCallback([=]
-			{
-				auto box = Ui::MakeConfirmBox({
-					.text = tr::xgram_ReadConfirmationBoxQuestion(),
+				tr::ayu_SReadMessages(),
+				{ &st::ayuSReadMenuIcon }
+			)->setClickedCallback([=] {
+				controller->show(Ui::MakeConfirmBox({
+					.text = tr::ayu_ReadConfirmationBoxQuestion(),
 					.confirmed = callback,
-					.confirmText = tr::xgram_ReadConfirmationBoxActionText()
-				});
-				Ui::show(std::move(box));
+					.confirmText = tr::ayu_ReadConfirmationBoxActionText(),
+				}));
+			});
+		}
+
+		const auto session = &controller->session();
+		if (settings.showMoneyInDrawer())
+		addBadgedAction(
+			tr::lng_wallet_menu(),
+			{ &st::walletMenuIcon },
+			session->appConfig().value(
+			) | rpl::map([=] {
+				return session->appConfig().walletAvailable();
+			}) | rpl::distinct_until_changed(),
+			QDate(2026, 10, 9),
+			14
+		)->setClickedCallback([=] {
+			controller->window().hideSettingsAndLayer();
+			Wallet::ShowWallet(session);
+		});
+		if (settings.showNewsInDrawer()) {
+			const auto showNews = [=](Qt::KeyboardModifiers modifiers) {
+				controller->window().hideSettingsAndLayer();
+				if (!(modifiers & Qt::ControlModifier)) {
+					controller->openNews();
+				} else if (Api::NewsAvailable(session)) {
+					controller->showInNewWindow(Window::SeparateId(
+						Window::SeparateType::News,
+						session));
+				}
+				controller->removeLayerBlackout();
+			};
+			const auto news = addBadgedAction(
+				tr::lng_menu_news(),
+				{ &st::menuIconNews },
+				Api::NewsAvailableValue(session),
+				QDate(2026, 12, 3));
+			news->setClickedCallback([=] {
+				showNews(news->clickModifiers());
+			});
+			Ui::SetupButtonContextMenu(news, &st::popupMenuWithIcons, [=](
+					not_null<Ui::PopupMenu*> menu) {
+				menu->addAction(
+					tr::lng_context_new_window(tr::now),
+					[=] {
+						Ui::PreventDelayedActivation();
+						showNews(Qt::ControlModifier);
+					},
+					&st::menuIconNewWindow);
 			});
 		}
 	} else {
@@ -849,21 +920,6 @@ void MainMenu::setupMenu() {
 		{ &st::menuIconSettings }
 	)->setClickedCallback([=] {
 		controller->showSettings();
-	});
-	addAction(
-		tr::xgram_ClearSavedDataMenuText(),
-		{ &st::menuIconClear }
-	)->setClickedCallback([=] {
-		controller->show(Ui::MakeConfirmBox({
-			.text = tr::xgram_ClearSavedDataText(),
-			.confirmed = [controller](Fn<void()> &&close) {
-				XGramMessages::clearAllSavedMessages(&controller->session());
-				close();
-			},
-			.confirmText = tr::xgram_ClearDeletedMessagesActionText(),
-			.cancelText = tr::lng_cancel(),
-			.confirmStyle = &st::attentionBoxButton,
-		}));
 	});
 
 	if (settings.showNightModeToggleInDrawer()) {
@@ -897,6 +953,7 @@ void MainMenu::setupMenu() {
 			&_controller->window(),
 			toggle);
 	}, _nightThemeToggle->lifetime());
+
 	Core::App().settings().systemDarkModeValue(
 	) | rpl::on_next([=](std::optional<bool> darkMode) {
 		const auto darkModeEnabled
@@ -909,44 +966,33 @@ void MainMenu::setupMenu() {
 	}
 
 	if (settings.showGhostToggleInDrawer()) {
-		auto ghostActiveChanges = XGramSettings::getInstance().useGlobalGhostModeValue()
-			| rpl::map([controller = _controller](bool) {
-				return XGramSettings::ghost(&controller->session()).ghostModeActiveValue();
-			})
-			| rpl::flatten_latest();
+		const auto session = &controller->session();
+		auto ghostActiveChanges = settings.useGlobalGhostModeValue(
+		) | rpl::map([=](bool) {
+			return AyuSettings::ghost(session).ghostModeActiveValue();
+		}) | rpl::flatten_latest();
 
 		const auto ghostModeToggle = addAction(
-			tr::xgram_GhostModeToggle(),
-			{&st::xgramGhostIcon}
+			tr::ayu_GhostModeToggle(),
+			{ &st::ayuGhostIcon }
 		)->toggleOn(std::move(ghostActiveChanges));
 
 		ghostModeToggle->toggledChanges(
-		) | rpl::on_next(
-			[controller = _controller](bool ghostMode)
-			{
-				auto &ghost = XGramSettings::ghost(&controller->session());
-				ghost.setGhostModeEnabled(ghostMode);
-			},
-			ghostModeToggle->lifetime());
+		) | rpl::on_next([=](bool ghostMode) {
+			AyuSettings::ghost(session).setGhostModeEnabled(ghostMode);
+		}, ghostModeToggle->lifetime());
 	}
 
 	if (settings.showStreamerToggleInDrawer()) {
 		const auto streamerModeToggle = addAction(
-			tr::xgram_StreamerModeToggle(),
-			{&st::xgramStreamerModeMenuIcon}
-		)->toggleOn(rpl::single(XGramFeatures::StreamerMode::isEnabled()));
+			tr::ayu_StreamerModeToggle(),
+			{ &st::ayuStreamerModeMenuIcon }
+		)->toggleOn(settings.streamerModeValue());
 
 		streamerModeToggle->toggledChanges(
-		) | rpl::on_next(
-			[=](bool enabled)
-			{
-				if (enabled) {
-					XGramFeatures::StreamerMode::enable();
-				} else {
-					XGramFeatures::StreamerMode::disable();
-				}
-			},
-			streamerModeToggle->lifetime());
+		) | rpl::on_next([=](bool enabled) {
+			AyuSettings::getInstance().setStreamerMode(enabled);
+		}, streamerModeToggle->lifetime());
 	}
 }
 
@@ -995,10 +1041,28 @@ void MainMenu::chooseEmojiStatus() {
 	if (_controller->showFrozenError()) {
 		return;
 	} else if (const auto widget = _badge->widget()) {
+		setupEmojiStatusDismiss();
 		_emojiStatusPanel->show(_controller, widget, _badge->sizeTag());
 	} else {
 		ShowPremiumPreviewBox(_controller, PremiumFeature::EmojiStatus);
 	}
+}
+
+void MainMenu::setupEmojiStatusDismiss() {
+	if (_emojiStatusDismissSetup) {
+		return;
+	}
+	_emojiStatusDismissSetup = true;
+
+	base::install_event_filter(this, parentWidget(), [=](
+			not_null<QEvent*> e) {
+		if (e->type() != QEvent::MouseButtonPress
+			|| !_emojiStatusPanel->shown()) {
+			return base::EventFilterResult::Continue;
+		}
+		_emojiStatusPanel->hideAnimated();
+		return base::EventFilterResult::Cancel;
+	});
 }
 
 bool MainMenu::eventHook(QEvent *event) {
@@ -1012,8 +1076,12 @@ bool MainMenu::eventHook(QEvent *event) {
 	return RpWidget::eventHook(event);
 }
 
+void MainMenu::hideEvent(QHideEvent *e) {
+	_emojiStatusPanel->hideFast();
+}
+
 void MainMenu::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto clip = e->rect();
 	const auto cover = QRect(0, 0, width(), st::mainMenuCoverHeight);
 
@@ -1023,7 +1091,7 @@ void MainMenu::paintEvent(QPaintEvent *e) {
 	}
 }
 
-void MainMenu::drawName(Painter &p) {
+void MainMenu::drawName(QPainter &p) {
 	const auto widthText = width()
 		- st::mainMenuCoverNameLeft
 		- _toggleAccounts->rightSkip();
@@ -1095,7 +1163,7 @@ void MainMenu::initResetScaleButton() {
 
 OthersUnreadState OtherAccountsUnreadStateCurrent(
 		not_null<Main::Account*> current) {
-	auto &domain = Core::App().domain();
+	const auto &domain = Core::App().domain();
 	auto counter = 0;
 	auto allMuted = true;
 	for (const auto &[index, account] : domain.accounts()) {

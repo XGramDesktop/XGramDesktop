@@ -16,8 +16,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 
-// XGram includes
-#include "xgram/utils/telegram_helpers.h"
+// AyuGram includes
+#include "ayu/utils/telegram_helpers.h"
 
 
 namespace HistoryView::Controls {
@@ -149,11 +149,12 @@ void WebpageResolver::request(const QString &link, bool force) {
 			page->pendingTill = 0;
 			page->failed = true;
 		}
-		_cache.emplace(link, page->failed ? nullptr : page.get());
+		const auto empty = (data.vwebpage().type() == mtpc_webPageEmpty);
+		_cache[link] = (empty || page->failed) ? nullptr : page.get();
 		_resolved.fire_copy(link);
 	};
 	const auto fail = [=] {
-		_cache.emplace(link, nullptr);
+		_cache[link] = nullptr;
 		_resolved.fire_copy(link);
 	};
 	_requestLink = link;
@@ -249,6 +250,10 @@ rpl::producer<> WebpageProcessor::repaintRequests() const {
 
 Data::WebPageDraft WebpageProcessor::draft() const {
 	return _draft;
+}
+
+bool WebpageProcessor::disabled() const {
+	return _parser.disabled();
 }
 
 std::shared_ptr<WebpageResolver> WebpageProcessor::resolver() const {

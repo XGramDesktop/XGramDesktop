@@ -6,31 +6,21 @@
 //
 #include "ui/widgets/scroll_area.h"
 
+#include "ui/widgets/scroll_math.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
-#include "base/platform/base_platform_info.h"
 #include "base/qt/qt_common_adapters.h"
 #include "base/debug_log.h"
-#include "base/options.h"
 
 #include <QtWidgets/QScrollBar>
-#include <QtWidgets/QScroller>
-#include <QtWidgets/QScrollerProperties>
 #include <QtWidgets/QApplication>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QScreen>
 #include <QtGui/QWindow>
 
 namespace Ui {
-namespace {
 
-base::options::toggle OptionQScroller({
-	.id = kOptionQScroller,
-	.name = "Use QScroller for touchpad scrolling",
-	.description = "Provides kinetic scrolling and overscroll",
-	.defaultValue = Platform::IsLinux(),
-});
-
-[[nodiscard]] int ComputeScrollTo(
+int ComputeScrollTo(
 		int toFrom,
 		int toTill,
 		int toMin,
@@ -65,80 +55,6 @@ base::options::toggle OptionQScroller({
 		scToFrom = toFrom;
 	}
 	return scToFrom;
-}
-
-} // namespace
-
-const char kOptionQScroller[] = "qscroller";
-
-void SetupScrollerPhysics(not_null<QScroller*> scroller, bool ownsOvershoot) {
-	auto props = scroller->scrollerProperties();
-	using P = QScrollerProperties;
-	const auto set = [&](P::ScrollMetric metric, qreal value) {
-		props.setScrollMetric(metric, QVariant::fromValue(value));
-	};
-
-	// Momentum (both consumers). The Qt default 0.125 gives a ~4s, slippery,
-	// constant-deceleration glide that "never slows down". With the default
-	// OutQuad curve coast time ~= |v| / DecelerationFactor, so 0.6 brings a
-	// hard flick down to ~1-1.6s, close to macOS native momentum.
-	set(P::DecelerationFactor, 0.6);
-	// The default cap 0.5 m/s (~2165 px/s at ~110dpi) clips hard flicks below
-	// the legacy 2500-4000 px/s feel. NB: this metric is m/s, converted to
-	// pixels via pixelPerMeter = physicalDPI / 0.0254.
-	set(P::MaximumVelocity, 0.95);
-
-	if (ownsOvershoot) {
-		// Raw QScroller overshoot path (ScrollArea). ElasticScroll instead
-		// re-shapes overshootDistance() through its own logarithmic
-		// rubber-band, so there we leave the QScroller overshoot at default.
-		set(P::OvershootDragResistanceFactor, 0.30); // lower = stiffer
-		set(P::OvershootDragDistanceFactor, 0.20); // <= 20% viewport (was 1.0)
-		set(P::OvershootScrollDistanceFactor, 0.16); // <= 16% viewport (was 0.5)
-		set(P::OvershootScrollTime, 0.36); // bounce-back ~250ms (was ~490ms)
-	}
-
-	scroller->setScrollerProperties(props);
-}
-
-ScrollerStopper::ScrollerStopper()
-: _mousePos(QCursor::pos()) {
-	qApp->installEventFilter(this);
-}
-
-ScrollerStopper &ScrollerStopper::Instance() {
-	static ScrollerStopper instance;
-	return instance;
-}
-
-void ScrollerStopper::activate(not_null<QScroller*> scroller) {
-	Expects(scroller->state() == QScroller::Scrolling);
-	_active = {
-		scroller.get(),
-		connect(
-			scroller,
-			&QScroller::stateChanged,
-			[=] { _active = {}; }),
-	};
-}
-
-bool ScrollerStopper::eventFilter(QObject *obj, QEvent *e) {
-	const auto type = e->type();
-	if (type != QEvent::MouseMove && type != QEvent::MouseButtonPress) {
-		return false;
-	}
-	const auto ev = static_cast<QMouseEvent*>(e);
-	if (type == QEvent::MouseMove) {
-		if (_mousePos == ev->globalPos()) {
-			return false;
-		}
-		_mousePos = ev->globalPos();
-	}
-	if (!_active.scroller) {
-		return false;
-	}
-	_active.scroller->stop();
-	return true;
 }
 
 // flick scroll taken from http://qt-project.org/doc/qt-4.8/demos-embedded-anomaly-src-flickcharm-cpp.html
@@ -526,81 +442,21 @@ ScrollArea::ScrollArea(
 		_touchTimer.setCallback([=] { _touchRightButton = true; });
 		_touchScrollTimer.setCallback([=] { touchScrollTimer(); });
 	}
-
-	rpl::single(
-		rpl::empty
-	) | rpl::then(
-		OptionQScroller.changes()
-	) | rpl::on_next([=] {
-		if (OptionQScroller.value()) {
-			_scroller = QScroller::scroller(this);
-			SetupScrollerPhysics(_scroller, true);
-			_overscrollAllowedApplied = -1;
-			_overscrollDirection = 0;
-		} else if (_scroller) {
-			QObject deleter;
-			_scroller->setParent(&deleter);
-		}
-
-		if (!_scroller) {
-			return;
-		}
-
-		connect(
-			_scroller,
-			&QScroller::stateChanged,
-			[=](QScroller::State state) {
-				if (state == QScroller::Scrolling) {
-					ScrollerStopper::Instance().activate(_scroller);
-				}
-			});
-	}, lifetime());
 }
 
 void ScrollArea::touchDeaccelerate(int32 elapsed) {
 	int32 x = _touchSpeed.x();
 	int32 y = _touchSpeed.y();
-	_touchSpeed.setX((x == 0) ? x : (x > 0) ? qMax(0, x - elapsed) : qMin(0, x + elapsed));
-	_touchSpeed.setY((y == 0) ? y : (y > 0) ? qMax(0, y - elapsed) : qMin(0, y + elapsed));
-}
-
-void ScrollArea::setOverscrollEdges(
-		Fn<bool()> allowTop,
-		Fn<bool()> allowBottom) {
-	_overscrollAllowTop = std::move(allowTop);
-	_overscrollAllowBottom = std::move(allowBottom);
-	// Re-evaluate against the new predicates at the next scroll start.
-	_overscrollDirection = 0;
-}
-
-void ScrollArea::updateOverscrollByDirection(int wheelDeltaY) {
-	if (!_scroller || !wheelDeltaY) {
-		return;
-	}
-	// ScrollDelta().y() > 0 means we're heading toward the top edge.
-	const auto direction = (wheelDeltaY > 0) ? -1 : 1;
-	if (_overscrollDirection == direction) {
-		return;
-	}
-	_overscrollDirection = direction;
-	const auto &predicate = (direction < 0)
-		? _overscrollAllowTop
-		: _overscrollAllowBottom;
-	applyOverscrollAllowed(!predicate || predicate());
-}
-
-void ScrollArea::applyOverscrollAllowed(bool allowed) {
-	if (!_scroller || (_overscrollAllowedApplied == (allowed ? 1 : 0))) {
-		return;
-	}
-	_overscrollAllowedApplied = allowed ? 1 : 0;
-	auto props = _scroller->scrollerProperties();
-	props.setScrollMetric(
-		QScrollerProperties::VerticalOvershootPolicy,
-		QVariant::fromValue(allowed
-			? QScrollerProperties::OvershootWhenScrollable
-			: QScrollerProperties::OvershootAlwaysOff));
-	_scroller->setScrollerProperties(props);
+	_touchSpeed.setX((x == 0)
+		? x
+		: (x > 0)
+		? std::max(0, x - elapsed)
+		: std::min(0, x + elapsed));
+	_touchSpeed.setY((y == 0)
+		? y
+		: (y > 0)
+		? std::max(0, y - elapsed)
+		: std::min(0, y + elapsed));
 }
 
 void ScrollArea::scrolled() {
@@ -648,12 +504,12 @@ void ScrollArea::innerResized() {
 
 int ScrollArea::scrollWidth() const {
 	QWidget *w(widget());
-	return w ? qMax(w->width(), width()) : width();
+	return w ? std::max(w->width(), width()) : width();
 }
 
 int ScrollArea::scrollHeight() const {
 	QWidget *w(widget());
-	return w ? qMax(w->height(), height()) : height();
+	return w ? std::max(w->height(), height()) : height();
 }
 
 int ScrollArea::scrollLeftMax() const {
@@ -703,8 +559,14 @@ void ScrollArea::touchUpdateSpeed() {
 
 			// fingers are inacurates, we ignore small changes to avoid stopping the autoscroll because
 			// of a small horizontal offset when scrolling vertically
-			const int newSpeedY = (qAbs(pixelsPerSecond.y()) > kFingerAccuracyThreshold) ? pixelsPerSecond.y() : 0;
-			const int newSpeedX = (qAbs(pixelsPerSecond.x()) > kFingerAccuracyThreshold) ? pixelsPerSecond.x() : 0;
+			const int newSpeedY = (std::abs(pixelsPerSecond.y())
+				> kFingerAccuracyThreshold)
+				? pixelsPerSecond.y()
+				: 0;
+			const int newSpeedX = (std::abs(pixelsPerSecond.x())
+				> kFingerAccuracyThreshold)
+				? pixelsPerSecond.x()
+				: 0;
 			if (_touchScrollState == TouchScrollState::Auto) {
 				const int oldSpeedY = _touchSpeed.y();
 				const int oldSpeedX = _touchSpeed.x();
@@ -771,68 +633,18 @@ bool ScrollArea::viewportEvent(QEvent *e) {
 			if (!_wheelDirectionLocked || phase == Qt::NoScrollPhase) {
 				if (std::abs(delta.x()) > std::abs(delta.y())
 					&& _crossAxisWheelProcess
-					&& _crossAxisWheelProcess(delta.toPoint())) {
+					&& _crossAxisWheelProcess(delta.toPoint(), phase)) {
 					return true;
 				}
 			} else if (locked == Qt::Horizontal) {
-				if (_crossAxisWheelProcess) {
-					_crossAxisWheelProcess({ qRound(delta.x()), 0 });
-				}
-				return true;
-			}
-		}
-		if (_scroller) {
-			switch (ev->phase()) {
-			case Qt::ScrollBegin:
-			case Qt::ScrollUpdate: {
-				if (ev->phase() == Qt::ScrollBegin
-					&& !ScrollDelta(ev).isNull()
-					&& _scroller->state() == QScroller::Scrolling) {
-					// On macOS, when Qt loses the race detecting that a
-					// momentum phase follows the finger lift, the OS
-					// momentum stream leaks through as ScrollBegin
-					// + ScrollMomentum. A real begin (fingers resting on
-					// the pad) carries a zero delta, so a delta-carrying
-					// begin while our fling runs is that leak - pressing
-					// would catch and kill the fling. If this ever
-					// swallows a real begin, the next ScrollUpdate finds
-					// _wheelPos null and presses instead.
-					return true;
-				}
-				updateOverscrollByDirection(ScrollDelta(ev).y());
-				const auto wasNull = _wheelPos.isNull();
-				if (wasNull) {
-					_wheelPos = QPoint(width(), height()) / 2;
-				} else {
-					auto unmultiplied = ScrollDelta(ev);
-					if (_wheelDirectionLocked) {
-						unmultiplied.setX(0);
-					}
-					const auto multiply = ev->modifiers()
-						& (Qt::ControlModifier | Qt::ShiftModifier);
-					_wheelPos += multiply
-						? QPoint(
-							unmultiplied.x() * std::max(width(), 120) / 120.,
-							unmultiplied.y() * std::max(height(), 120) / 120.)
-						: unmultiplied;
-				}
-				_scroller->handleInput(wasNull
-					? QScroller::InputPress
-					: QScroller::InputMove, _wheelPos, crl::now());
-			} return true;
-			case Qt::ScrollEnd:
-			case Qt::ScrollMomentum: {
-				if (!_wheelPos.isNull()) {
-					_scroller->handleInput(
-						QScroller::InputRelease,
-						_wheelPos,
-						crl::now());
-					_wheelPos = {};
-				}
-				// Re-evaluate the edge policy at the start of the next gesture;
-				// the policy applied for this gesture stays for the fling.
-				_overscrollDirection = 0;
-			} return true;
+				// Accept the event only if the cross-axis process consumed
+				// it: accepting a phased wheel event locks the rest of the
+				// gesture onto this widget, starving the widgets under the
+				// cursor (like swipe handlers) of the ScrollUpdate stream.
+				return _crossAxisWheelProcess
+					&& _crossAxisWheelProcess(
+						{ int(base::SafeRound(delta.x())), 0 },
+						phase);
 			}
 		}
 	}
@@ -952,6 +764,8 @@ void ScrollArea::touchEvent(QTouchEvent *e) {
 		_touchMaybePressing = false;
 		_touchScrollState = TouchScrollState::Manual;
 		_touchTimer.cancel();
+		_touchScrollTimer.cancel();
+		touchResetSpeed();
 	} break;
 	}
 }
@@ -982,8 +796,8 @@ bool ScrollArea::touchScroll(const QPoint &delta) {
 	const auto topMax = scrollTopMax();
 	const auto left = scrollLeft();
 	const auto leftMax = scrollLeftMax();
-	const auto xAbs = qAbs(delta.x());
-	const auto yAbs = qAbs(delta.y());
+	const auto xAbs = std::abs(delta.x());
+	const auto yAbs = std::abs(delta.y());
 	const auto direction = (leftMax <= 0 || yAbs > xAbs)
 		? Qt::Vertical
 		: Qt::Horizontal;
@@ -1005,8 +819,12 @@ void ScrollArea::resizeEvent(QResizeEvent *e) {
 	QScrollArea::resizeEvent(e);
 	_horizontalBar->recountSize();
 	_verticalBar->recountSize();
-	_topShadow->setGeometry(QRect(0, 0, width(), qAbs(_st.topsh)));
-	_bottomShadow->setGeometry(QRect(0, height() - qAbs(_st.bottomsh), width(), qAbs(_st.bottomsh)));
+	_topShadow->setGeometry(QRect(0, 0, width(), std::abs(_st.topsh)));
+	_bottomShadow->setGeometry(QRect(
+		0,
+		height() - std::abs(_st.bottomsh),
+		width(),
+		std::abs(_st.bottomsh)));
 	_geometryChanged.fire({});
 }
 

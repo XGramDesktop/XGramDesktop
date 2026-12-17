@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/options.h"
 #include "boxes/compose_ai_box.h"
+#include "chat_helpers/message_field.h"
 #include "core/mime_type.h"
 #include "data/data_ai_compose_tones.h"
 #include "data/data_premium_limits.h"
@@ -23,8 +24,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_chat_helpers.h"
 
-// XGram includes
-#include "xgram/xgram_settings.h"
+// AyuGram includes
+#include "ayu/ayu_settings.h"
 
 
 namespace Ui {
@@ -37,14 +38,19 @@ base::options::toggle HideAiButtonOption({
 	.description = "Hide the AI Tools button in message compose fields.",
 });
 
-bool HasEnoughLinesForAi(
+bool CanComposeWithAi(
 		not_null<Main::Session*> session,
 		not_null<Ui::InputField*> field) {
-	if (!XGramSettings::getInstance().showAiEditorButtonInMessageField()
-		|| HideAiButtonOption.value()
+	if (!AyuSettings::getInstance().showAiEditorButtonInMessageField()
 		|| session->data().aiComposeTones().list().empty()) {
 		return false;
 	}
+	return HasSendText(field);
+}
+
+bool HasEnoughLinesForAi(
+		not_null<Main::Session*> session,
+		not_null<Ui::InputField*> field) {
 	const auto &style = field->st().style;
 	const auto lineHeight = style.lineHeight
 		? style.lineHeight
@@ -56,16 +62,9 @@ bool HasEnoughLinesForAi(
 	if (contentHeight < (3 * lineHeight)) {
 		return false;
 	}
-	const auto &text = field->getLastText();
-	if (text.size() > Data::PremiumLimits(session).messageLengthCurrent()) {
-		return false;
-	}
-	for (const auto &ch : text) {
-		if (!Text::IsTrimmed(ch) && !Text::IsReplacedBySpace(ch)) {
-			return true;
-		}
-	}
-	return false;
+	const auto limit = Data::PremiumLimits(session).messageLengthCurrent();
+	return (field->getLastText().size() <= limit)
+		&& CanComposeWithAi(session, field);
 }
 
 bool HasEnoughLinesForExpand(not_null<Ui::InputField*> field) {
@@ -208,7 +207,8 @@ auto SetupCaptionAiButton(SetupCaptionAiButtonArgs &&args)
 		field->heightChanges() | rpl::to_empty,
 		field->changes() | rpl::to_empty,
 		field->shownValue() | rpl::to_empty,
-		XGramSettings::getInstance().showAiEditorButtonInMessageFieldChanges()
+		session->data().aiComposeTones().updated() | rpl::to_empty,
+		AyuSettings::getInstance().showAiEditorButtonInMessageFieldChanges()
 			| rpl::to_empty
 	) | rpl::on_next([=] {
 		updateVisibility();

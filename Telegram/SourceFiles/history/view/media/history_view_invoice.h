@@ -9,6 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "history/view/media/history_view_media.h"
 
+class QPainter;
+
 namespace Data {
 struct Invoice;
 } // namespace Data
@@ -27,7 +29,7 @@ public:
 		return _receiptMsgId;
 	}
 	QString getTitle() const {
-		return _title.toString();
+		return _title.toString({ 0, _titleTextLength });
 	}
 
 	bool aboveTextByDefault() const override {
@@ -37,14 +39,14 @@ public:
 		return false;
 	}
 
-	void draw(Painter &p, const PaintContext &context) const override;
+	void draw(QPainter &p, const PaintContext &context) const override;
 	TextState textState(QPoint point, StateRequest request) const override;
 
 	[[nodiscard]] TextSelection adjustSelection(
 		TextSelection selection,
 		TextSelectType type) const override;
 	uint16 fullSelectionLength() const override {
-		return _title.length() + _description.length();
+		return _titleTextLength + _descriptionTextLength;
 	}
 	bool hasTextForCopy() const override {
 		return false; // we do not add _title and _description in FullSelection text copy.
@@ -81,6 +83,7 @@ private:
 	QSize countCurrentSize(int newWidth) override;
 
 	void fillFromData(not_null<Data::Invoice*> invoice);
+	void assignBottomInfoSkipBlock();
 
 	TextSelection toDescriptionSelection(TextSelection selection) const;
 	TextSelection fromDescriptionSelection(TextSelection selection) const;
@@ -91,6 +94,9 @@ private:
 
 	int _titleHeight = 0;
 	int _descriptionHeight = 0;
+	uint16 _titleTextLength = 0;
+	uint16 _descriptionTextLength = 0;
+	bool _statusVisible = true;
 	Ui::Text::String _title;
 	Ui::Text::String _description;
 	Ui::Text::String _status;

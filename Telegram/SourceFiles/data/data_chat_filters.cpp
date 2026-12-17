@@ -8,25 +8,25 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_chat_filters.h"
 
 #include "api/api_text_entities.h"
-#include "history/history.h"
-#include "data/data_peer.h"
-#include "data/data_user.h"
-#include "data/data_chat.h"
+#include "apiwrap.h"
 #include "data/data_channel.h"
-#include "data/data_session.h"
+#include "data/data_chat.h"
 #include "data/data_folder.h"
 #include "data/data_histories.h"
+#include "data/data_peer.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
 #include "dialogs/dialogs_main_list.h"
 #include "history/history.h"
+#include "history/history.h"
 #include "history/history_unread_things.h"
-#include "ui/ui_utility.h"
-#include "ui/chat/more_chats_bar.h"
-#include "main/main_session.h"
 #include "main/main_app_config.h"
-#include "apiwrap.h"
+#include "main/main_session.h"
+#include "ui/chat/more_chats_bar.h"
+#include "ui/ui_utility.h"
 
-// XGram includes
-#include "xgram/xgram_settings.h"
+// AyuGram includes
+#include "ayu/ayu_settings.h"
 
 
 namespace Data {
@@ -328,6 +328,10 @@ bool ChatFilter::hasMyLinks() const {
 	return _flags & Flag::HasMyLinks;
 }
 
+bool ChatFilter::chosenChatsOnly() const {
+	return _never.empty() && !(_flags & Flag::RulesMask);
+}
+
 const base::flat_set<not_null<History*>> &ChatFilter::always() const {
 	return _always;
 }
@@ -397,7 +401,7 @@ ChatFilters::ChatFilters(not_null<Session*> owner)
 	_list.emplace_back();
 	crl::on_main(&owner->session(), [=] { load(); });
 
-	XGramSettings::getInstance().hideAllChatsFolderChanges()
+	AyuSettings::getInstance().hideAllChatsFolderChanges()
 	| rpl::on_next([=](bool hide) {
 		if (!_loaded) {
 			return;
@@ -406,7 +410,10 @@ ChatFilters::ChatFilters(not_null<Session*> owner)
 			if (_list.size() <= 1) {
 				return;
 			}
-			const auto it = ranges::find(_list, FilterId(0), &ChatFilter::id);
+			const auto it = ranges::find(
+				_list,
+				FilterId(0),
+				&ChatFilter::id);
 			if (it != end(_list)) {
 				_list.erase(it);
 				_listChanged.fire({});
@@ -515,14 +522,16 @@ void ChatFilters::requestToggleTags(bool value, Fn<void()> fail) {
 }
 
 void ChatFilters::received(const QVector<MTPDialogFilter> &list) {
-	// XGram hideAllChatsFolder
-	const auto &settings = XGramSettings::getInstance();
+	// AyuGram hideAllChatsFolder
+	const auto &settings = AyuSettings::getInstance();
 
 	auto position = 0;
 	auto changed = false;
 	for (const auto &filter : list) {
 		auto parsed = ChatFilter::FromTL(filter, _owner);
-		if (settings.hideAllChatsFolder() && parsed.id() == 0 && list.size() > 1) {
+		if (settings.hideAllChatsFolder()
+			&& parsed.id() == 0
+			&& list.size() > 1) {
 			continue;
 		}
 		const auto b = begin(_list) + position;
@@ -546,7 +555,8 @@ void ChatFilters::received(const QVector<MTPDialogFilter> &list) {
 		applyRemove(position);
 		changed = true;
 	}
-	if (!settings.hideAllChatsFolder() && !ranges::contains(begin(_list), end(_list), 0, &ChatFilter::id)) {
+	if (!settings.hideAllChatsFolder()
+		&& !ranges::contains(begin(_list), end(_list), 0, &ChatFilter::id)) {
 		_list.insert(begin(_list), ChatFilter());
 	}
 	if (changed || !_loaded || _reloading) {
@@ -557,8 +567,8 @@ void ChatFilters::received(const QVector<MTPDialogFilter> &list) {
 }
 
 void ChatFilters::apply(const MTPUpdate &update) {
-	// XGram hideAllChatsFolder
-	const auto &settings = XGramSettings::getInstance();
+	// AyuGram hideAllChatsFolder
+	const auto &settings = AyuSettings::getInstance();
 
 	update.match([&](const MTPDupdateDialogFilter &data) {
 		if (const auto filter = data.vfilter()) {
@@ -945,14 +955,15 @@ FilterId ChatFilters::defaultId() const {
 }
 
 FilterId ChatFilters::lookupId(int index) const {
-	// Expects(index >= 0 && index < _list.size());
 	if (!(index >= 0 && index < _list.size())) {
-		return FilterId(); // XGram: fix crash when using `hideAllChatsFolder`
+		return FilterId(); // AyuGram: fix crash when using `hideAllChatsFolder`
 	}
 
-	const auto &settings = XGramSettings::getInstance();
+	const auto &settings = AyuSettings::getInstance();
 
-	if (_owner->session().user()->isPremium() || !_list.front().id() || settings.hideAllChatsFolder()) {
+	if (_owner->session().user()->isPremium()
+		|| !_list.front().id()
+		|| settings.hideAllChatsFolder()) {
 		return _list[index].id();
 	}
 	const auto i = ranges::find(_list, FilterId(0), &ChatFilter::id);

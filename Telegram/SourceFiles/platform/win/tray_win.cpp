@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "storage/localstorage.h"
+#include "tray.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
 #include "ui/widgets/popup_menu.h"
@@ -26,13 +27,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <qpa/qplatformtheme.h>
 #include <private/qguiapplication_p.h>
 #include <private/qhighdpiscaling_p.h>
-#include <QSvgRenderer>
 #include <QBuffer>
+#include <QPainterPath>
 
-// XGram includes
-#include "xgram/xgram_settings.h"
-#include "xgram/ui/xgram_logo.h"
-#include "styles/style_xgram_icons.h"
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+#include "ayu/ui/ayu_logo.h"
+#include "styles/style_ayu_icons.h"
 
 
 namespace Platform {
@@ -64,31 +65,73 @@ bool DarkTasbarValueValid/* = false*/;
 	return (value == 0);
 }
 
-[[nodiscard]] QImage MonochromeIconFor(int size, bool darkMode) {
-	Expects(size > 0);
+[[nodiscard]] QImage RoosterWindowIcon(
+		int size,
+		std::optional<bool> darkMode) {
+	auto result = QImage(size, size, QImage::Format_ARGB32_Premultiplied);
+	result.fill(Qt::transparent);
+	auto rooster = AyuAssets::xgramRooster().scaled(
+		size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation
+	).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+	if (darkMode) {
+		auto p = QPainter(&rooster);
+		p.setCompositionMode(QPainter::CompositionMode_SourceIn);
+		p.fillRect(rooster.rect(), *darkMode ? QColor(255, 255, 255) : QColor(27, 35, 44));
+	}
+	{
+		auto p = QPainter(&result);
+		p.drawImage((size - rooster.width()) / 2,
+			(size - rooster.height()) / 2, rooster);
+	}
+	return result;
+}
 
-	static const auto Content = [&] {
-		auto f = QFile(u":/gui/icons/tray/monochrome.svg"_q);
-		return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
-	}();
-	static auto Mask = QImage();
-	static auto Size = 0;
-	if (Mask.isNull() || Size != size) {
-		Size = size;
-		Mask = QImage(size, size, QImage::Format_ARGB32_Premultiplied);
-		Mask.fill(Qt::transparent);
-		auto p = QPainter(&Mask);
-		QSvgRenderer(Content).render(&p, QRectF(0, 0, size, size));
+[[nodiscard]] QImage RoosterTrayIcon(
+		int size,
+		const std::optional<QColor> &badge) {
+	auto result = QImage(size, size, QImage::Format_ARGB32_Premultiplied);
+	result.fill(Qt::transparent);
+	{
+		auto p = QPainter(&result);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.scale(size / 16., size / 16.);
+
+		// Keep the crest, beak and eye readable at the tray's 16-pixel size.
+		const auto outline = QColor(29, 23, 31);
+		const auto light = QColor(251, 248, 250);
+		auto beak = QPainterPath(QPointF(5.3, 6.8));
+		beak.lineTo(1., 8.4);
+		beak.lineTo(2.6, 9.3);
+		beak.lineTo(5.2, 9.3);
+		beak.closeSubpath();
+
+		auto head = QPainterPath(QPointF(4.6, 7.2));
+		head.quadTo(4.6, 6.3, 5., 5.7);
+		head.cubicTo(2.8, 3.1, 3.8, 1.1, 5.4, 2.3);
+		head.quadTo(5.9, 2.6, 6.2, 3.3);
+		head.cubicTo(6., .2, 9.1, -.2, 9.3, 3.1);
+		head.cubicTo(11.1, .4, 13.6, 1.6, 11.7, 5.4);
+		head.cubicTo(13.2, 6.2, 14., 7.6, 14.4, 9.8);
+		head.cubicTo(11.8, 9.7, 10.1, 11.9, 9.9, 14.6);
+		head.cubicTo(7.3, 14.4, 5.8, 13.2, 5.4, 11.5);
+		head.cubicTo(3.5, 11.7, 3.3, 10., 4.3, 8.9);
+		head.closeSubpath();
+
+		const auto contour = QPen(outline, 1., Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+		p.strokePath(beak, contour);
+		p.fillPath(beak, QColor(255, 207, 72));
+		p.strokePath(head, contour);
+		p.fillPath(head, QColor(255, 65, 60));
+		p.setPen(Qt::NoPen);
+		p.setBrush(light);
+		p.drawEllipse(QPointF(7., 7.), 1.1, 1.1);
+		if (badge) {
+			p.setPen(QPen(light, .75));
+			p.setBrush(*badge);
+			p.drawEllipse(QPointF(13.45, 13.45), 1.65, 1.65);
+		}
 	}
-	static auto Colored = QImage();
-	static auto ColoredDark = QImage();
-	auto &use = darkMode ? ColoredDark : Colored;
-	if (use.size() != Mask.size()) {
-		const auto color = darkMode ? 255 : 0;
-		const auto alpha = darkMode ? 255 : 228;
-		use = style::colorizeImage(Mask, { color, color, color, alpha });
-	}
-	return use;
+	return result;
 }
 
 [[nodiscard]] QImage MonochromeWithDot(QImage image, style::color color) {
@@ -116,17 +159,17 @@ bool DarkTasbarValueValid/* = false*/;
 	static auto ScaledLogoDark = base::flat_map<int, QImage>();
 	static auto ScaledLogoLight = base::flat_map<int, QImage>();
 
-	static auto lastUsedIcon = XGramAssets::currentAppLogoName();
+	static auto lastUsedIcon = AyuAssets::currentAppLogoName();
 
-	if (lastUsedIcon != XGramAssets::currentAppLogoName()) {
-		lastUsedIcon = XGramAssets::currentAppLogoName();
+	if (lastUsedIcon != AyuAssets::currentAppLogoName()) {
+		lastUsedIcon = AyuAssets::currentAppLogoName();
 		ScaledLogo = base::flat_map<int, QImage>();
 		ScaledLogoNoMargin = base::flat_map<int, QImage>();
 		ScaledLogoDark = base::flat_map<int, QImage>();
 		ScaledLogoLight = base::flat_map<int, QImage>();
 	}
 
-	const auto &settings = XGramSettings::getInstance();
+	const auto &settings = AyuSettings::getInstance();
 	if (settings.hideNotificationBadge()) {
 		args.count = 0;
 	}
@@ -143,15 +186,12 @@ bool DarkTasbarValueValid/* = false*/;
 	auto result = [&] {
 		if (const auto it = scaled.find(args.size); it != scaled.end()) {
 			return it->second;
-		} else if (monochrome && darkMode) {
-			return MonochromeIconFor(args.size, *darkMode);
 		}
 		return scaled.emplace(
 			args.size,
-			(smallIcon
-				? Window::LogoNoMargin()
-				: Window::Logo()
-			).scaledToWidth(args.size, Qt::SmoothTransformation)
+			(smallIcon || (monochrome && darkMode))
+				? RoosterWindowIcon(args.size, monochrome ? darkMode : std::nullopt)
+				: Window::Logo().scaledToWidth(args.size, Qt::SmoothTransformation)
 		).first->second;
 	}();
 	if ((!monochrome || !darkMode) && supportMode) {
@@ -166,7 +206,7 @@ bool DarkTasbarValueValid/* = false*/;
 		return Window::WithSmallCounter(std::move(result), std::move(args));
 	}
 	QPainter p(&result);
-	PainterHighQualityEnabler hq(p); // XGram: fix for lq icons
+	auto hq = PainterHighQualityEnabler(p); // AyuGram: fix for lq icons
 	const auto half = args.size / 2;
 	args.size = half;
 	p.drawPixmap(
@@ -191,7 +231,6 @@ void Tray::createIcon() {
 		}
 		_icon->init();
 		updateIcon();
-		_icon->updateToolTip(AppName.utf16());
 
 		using Reason = QPlatformSystemTrayIcon::ActivationReason;
 		base::qt_signal_producer(
@@ -232,25 +271,17 @@ void Tray::updateIcon() {
 	if (!_icon) {
 		return;
 	}
-	const auto controller = Core::App().activePrimaryWindow();
-	const auto session = !controller
-		? nullptr
-		: !controller->sessionController()
-		? nullptr
-		: &controller->sessionController()->session();
-
-	// Force Qt to use right icon size, not the larger one.
+	const auto size = qMax(16, GetSystemMetrics(SM_CXSMICON));
+	const auto args = CounterLayerArgs(size, Core::App().unreadBadge(),
+		Core::App().unreadBadgeMuted());
+	const auto badge = (args.count && !AyuSettings::getInstance().hideNotificationBadge())
+		? std::make_optional(args.bg.value()->c)
+		: std::nullopt;
+	auto image = RoosterTrayIcon(size, badge);
 	QIcon forTrayIcon;
-	forTrayIcon.addPixmap(
-		Tray::IconWithCounter(
-			CounterLayerArgs(
-				GetSystemMetrics(SM_CXSMICON),
-				Core::App().unreadBadge(),
-				Core::App().unreadBadgeMuted()),
-			true,
-			Core::App().settings().trayIconMonochrome(),
-			session && session->supportMode()));
+	forTrayIcon.addPixmap(Ui::PixmapFromImage(std::move(image)));
 	_icon->updateIcon(forTrayIcon);
+	_icon->updateToolTip(Core::TrayIconToolTip());
 }
 
 void Tray::createMenu() {
@@ -464,7 +495,7 @@ QString Tray::GhostJumpListIconPath() {
 }
 
 bool HasMonochromeSetting() {
-	return IsDarkTaskbar().has_value();
+	return false;
 }
 
 std::optional<bool> IsDarkTaskbar() {

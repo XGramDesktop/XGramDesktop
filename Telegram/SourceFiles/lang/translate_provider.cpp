@@ -8,6 +8,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/translate_provider.h"
 
 #include "base/options.h"
+#include "core/application.h"
+#include "core/core_settings.h"
 #include "data/data_msg_id.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
@@ -16,9 +18,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/translate_url_provider.h"
 #include "platform/platform_translate_provider.h"
 
-// XGram includes
-#include "xgram/xgram_settings.h"
-#include "xgram/features/translator/xgram_translate_provider.h"
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+#include "ayu/features/translator/ayu_translate_provider.h"
 
 
 namespace {
@@ -31,7 +33,7 @@ base::options::option<QString> OptionTranslateUrlTemplate({
 });
 
 [[nodiscard]] TranslationProvider ResolveTranslateProvider() {
-	const auto provider = XGramSettings::getInstance().translationProvider();
+	const auto provider = AyuSettings::getInstance().translationProvider();
 	if ((provider == TranslationProvider::Native)
 		&& !Platform::IsTranslateProviderAvailable()) {
 		return TranslationProvider::Telegram;
@@ -54,7 +56,8 @@ std::unique_ptr<TranslateProvider> CreateTranslateProvider(
 	switch (provider) {
 	case TranslationProvider::Google:
 	case TranslationProvider::Yandex:
-		return CreateXGramTranslateProvider(session, provider);
+	case TranslationProvider::Microsoft:
+		return CreateAyuTranslateProvider(session, provider);
 	case TranslationProvider::Native:
 		if (auto native = Platform::CreateTranslateProvider()) {
 			return native;

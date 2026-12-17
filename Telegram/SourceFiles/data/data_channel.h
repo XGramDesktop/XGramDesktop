@@ -7,12 +7,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "data/data_peer.h"
-#include "data/data_pts_waiter.h"
-#include "data/data_location.h"
 #include "data/data_chat_participant_status.h"
 #include "data/data_community.h"
+#include "data/data_location.h"
+#include "data/data_peer.h"
 #include "data/data_peer_bot_commands.h"
+#include "data/data_pts_waiter.h"
 #include "data/data_user_names.h"
 
 class ChannelData;
@@ -89,8 +89,10 @@ enum class ChannelDataFlag : uint64 {
 	HasActiveVideoStream = (1ULL << 45),
 	Community = (1ULL << 46),
 	CommunityCollapsed = (1ULL << 47),
+	HasWelcomeMessages = (1ULL << 48),
+	InNews = (1ULL << 49),
 
-	XGramNoForwards = (1ULL << 63),
+	AyuNoForwards = (1ULL << 63),
 };
 inline constexpr bool is_flag_type(ChannelDataFlag) { return true; };
 using ChannelDataFlags = base::flags<ChannelDataFlag>;
@@ -261,6 +263,16 @@ public:
 	[[nodiscard]] bool amIn() const {
 		return !isForbidden() && !haveLeft() && !isCommunity();
 	}
+	[[nodiscard]] bool inNews() const {
+		return (flags() & Flag::InNews)
+			&& haveLeft()
+			&& isBroadcast()
+			&& !isForbidden()
+			&& !isCommunity();
+	}
+	[[nodiscard]] bool amParticipant() const {
+		return amIn() || inNews();
+	}
 	[[nodiscard]] bool addsSignature() const {
 		return flags() & Flag::Signatures;
 	}
@@ -297,11 +309,15 @@ public:
 	[[nodiscard]] bool starsPerMessageKnown() const {
 		return flags() & Flag::StarsPerMessageKnown;
 	}
+	[[nodiscard]] bool hasWelcomeMessages() const {
+		return flags() & Flag::HasWelcomeMessages;
+	}
 	[[nodiscard]] bool useSubsectionTabs() const;
 
 	[[nodiscard]] static ChatRestrictionsInfo KickedRestrictedRights(
 		not_null<PeerData*> participant);
-	static constexpr auto kRestrictUntilForever = TimeId(INT_MAX);
+	static constexpr auto kRestrictUntilForever
+		= std::numeric_limits<TimeId>::max();
 	[[nodiscard]] static bool IsRestrictedForever(TimeId until) {
 		return !until || (until == kRestrictUntilForever);
 	}
@@ -412,7 +428,7 @@ public:
 
 	// Like in ChatData.
 	[[nodiscard]] bool allowsForwarding() const;
-	[[nodiscard]] bool isXGramNoForwards() const;
+	[[nodiscard]] bool isAyuNoForwards() const;
 	[[nodiscard]] bool canEditInformation() const;
 	[[nodiscard]] bool canEditPermissions() const;
 	[[nodiscard]] bool canEditUsername() const;
@@ -623,8 +639,8 @@ private:
 	RestrictionFlags _defaultRestrictions;
 	AdminRightFlags _adminRights;
 	RestrictionFlags _restrictions;
-	TimeId _restrictedUntil;
-	TimeId _subscriptionUntilDate;
+	TimeId _restrictedUntil = 0;
+	TimeId _subscriptionUntilDate = 0;
 
 	std::vector<Data::UnavailableReason> _unavailableReasons;
 	std::unique_ptr<InvitePeek> _invitePeek;

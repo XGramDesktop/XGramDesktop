@@ -7,7 +7,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/sections/settings_information.h"
 
-#include "xgram/ui/settings/settings_xgram.h"
+#include "api/api_peer_photo.h"
+#include "api/api_user_names.h"
+#include "api/api_user_privacy.h"
+#include "apiwrap.h"
+#include "base/call_delayed.h"
+#include "base/random.h"
+#include "base/unixtime.h"
+#include "boxes/peers/edit_peer_color_box.h"
+#include "ayu/ui/account_hub.h"
+#include "ayu/ui/batch_actions.h"
+#include "ayu/ui/xgram_feature_text.h"
+
 #include "settings/sections/settings_main.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common_session.h"
@@ -23,6 +34,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/controls/button_context_menu.h"
 #include "ui/controls/userpic_button.h"
 #include "ui/new_badges.h"
 #include "ui/text/text_utilities.h"
@@ -30,58 +42,51 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/painter.h"
 #include "ui/vertical_list.h"
 #include "ui/unread_badge_paint.h"
-#include "ui/effects/round_checkbox.h"
 #include "ui/ui_utility.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "core/core_settings.h"
 #include "chat_helpers/emoji_suggestions_widget.h"
 #include "boxes/add_contact_box.h"
-#include "boxes/abstract_box.h"
 #include "boxes/premium_limits_box.h"
 #include "boxes/username_box.h"
-#include "boxes/peers/edit_peer_color_box.h"
 #include "data/business/data_business_chatbots.h"
-#include "data/data_session.h"
-#include "data/data_user.h"
-#include "data/data_peer_values.h"
 #include "data/data_changes.h"
 #include "data/data_channel.h"
-#include "data/data_folder.h"
+#include "data/data_peer_values.h"
 #include "data/data_premium_limits.h"
-#include "dialogs/dialogs_list.h"
-#include "dialogs/dialogs_widget.h"
-#include "history/history.h"
-#include "info/profile/info_profile_values.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
 #include "info/profile/info_profile_badge.h"
 #include "info/profile/info_profile_phone_menu.h"
+#include "info/profile/info_profile_values.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
-#include "main/main_session.h"
 #include "main/main_domain.h"
+#include "main/main_session.h"
+#include "main/main_session_settings.h"
+#include "menu/menu_mark_as_read.h"
 #include "mtproto/mtproto_dc_options.h"
-#include "window/window_session_controller.h"
+#include "window/notifications_manager.h"
 #include "window/window_controller.h"
+#include "window/window_logout_box.h"
 #include "window/window_peer_menu.h"
-#include "apiwrap.h"
-#include "api/api_peer_photo.h"
-#include "api/api_user_names.h"
-#include "api/api_user_privacy.h"
-#include "base/call_delayed.h"
-#include "base/options.h"
-#include "base/unixtime.h"
-#include "base/random.h"
+#include "window/window_session_controller.h"
+
 #include "styles/style_chat.h" // popupMenuExpandedSeparator
-#include "styles/style_dialogs.h" // dialogsPremiumIcon
-#include "styles/style_layers.h"
-#include "styles/style_settings.h"
+#include "styles/style_dialogs.h"
 #include "styles/style_menu_icons.h"
+#include "styles/style_settings.h"
 #include "styles/style_window.h"
 
-#include <QtGui/QGuiApplication>
 #include <QtCore/QBuffer>
+#include <QtGui/QGuiApplication>
 
-#include <unordered_set>
+// AyuGram includes
+#include "ayu/ui/ayu_userpic.h"
+#include "ayu/utils/telegram_helpers.h"
+#include "styles/style_info.h"
+
 
 namespace Settings {
 namespace {
@@ -103,7 +108,7 @@ struct InformationHighlightTargets {
 };
 
 constexpr auto kSaveBioTimeout = 1000;
-constexpr auto kPlayStatusLimit = 2;
+constexpr auto kPlayStatusLimit = 12;
 
 class ComposedBadge final : public Ui::RpWidget {
 public:
@@ -119,9 +124,11 @@ private:
 	rpl::variable<QString> _text;
 	rpl::event_stream<int> _unreadWidth;
 	rpl::event_stream<int> _premiumWidth;
+	rpl::event_stream<int> _exteraWidth;
 
 	QPointer<Ui::RpWidget> _unread;
 	Info::Profile::Badge _badge;
+	Info::Profile::Badge _exteraBadge;
 
 };
 
@@ -140,16 +147,27 @@ ComposedBadge::ComposedBadge(
 		session,
 		Info::Profile::BadgeContentForPeer(session->user()),
 		nullptr,
-		std::move(animationPaused),
+		animationPaused,
 		kPlayStatusLimit,
-		Info::Profile::BadgeType::Premium) {
+		Info::Profile::BadgeType::Premium)
+, _exteraBadge(
+		this,
+		st::infoPeerBadge,
+		session,
+		ExteraBadgeTypeFromPeer(session->user()),
+		nullptr,
+		std::move(animationPaused),
+		0,
+		(Info::Profile::BadgeType::Extera
+			| Info::Profile::BadgeType::ExteraSupporter
+			| Info::Profile::BadgeType::ExteraCustom)) {
 	if (hasUnread) {
 		_unread = Badge::CreateUnread(this, rpl::single(
 			rpl::empty
 		) | rpl::then(
 			session->data().unreadBadgeChanges()
 		) | rpl::map([=] {
-			auto &owner = session->data();
+			const auto &owner = session->data();
 			return Badge::UnreadBadge{
 				owner.unreadWithMentionsBadge(),
 				owner.unreadWithMentionsBadgeMuted(),
@@ -173,6 +191,30 @@ ComposedBadge::ComposedBadge(
 		}
 	}, lifetime());
 
+	_exteraBadge.updated(
+	) | rpl::on_next([=] {
+		if (const auto widget = _exteraBadge.widget()) {
+			widget->widthValue(
+			) | rpl::start_to_stream(_exteraWidth, widget->lifetime());
+		} else {
+			_exteraWidth.fire(0);
+		}
+	}, lifetime());
+
+	const auto mute = Ui::CreateChild<Ui::RpWidget>(this);
+	mute->resize(st::settingsAccountNotificationsMuted.size());
+	mute->setAttribute(Qt::WA_TransparentForMouseEvents);
+	mute->paintOn([=](QPainter &p) {
+		st::settingsAccountNotificationsMuted.paintInCenter(p, mute->rect());
+	});
+	auto showMute = rpl::single(rpl::empty) | rpl::then(
+		Core::App().unreadBadgeChanges()
+	) | rpl::map([=] {
+		const auto &app = Core::App();
+		const auto &notifications = app.notifications();
+		return !notifications.accountSelected(session)
+			&& notifications.otherAccountSelected(session);
+	});
 	auto textWidth = _text.value() | rpl::map([=] {
 		return button->fullTextWidth();
 	});
@@ -181,11 +223,17 @@ ComposedBadge::ComposedBadge(
 		_premiumWidth.events_starting_with(_badge.widget()
 			? _badge.widget()->width()
 			: 0),
+		_exteraWidth.events_starting_with(_exteraBadge.widget()
+			? _exteraBadge.widget()->width()
+			: 0),
+		std::move(showMute),
 		std::move(textWidth),
 		button->sizeValue()
 	) | rpl::on_next([=](
 			int unreadWidth,
 			int premiumWidth,
+			int exteraWidth,
+			bool showMute,
 			int textWidth,
 			const QSize &buttonSize) {
 		const auto &st = button->st();
@@ -193,7 +241,15 @@ ComposedBadge::ComposedBadge(
 		const auto textRightPosition = st.padding.left()
 			+ textWidth
 			+ skip;
-		const auto minWidth = unreadWidth + premiumWidth + skip;
+		const auto exteraGap = exteraWidth
+			? st::infoVerifiedCheckPosition.x()
+			: 0;
+		const auto badgesWidth = premiumWidth + exteraGap + exteraWidth;
+		const auto muteLeft = badgesWidth + (badgesWidth ? skip : 0);
+		const auto minWidth = unreadWidth
+			+ (showMute ? muteLeft : badgesWidth)
+			+ skip
+			+ (showMute ? mute->width() : 0);
 		const auto maxTextWidth = buttonSize.width()
 			- minWidth
 			- st.padding.right();
@@ -204,8 +260,14 @@ ComposedBadge::ComposedBadge(
 			buttonSize.width() - st.padding.right() - finalTextRight,
 			buttonSize.height());
 
+		mute->setVisible(showMute);
+		mute->moveToLeft(muteLeft, (height() - mute->height()) / 2);
 		_badge.move(
 			0,
+			st.padding.top(),
+			buttonSize.height() - st.padding.top());
+		_exteraBadge.move(
+			premiumWidth + exteraGap,
 			st.padding.top(),
 			buttonSize.height() - st.padding.top());
 		if (_unread) {
@@ -229,37 +291,33 @@ private:
 	void setup();
 
 	[[nodiscard]] not_null<Ui::SlideWrap<Ui::SettingsButton>*> setupAdd();
-	[[nodiscard]] not_null<Ui::SlideWrap<Ui::SettingsButton>*> setupHub();
-	[[nodiscard]] not_null<Ui::SlideWrap<Ui::SettingsButton>*> setupBulkLogout();
-	[[nodiscard]] not_null<Ui::SlideWrap<Ui::SettingsButton>*> setupCancelBulkLogout();
-	void startLogoutSelection(not_null<::Main::Account*> account);
-	void toggleLogoutSelection(not_null<::Main::Account*> account);
-	void finishLogoutSelection();
-	void updateLogoutSelectionUi();
 	void rebuild();
+	void setLogoutMode(bool enabled);
+	void setLogoutSelected(uint64 id, bool selected);
 
 	const not_null<Window::SessionController*> _controller;
 	const not_null<Ui::VerticalLayout*> _outer;
 	int _outerIndex = 0;
 
 	Ui::SlideWrap<Ui::SettingsButton> *_accountHub = nullptr;
-	Ui::SlideWrap<Ui::SettingsButton> *_bulkLogout = nullptr;
-	Ui::SlideWrap<Ui::SettingsButton> *_cancelBulkLogout = nullptr;
 	Ui::SlideWrap<Ui::SettingsButton> *_addAccount = nullptr;
+	Ui::SlideWrap<Ui::SettingsButton> *_logoutSelectedButton = nullptr;
+	Ui::SlideWrap<Ui::SettingsButton> *_cancelLogoutButton = nullptr;
 	base::flat_map<
 		not_null<::Main::Account*>,
 		base::unique_qptr<Ui::SettingsButton>> _watched;
 
 	base::unique_qptr<Ui::PopupMenu> _contextMenu;
 	std::unique_ptr<Ui::VerticalLayoutReorder> _reorder;
+	XGram::SelectionDrag *_accountDrag = nullptr;
 	int _reordering = 0;
+	bool _logoutMode = false;
+	base::flat_set<uint64> _logoutSelected;
+	rpl::event_stream<> _logoutSelectionChanges;
 
 	rpl::event_stream<> _closeRequests;
 
 	base::binary_guard _accountSwitchGuard;
-	bool _logoutSelectionMode = false;
-	base::flat_set<not_null<::Main::Account*>> _selectedLogout;
-	rpl::event_stream<> _logoutSelectionChanges;
 
 };
 
@@ -289,6 +347,7 @@ void SetupPhoto(
 		not_null<Window::SessionController*> controller,
 		not_null<UserData*> self,
 		InformationHighlightTargets *targets) {
+	Ui::AddSkip(container); // fix avatar cutting on top
 	const auto wrap = container->add(object_ptr<Ui::FixedHeightWidget>(
 		container,
 		st::settingsInfoPhotoHeight));
@@ -305,6 +364,7 @@ void SetupPhoto(
 		targets->uploadPhoto = upload;
 	}
 
+	upload->setVideoAllowed(true);
 	upload->chosenImages(
 	) | rpl::on_next([=](Ui::UserpicButton::ChosenImage &&chosen) {
 		auto &image = chosen.image;
@@ -314,9 +374,10 @@ void SetupPhoto(
 		self->session().api().peerPhoto().upload(
 			self,
 			{
-				std::move(image),
-				chosen.markup.documentId,
-				chosen.markup.colors,
+				.image = std::move(image),
+				.markupDocumentId = chosen.markup.documentId,
+				.markupColors = chosen.markup.colors,
+				.video = std::move(chosen.video),
 			});
 		if (!isMarkup) {
 			photo->showUploadProgress();
@@ -515,10 +576,9 @@ void SetupChatAutomation(
 	});
 
 	const auto &st = st::settingsButton;
-	auto title = tr::lng_settings_chat_automation_label();
 	const auto button = AddButtonWithLabel(
 		container,
-		rpl::duplicate(title),
+		tr::lng_settings_chat_automation_label(),
 		std::move(label),
 		st,
 		{ &st::settingsIconChatAutomation });
@@ -526,32 +586,6 @@ void SetupChatAutomation(
 	button->setClickedCallback([=] {
 		controller->showSettings(Settings::ChatbotsId());
 	});
-
-	{
-		const auto badge = Ui::NewBadge::CreateNewBadge(
-			button,
-			tr::lng_premium_summary_new_badge()).get();
-		rpl::combine(
-			std::move(title),
-			button->widthValue()
-		) | rpl::on_next([=, &st](
-				const QString &text,
-				int width) {
-			const auto space = st.style.font->spacew;
-			const auto left = st.padding.left()
-				+ st.style.font->width(text)
-				+ space;
-			const auto available = width - left - st.padding.right();
-			badge->setVisible(available >= badge->width());
-			if (!badge->isHidden()) {
-				const auto top = st.padding.top()
-					+ st.style.font->ascent
-					- st::settingsPremiumNewBadge.style.font->ascent
-					- st::settingsPremiumNewBadgePadding.top();
-				badge->moveToLeft(left, top, width);
-			}
-		}, badge->lifetime());
-	}
 
 	if (targets) {
 		targets->chatAutomation = button;
@@ -628,10 +662,9 @@ void SetupRows(
 		targets->name = nameButton;
 	}
 
-	const auto showChangePhone = [=] {
-		controller->show(
-			Ui::MakeInformBox(tr::lng_change_phone_error()));
-		controller->window().activate();
+	const auto copyPhone = [=] {
+		QGuiApplication::clipboard()->setText(self->phone());
+		controller->showToast(tr::lng_text_copied(tr::now), 500);
 	};
 	const auto phoneButton = AddRow(
 		container,
@@ -640,7 +673,7 @@ void SetupRows(
 			self,
 			Info::Profile::PhoneValue(self)),
 		tr::lng_profile_copy_phone(tr::now),
-		showChangePhone,
+		copyPhone,
 		{ &st::menuIconPhone },
 		true,
 		[=](not_null<Ui::PopupMenu*> menu) {
@@ -849,11 +882,9 @@ void SetupAccountsWrap(
 		not_null<::Main::Account*> account,
 		Fn<void(Qt::KeyboardModifiers)> callback,
 		bool locked,
-		Fn<bool()> selectionMode,
-		Fn<bool()> selected,
-		Fn<void()> toggleSelected,
-		Fn<void()> startSelection,
-		rpl::producer<> selectionChanges) {
+		Fn<void()> startLogoutSelection,
+		Fn<bool()> logoutMode,
+		rpl::producer<bool> logoutSelected) {
 	const auto active = (account == &window->session().account());
 	const auto session = &account->session();
 	const auto user = session->user();
@@ -894,26 +925,10 @@ void SetupAccountsWrap(
 
 		Ui::RpWidget userpic;
 		Ui::PeerUserpicView view;
-		std::unique_ptr<Ui::RoundImageCheckbox> checkbox;
-		base::unique_qptr<Ui::PopupMenu> menu;
+		Ui::Animations::Simple selection;
+		bool selected = false;
 	};
 	const auto state = raw->lifetime().make_state<State>(raw);
-	state->checkbox = std::make_unique<Ui::RoundImageCheckbox>(
-		st::windowFilterSmallItem.checkbox,
-		[=] { state->userpic.update(); },
-		[=](Painter &p, int x, int y, int outerWidth, int size) {
-			user->paintUserpicLeft(
-				p,
-				state->view,
-				x,
-				y,
-				outerWidth,
-				size);
-		});
-	std::move(selectionChanges) | rpl::on_next([=] {
-		state->checkbox->setChecked(selected());
-		state->userpic.update();
-	}, raw->lifetime());
 
 	const auto userpicSkip = 2 * st::mainMenuAccountLine + st::lineWidth;
 	const auto userpicSize = st::mainMenuAccountSize
@@ -925,26 +940,30 @@ void SetupAccountsWrap(
 		const auto top = (height - userpicSize) / 2;
 		state->userpic.setGeometry(left, top, userpicSize, userpicSize);
 	}, state->userpic.lifetime());
+	std::move(logoutSelected) | rpl::on_next([=](bool selected) {
+		if (state->selected == selected) {
+			state->userpic.update();
+			return;
+		}
+		const auto from = state->selection.value(state->selected ? 1. : 0.);
+		state->selected = selected;
+		state->selection.start(
+			[=] { state->userpic.update(); },
+			from, selected ? 1. : 0., crl::time(170), anim::easeOutCubic);
+	}, state->userpic.lifetime());
 
 	state->userpic.paintRequest(
 	) | rpl::on_next([=] {
-		auto p = Painter(&state->userpic);
+		auto p = QPainter(&state->userpic);
 		const auto size = st::mainMenuAccountSize;
 		const auto line = st::mainMenuAccountLine;
 		const auto skip = 2 * line + st::lineWidth;
 		const auto full = size + skip * 2;
-		if (selectionMode()) {
-			const auto checkboxSize = 2
-				* st::windowFilterSmallItem.checkbox.imageRadius;
-			state->checkbox->paint(
-				p,
-				(full - checkboxSize) / 2,
-				(full - checkboxSize) / 2,
-				full);
-		} else {
-			user->paintUserpicLeft(p, state->view, skip, skip, full, size);
-		}
-		if (active && !selectionMode()) {
+		user->paintUserpicLeft(p, state->view, skip, skip, full, size);
+		const auto shown = state->selection.value(state->selected ? 1. : 0.);
+		if (shown > 0.) {
+			XGram::PaintSelectionRing(p, QRectF(skip, skip, size, size), shown);
+		} else if (active && !logoutMode()) {
 			const auto shift = st::lineWidth + (line * 0.5);
 			const auto diameter = full - 2 * shift;
 			const auto rect = QRectF(shift, shift, diameter, diameter);
@@ -953,7 +972,7 @@ void SetupAccountsWrap(
 			pen.setWidthF(line);
 			p.setPen(pen);
 			p.setBrush(Qt::NoBrush);
-			p.drawEllipse(rect);
+			AyuUserpic::PaintShape(p, rect);
 		}
 	}, state->userpic.lifetime());
 
@@ -961,27 +980,18 @@ void SetupAccountsWrap(
 	raw->clicks(
 	) | rpl::on_next([=](Qt::MouseButton which) {
 		if (which == Qt::LeftButton) {
-			if (selectionMode()) {
-				toggleSelected();
-				return;
-			}
 			callback(raw->clickModifiers());
-			return;
 		} else if (which == Qt::MiddleButton) {
 			callback(Qt::ControlModifier);
-			return;
-		} else if (which != Qt::RightButton) {
-			return;
 		}
-		if (state->menu) {
-			return;
-		}
+	}, raw->lifetime());
+
+	Ui::SetupButtonContextMenu(
+		raw,
+		&st::popupMenuExpandedSeparator,
+		[=](not_null<Ui::PopupMenu*> menu) {
 		const auto isActive = session == &window->session();
-		state->menu = base::make_unique_q<Ui::PopupMenu>(
-			raw,
-			st::popupMenuExpandedSeparator);
-		const auto addAction = Ui::Menu::CreateAddActionCallback(
-			state->menu);
+		const auto addAction = Ui::Menu::CreateAddActionCallback(menu);
 		if (!isActive) {
 			addAction(tr::lng_context_new_window(tr::now), [=] {
 				Ui::PreventDelayedActivation();
@@ -990,6 +1000,20 @@ void SetupAccountsWrap(
 			Window::AddSeparatorAndShiftUp(addAction);
 		}
 
+		auto &notifications = Core::App().notifications();
+		const auto enabled = notifications.accountSelected(session);
+		const auto label = (!enabled
+			? tr::lng_enable_notifications_from_tray
+			: notifications.otherAccountSelected(session)
+			? tr::lng_disable_notifications_from_tray
+			: tr::lng_settings_switch_notify_active_only)(tr::now);
+		addAction(
+			label,
+			crl::guard(session, [=] {
+				Core::App().notifications().selectAccounts(session, !enabled);
+			}),
+			enabled ? &st::menuIconMute : &st::menuIconUnmute);
+
 		addAction(tr::lng_profile_copy_phone(tr::now), [=] {
 			Info::Profile::CopyPhoneToClipboard(
 				Info::Profile::PhoneValue(session->user()));
@@ -997,35 +1021,24 @@ void SetupAccountsWrap(
 
 		if (!locked) {
 			addAction(
-				tr::xgram_AccountHubSelectLogout(tr::now),
-				startSelection,
+				XGram::FeatureText(u"Select accounts to log out"_q, u"Выбрать аккаунты для выхода"_q),
+				std::move(startLogoutSelection),
 				&st::menuIconSelect);
 			if (!isActive) {
 				addAction(tr::lng_menu_activate(tr::now), [=] {
 					callback({});
 				}, &st::menuIconProfile);
 			}
-			Window::MenuAddMarkAsReadAllChatsAction(
+			MarkAsReadMenu::AddAllChatsAction(
 				session,
 				window->uiShow(),
 				addAction);
 		}
 
 		if (!isActive) {
-			auto logoutCallback = [=] {
-				const auto callback = [=](Fn<void()> &&close) {
-					close();
-					Core::App().logoutWithChecks(&session->account());
-				};
-				window->show(
-					Ui::MakeConfirmBox({
-						.text = tr::lng_sure_logout(),
-						.confirmed = crl::guard(session, callback),
-						.confirmText = tr::lng_settings_logout(),
-						.confirmStyle = &st::attentionBoxButton,
-					}),
-					Ui::LayerOption::CloseOther);
-			};
+			auto logoutCallback = crl::guard(session, [=] {
+				Window::ShowLogoutOptions(&window->window(), session);
+			});
 			addAction({
 				.text = tr::lng_settings_logout(tr::now),
 				.handler = std::move(logoutCallback),
@@ -1033,94 +1046,9 @@ void SetupAccountsWrap(
 				.isAttention = true,
 			});
 		}
-		state->menu->popup(QCursor::pos());
-	}, raw->lifetime());
+	});
 
 	return result;
-}
-
-void OpenAccountHubChat(
-		not_null<Ui::GenericBox*> box,
-		not_null<::Main::Account*> account,
-		PeerId peerId) {
-	box->closeBox();
-	Core::App().domain().maybeActivate(account);
-	base::call_delayed(st::defaultRippleAnimation.hideDuration, [=] {
-		const auto window = Core::App().activeWindow();
-		const auto target = window ? window->sessionController() : nullptr;
-		if (target && (&target->session().account() == account.get())) {
-			target->showPeerHistory(peerId);
-		}
-	});
-}
-
-void ShowAccountHubChatsBox(
-		not_null<Window::SessionController*> controller) {
-	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(rpl::single(u"XGram Hub"_q));
-		box->setWidth(st::boxWideWidth);
-		const auto content = box->verticalLayout();
-		auto normal = std::vector<std::tuple<
-			not_null<::Main::Account*>,
-			PeerId,
-			QString>>();
-		auto archived = decltype(normal)();
-
-		for (const auto &account : Core::App().domain().orderedAccounts()) {
-			if (!account->sessionExists()) {
-				continue;
-			}
-			const auto append = [&](auto chats, auto &to) {
-				auto peerIds = std::unordered_set<uint64>();
-				for (const auto &row : chats->all()) {
-					const auto history = row->history();
-					if (!history
-						|| !peerIds.emplace(history->peer->id.value).second) {
-						continue;
-					}
-					to.emplace_back(
-						account,
-						history->peer->id,
-						account->session().user()->shortName()
-							+ QStringLiteral("  ·  ")
-							+ history->peer->name());
-				}
-			};
-			append(account->session().data().chatsList()->indexed(), normal);
-			if (const auto archive = account->session().data().folderLoaded(
-					Data::Folder::kId)) {
-				append(archive->chatsList()->indexed(), archived);
-			}
-		}
-
-		const auto addRows = [&](const auto &rows) {
-			for (const auto &[account, peerId, label] : rows) {
-				const auto button = AddButtonWithIcon(
-					content,
-					rpl::single(label),
-					st::settingsButton,
-					{ &st::menuIconChatBubble });
-				button->setClickedCallback([=] {
-					OpenAccountHubChat(box, account, peerId);
-				});
-			}
-		};
-
-		if (normal.empty() && archived.empty()) {
-			box->addRow(object_ptr<Ui::FlatLabel>(
-				box,
-				tr::xgram_AccountHubEmpty(tr::now),
-				st::boxLabel), st::boxPadding);
-		} else {
-			addRows(normal);
-			if (!archived.empty()) {
-				Ui::AddSkip(content);
-				Ui::AddDividerText(content, tr::lng_archived_name());
-				addRows(archived);
-			}
-		}
-		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	}));
 }
 
 AccountsList::AccountsList(
@@ -1141,13 +1069,66 @@ Ui::RpWidget *AccountsList::addAccountButton() const {
 }
 
 void AccountsList::setup() {
-	_accountHub = setupHub();
+	_accountHub = _outer->add(object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
+		_outer.get(),
+		CreateButtonWithIcon(
+			_outer.get(),
+			rpl::single(XGram::FeatureText(u"Account Hub"_q, u"Хаб аккаунтов"_q)),
+			st::mainMenuAddAccountButton,
+			{ &st::menuIconChats, IconType::Round, &st::windowBgActive })))
+		->setDuration(0);
+	const auto hubButton = _accountHub->entity();
+	hubButton->setClickedCallback([=] {
+		_closeRequests.fire({});
+		XGram::SetAccountHubShown(true);
+	});
+	Badge::AddUnread(hubButton, rpl::single(rpl::empty) | rpl::then(
+		Core::App().domain().unreadBadgeChanges()
+	) | rpl::map([] {
+		const auto &domain = Core::App().domain();
+		return Badge::UnreadBadge{ domain.unreadBadge(), domain.unreadBadgeMuted() };
+	}));
 	_outerIndex = _outer->count();
-	_bulkLogout = setupBulkLogout();
-	_cancelBulkLogout = setupCancelBulkLogout();
 	_addAccount = setupAdd();
-	_bulkLogout->hide(anim::type::instant);
-	_cancelBulkLogout->hide(anim::type::instant);
+	const auto addSelectionAction = [=](
+			QString text,
+			const style::icon &icon,
+			Fn<void()> handler) {
+		const auto button = _outer->add(object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
+			_outer.get(),
+			CreateButtonWithIcon(_outer.get(), rpl::single(std::move(text)),
+				st::mainMenuAddAccountButton, { &icon })));
+		button->entity()->setClickedCallback(std::move(handler));
+		button->hide(anim::type::instant);
+		return button;
+	};
+	_logoutSelectedButton = addSelectionAction(XGram::FeatureText(
+		u"Log out selected"_q, u"Выйти из выбранных"_q), st::menuIconLeave, [=] {
+		if (!_logoutSelected.empty()) {
+			XGram::ConfirmAccountLogout(
+				_controller,
+				{ _logoutSelected.begin(), _logoutSelected.end() },
+				crl::guard(_outer, [=] { setLogoutMode(false); }));
+		}
+	});
+	_cancelLogoutButton = addSelectionAction(XGram::FeatureText(
+		u"Done"_q, u"Готово"_q), st::menuIconSelect,
+		[=] { setLogoutMode(false); });
+	_accountDrag = new XGram::SelectionDrag(
+		_outer,
+		[=](QPoint position) -> uint64 {
+			for (const auto &[account, button] : _watched) {
+				if (button && button->visibleRegion().contains(
+					button->mapFromGlobal(position))) {
+					const auto session = account->maybeSession();
+					return session ? session->uniqueId() : 0;
+				}
+			}
+			return 0;
+		},
+		[=] { return _logoutMode; },
+		[=](uint64 id) { return _logoutSelected.contains(id); },
+		[=](uint64 id, bool selected) { setLogoutSelected(id, selected); });
 
 	rpl::single(rpl::empty) | rpl::then(
 		Core::App().domain().accountsChanges()
@@ -1186,147 +1167,6 @@ void AccountsList::setup() {
 		}
 		rebuild();
 	}, _outer->lifetime());
-}
-
-not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupHub() {
-	const auto result = _outer->add(
-		object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
-			_outer.get(),
-			CreateButtonWithIcon(
-				_outer.get(),
-				rpl::single(u"XGram Hub"_q),
-				st::mainMenuAddAccountButton,
-				{
-					&st::menuIconChats,
-					IconType::Round,
-					&st::windowBgActive
-				})))->setDuration(0);
-	const auto button = result->entity();
-	button->setClickedCallback([=] {
-		Dialogs::ShowAccountHub();
-		_closeRequests.fire({});
-	});
-	Badge::AddUnread(button, rpl::single(rpl::empty) | rpl::then(
-		Core::App().unreadBadgeChanges()
-	) | rpl::map([] {
-		auto result = Badge::UnreadBadge{ 0, true };
-		for (const auto &account : Core::App().domain().orderedAccounts()) {
-			if (!account->sessionExists()) {
-				continue;
-			}
-			const auto &data = account->session().data();
-			result.count += data.unreadWithMentionsBadge();
-			result.muted = result.muted
-				&& data.unreadWithMentionsBadgeMuted();
-		}
-		return result;
-	}));
-	return result;
-}
-
-not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupBulkLogout() {
-	auto text = _logoutSelectionChanges.events_starting_with(
-		{}
-	) | rpl::map([=] {
-		return tr::xgram_AccountHubLogoutAction(tr::now)
-			+ u" ("_q
-			+ QString::number(_selectedLogout.size())
-			+ u")"_q;
-	});
-	const auto result = _outer->add(
-		object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
-			_outer.get(),
-			CreateButtonWithIcon(
-				_outer.get(),
-				std::move(text),
-				st::mainMenuAddAccountButton,
-				{ &st::menuIconLeaveAttention })))->setDuration(0);
-	result->entity()->setClickedCallback([=] {
-		if (_selectedLogout.empty()) {
-			return;
-		}
-		auto selected = std::vector<not_null<::Main::Account*>>(
-			_selectedLogout.begin(),
-			_selectedLogout.end());
-		_controller->show(Ui::MakeConfirmBox({
-			.text = tr::xgram_AccountHubLogoutConfirm(),
-			.confirmed = [=](Fn<void()> &&close) {
-				close();
-				finishLogoutSelection();
-				_closeRequests.fire({});
-				Dialogs::HideAccountHub();
-				const auto active = &_controller->session().account();
-				for (const auto account : selected) {
-					if (account != active && account->sessionExists()) {
-						Core::App().logoutWithChecks(account);
-					}
-				}
-				if (ranges::any_of(selected, [=](const auto account) {
-					return account.get() == active;
-				})
-					&& active->sessionExists()) {
-					Core::App().logoutWithChecks(active);
-				}
-			},
-			.confirmText = tr::xgram_AccountHubLogoutAction(),
-			.confirmStyle = &st::attentionBoxButton,
-		}));
-	});
-	return result;
-}
-
-not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupCancelBulkLogout() {
-	const auto result = _outer->add(
-		object_ptr<Ui::SlideWrap<Ui::SettingsButton>>(
-			_outer.get(),
-			CreateButtonWithIcon(
-				_outer.get(),
-				tr::lng_cancel(),
-				st::mainMenuAddAccountButton,
-				{ &st::menuIconCancel })))->setDuration(0);
-	result->entity()->setClickedCallback([=] {
-		finishLogoutSelection();
-	});
-	return result;
-}
-
-void AccountsList::startLogoutSelection(
-		not_null<::Main::Account*> account) {
-	_logoutSelectionMode = true;
-	_selectedLogout.emplace(account);
-	updateLogoutSelectionUi();
-}
-
-void AccountsList::toggleLogoutSelection(
-		not_null<::Main::Account*> account) {
-	if (!_selectedLogout.erase(account)) {
-		_selectedLogout.emplace(account);
-	}
-	updateLogoutSelectionUi();
-}
-
-void AccountsList::finishLogoutSelection() {
-	_logoutSelectionMode = false;
-	_selectedLogout.clear();
-	updateLogoutSelectionUi();
-}
-
-void AccountsList::updateLogoutSelectionUi() {
-	const auto selected = int(_selectedLogout.size());
-	const auto authed = Core::App().domain().accountsAuthedCount();
-	_bulkLogout->toggle(
-		_logoutSelectionMode && selected > 0,
-		anim::type::instant);
-	_cancelBulkLogout->toggle(_logoutSelectionMode, anim::type::instant);
-	_accountHub->toggle(
-		!_logoutSelectionMode && authed > 1,
-		anim::type::instant);
-	_addAccount->toggle(
-		!_logoutSelectionMode
-			&& (Core::App().domain().accounts().size()
-				< ::Main::Domain::kPremiumMaxAccounts),
-		anim::type::instant);
-	_logoutSelectionChanges.fire({});
 }
 
 
@@ -1402,6 +1242,34 @@ not_null<Ui::SlideWrap<Ui::SettingsButton>*> AccountsList::setupAdd() {
 	return result;
 }
 
+void AccountsList::setLogoutMode(bool enabled) {
+	if (_logoutMode == enabled) {
+		return;
+	}
+	_logoutMode = enabled;
+	if (enabled) {
+		_reorder->cancel();
+	} else {
+		_logoutSelected.clear();
+		_reorder->start();
+	}
+	_cancelLogoutButton->toggle(enabled, anim::type::normal);
+	_logoutSelectedButton->toggle(
+		enabled && !_logoutSelected.empty(), anim::type::normal);
+	_logoutSelectionChanges.fire({});
+}
+
+void AccountsList::setLogoutSelected(uint64 id, bool selected) {
+	const auto changed = selected
+		? _logoutSelected.emplace(id).second
+		: _logoutSelected.remove(id);
+	if (changed) {
+		_logoutSelectedButton->toggle(_logoutMode && !_logoutSelected.empty(),
+			anim::type::normal);
+		_logoutSelectionChanges.fire({});
+	}
+}
+
 void AccountsList::rebuild() {
 	const auto inner = _outer->insert(
 		_outerIndex,
@@ -1444,11 +1312,16 @@ void AccountsList::rebuild() {
 			button = nullptr;
 		} else if (!button) {
 			const auto nextIsLocked = (inner->count() >= premiumLimit);
-				auto callback = [=](Qt::KeyboardModifiers modifiers) {
+			const auto sessionId = account->session().uniqueId();
+			auto callback = [=](Qt::KeyboardModifiers modifiers) {
+				if (_logoutMode) {
+					setLogoutSelected(sessionId, !_logoutSelected.contains(sessionId));
+					return;
+				}
 				if (_reordering) {
 					return;
 				}
-				Dialogs::HideAccountHub();
+				XGram::SetAccountHubShown(false);
 				if (account == &_controller->session().account()) {
 					_closeRequests.fire({});
 					return;
@@ -1481,23 +1354,36 @@ void AccountsList::rebuild() {
 				account,
 				std::move(callback),
 				nextIsLocked,
-				[=] { return _logoutSelectionMode; },
-				[=] { return _selectedLogout.contains(account); },
-				[=] { toggleLogoutSelection(account); },
-				[=] { startLogoutSelection(account); },
-				_logoutSelectionChanges.events())));
+				[=] {
+					setLogoutMode(true);
+					setLogoutSelected(sessionId, true);
+				},
+				[=] { return _logoutMode; },
+				rpl::single(rpl::empty) | rpl::then(_logoutSelectionChanges.events())
+				| rpl::map([=] { return _logoutSelected.contains(sessionId); }))));
+			_accountDrag->watch(button.get());
 		}
 	}
 	inner->resizeToWidth(_outer->width());
 
 	const auto count = int(list.size());
-	updateLogoutSelectionUi();
+	const auto canShowHub = _controller->session().domain().accountsAuthedCount() > 1;
+	_accountHub->toggle(canShowHub, anim::type::instant);
+	if (!canShowHub) {
+		XGram::SetAccountHubShown(false);
+	}
 
 	_reorder->addPinnedInterval(
 		premiumLimit,
 		std::max(1, count - premiumLimit));
 
-	_reorder->start();
+	_addAccount->toggle(
+		(count < ::Main::Domain::kPremiumMaxAccounts),
+		anim::type::instant);
+
+	if (!_logoutMode) {
+		_reorder->start();
+	}
 }
 
 void BuildInformationSection(SectionBuilder &builder) {
@@ -1863,7 +1749,7 @@ not_null<Ui::RpWidget*> CreateUnread(
 
 	state->widget.paintRequest(
 	) | rpl::on_next([=] {
-		auto p = Painter(&state->widget);
+		auto p = QPainter(&state->widget);
 		Ui::PaintUnreadBadge(
 			p,
 			state->string,

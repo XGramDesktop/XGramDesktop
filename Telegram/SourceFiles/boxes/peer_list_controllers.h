@@ -7,12 +7,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "boxes/peer_list_box.h"
 #include "base/flat_set.h"
-#include "base/weak_ptr.h"
 #include "base/timer.h"
+#include "base/weak_ptr.h"
+#include "boxes/peer_list_box.h"
 #include "mtproto/sender.h"
 
+class QPainter;
 class History;
 
 namespace style {
@@ -25,6 +26,7 @@ struct MessageMoneyRestriction;
 
 namespace Data {
 class Thread;
+class CommunityInfo;
 class Forum;
 class ForumTopic;
 class SavedSublist;
@@ -39,8 +41,6 @@ namespace Window {
 class SessionController;
 } // namespace Window
 
-[[nodiscard]] object_ptr<Ui::BoxContent> PrepareContactsBox(
-	not_null<Window::SessionController*> sessionController);
 [[nodiscard]] QBrush PeerListStoriesGradient(const style::PeerList &st);
 
 struct PeerListStoriesCounts {
@@ -68,7 +68,7 @@ protected:
 	QSize rightActionSize() const override;
 	QMargins rightActionMargins() const override;
 	void rightActionPaint(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int outerWidth,
@@ -80,6 +80,31 @@ private:
 
 	QString _action;
 	int _actionWidth = 0;
+
+};
+
+class PeerListRowWithMenu : public PeerListRow {
+public:
+	PeerListRowWithMenu(not_null<PeerData*> peer, int itemHeight);
+	~PeerListRowWithMenu();
+
+	QSize rightActionSize() const override;
+	QMargins rightActionMargins() const override;
+	void rightActionPaint(
+		QPainter &p,
+		int x,
+		int y,
+		int outerWidth,
+		bool selected,
+		bool actionSelected) override;
+	void rightActionAddRipple(
+		QPoint point,
+		Fn<void()> updateCallback) override;
+	void rightActionStopLastRipple() override;
+
+private:
+	std::unique_ptr<Ui::RippleAnimation> _actionRipple;
+	int _itemHeight = 0;
 
 };
 
@@ -121,7 +146,7 @@ struct RestrictionBadgeCache {
 	QImage badge;
 };
 void PaintRestrictionBadge(
-	Painter &p,
+	QPainter &p,
 	not_null<const style::PeerListItem*> st,
 	int stars,
 	RestrictionBadgeCache &cache,
@@ -148,7 +173,7 @@ public:
 		return _maybeHistory;
 	}
 	void paintUserpicOverlay(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,
@@ -327,7 +352,9 @@ private:
 
 };
 
-class ChooseTopicSearchController : public PeerListSearchController {
+class ChooseTopicSearchController
+	: public PeerListSearchController
+	, public base::has_weak_ptr {
 public:
 	explicit ChooseTopicSearchController(not_null<Data::Forum*> forum);
 
@@ -451,5 +478,34 @@ private:
 	const not_null<Data::SavedMessages*> _monoforum;
 	FnMut<void(not_null<Data::SavedSublist*>)> _callback;
 	Fn<bool(not_null<Data::SavedSublist*>)> _filter;
+
+};
+
+[[nodiscard]] Data::CommunityInfo *JoinedCommunityChats(
+	not_null<PeerData*> peer);
+
+class ChooseCommunityChatBoxController final
+	: public PeerListController
+	, public base::has_weak_ptr {
+public:
+	ChooseCommunityChatBoxController(
+		not_null<Data::CommunityInfo*> community,
+		FnMut<void(not_null<Data::Thread*>)> callback,
+		Fn<bool(not_null<Data::Thread*>)> filter = nullptr);
+
+	Main::Session &session() const override;
+	void rowClicked(not_null<PeerListRow*> row) override;
+
+	void prepare() override;
+	std::unique_ptr<PeerListRow> createSearchRow(PeerListRowId id) override;
+
+private:
+	void refreshRows(bool initial = false);
+	[[nodiscard]] std::unique_ptr<PeerListRow> createRow(
+		not_null<History*> history);
+
+	const not_null<Data::CommunityInfo*> _community;
+	FnMut<void(not_null<Data::Thread*>)> _callback;
+	Fn<bool(not_null<Data::Thread*>)> _filter;
 
 };

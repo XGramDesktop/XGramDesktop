@@ -7,23 +7,22 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_group_call_bar.h"
 
-#include "data/data_channel.h"
-#include "data/data_user.h"
+#include "calls/group/calls_group_call.h"
+#include "calls/calls_instance.h"
+#include "core/application.h"
 #include "data/data_changes.h"
+#include "data/data_channel.h"
 #include "data/data_group_call.h"
 #include "data/data_peer_values.h"
 #include "main/main_session.h"
 #include "ui/chat/group_call_bar.h"
 #include "ui/chat/group_call_userpics.h"
 #include "ui/painter.h"
-#include "calls/group/calls_group_call.h"
-#include "calls/calls_instance.h"
-#include "core/application.h"
-#include "styles/style_chat.h"
+
 #include "styles/style_chat_helpers.h"
 
-// XGram includes
-#include "xgram/ui/xgram_userpic.h"
+// AyuGram includes
+#include "ayu/ui/ayu_userpic.h"
 
 
 namespace HistoryView {
@@ -51,7 +50,7 @@ void GenerateUserpicsInRow(
 	result.fill(Qt::transparent);
 	result.setDevicePixelRatio(ratio);
 
-	auto q = Painter(&result);
+	auto q = QPainter(&result);
 	auto hq = PainterHighQualityEnabler(q);
 	auto pen = QPen(Qt::transparent);
 	pen.setWidth(st.stroke);
@@ -64,7 +63,7 @@ void GenerateUserpicsInRow(
 		q.setCompositionMode(QPainter::CompositionMode_Source);
 		q.setBrush(Qt::NoBrush);
 		q.setPen(pen);
-		XGramUserpic::PaintShape(q, QRectF(x, 0, single, single));
+		AyuUserpic::PaintShape(q, QRectF(x, 0, single, single));
 		x -= single - shift;
 	}
 }
@@ -384,9 +383,12 @@ rpl::producer<Ui::GroupCallBarContent> GroupCallBarContentByCall(
 			return RegenerateUserpics(state, call, userpicSize);
 		}) | rpl::on_next(pushNext, lifetime);
 
+		// The only stream here not owned by the call, so it can fire
+		// after the call was destroyed.
+		const auto weakCall = base::make_weak(call);
 		call->peer()->session().downloaderTaskFinished(
 		) | rpl::filter([=] {
-			return state->someUserpicsNotLoaded;
+			return weakCall && state->someUserpicsNotLoaded;
 		}) | rpl::on_next([=] {
 			for (const auto &userpic : state->userpics) {
 				if (userpic.peer->userpicUniqueKey(userpic.view)

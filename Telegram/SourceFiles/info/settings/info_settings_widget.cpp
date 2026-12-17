@@ -8,14 +8,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/settings/info_settings_widget.h"
 
 #include "info/info_memento.h"
-#include "settings/sections/settings_main.h"
-#include "settings/sections/settings_information.h"
-#include "settings/settings_common_session.h"
 #include "menu/menu_send.h"
+#include "settings/sections/settings_information.h"
+#include "settings/sections/settings_main.h"
+#include "settings/settings_common_session.h"
 #include "ui/ui_utility.h"
 
-// XGram includes
-#include "xgram/ui/settings/settings_main.h"
+// AyuGram includes
+#include "ayu/ui/settings/settings_main.h"
 
 
 namespace Info {
@@ -218,7 +218,7 @@ const Ui::RoundRect *Widget::bottomSkipRounding() const {
 rpl::producer<bool> Widget::desiredShadowVisibility() const {
 	return (_type == ::Settings::MainId()
 		|| _type == ::Settings::InformationId()
-		|| _type == ::Settings::XGramMain::Id())
+		|| _type == ::Settings::AyuMain::Id())
 		? ContentWidget::desiredShadowVisibility()
 		: rpl::single(true);
 }
@@ -239,6 +239,10 @@ void Widget::checkBeforeCloseByEscape(Fn<void()> close) {
 
 rpl::producer<QString> Widget::title() {
 	return _inner->title();
+}
+
+rpl::producer<QString> Widget::titleBadge() {
+	return _inner->titleBadge();
 }
 
 void Widget::paintEvent(QPaintEvent *e) {

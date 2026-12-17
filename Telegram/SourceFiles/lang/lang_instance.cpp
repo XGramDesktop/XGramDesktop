@@ -7,14 +7,19 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "lang/lang_instance.h"
 
+#include "ayu/ayu_lang.h"
+
 #include "core/application.h"
 #include "storage/serialize_common.h"
 #include "storage/localstorage.h"
-#include "ui/boxes/confirm_box.h"
+#include "ui/text/text_utilities.h"
 #include "lang/lang_file_parser.h"
 #include "lang/lang_tag.h" // kTextCommandLangTag.
 #include "base/platform/base_platform_info.h"
 #include "base/qthelp_regex.h"
+#include "test/test_l10n_seams.h"
+
+#include "lang_auto_counts.h" // kKeysCount, kTagsCount.
 
 namespace Lang {
 namespace {
@@ -298,6 +303,9 @@ void Instance::reset(const Language &data) {
 	}
 	ranges::fill(_nonDefaultSet, 0);
 	updateChoosingStickerReplacement();
+	if (!_derived) {
+		XGram::ApplyBundledLanguage(*this);
+	}
 
 	_idChanges.fire_copy(_id);
 }
@@ -568,6 +576,7 @@ void Instance::fillFromCustomContent(
 	_pluralId = PluralCodeForCustom(absolutePath, relativePath);
 	_name = _nativeName = QString();
 	loadFromCustomContent(absolutePath, relativePath, content);
+	updatePluralRules();
 	updateChoosingStickerReplacement();
 
 	_idChanges.fire_copy(_id);
@@ -755,6 +764,7 @@ void Instance::updatePluralRules() {
 			: LanguageIdOrDefault(_id);
 	}
 	UpdatePluralRules(_pluralId);
+	Ui::Text::SetUpperLanguage(_pluralId);
 }
 
 void Instance::resetValue(const QByteArray &key) {
@@ -803,6 +813,7 @@ QString GetNonDefaultValue(const QByteArray &key) {
 namespace details {
 
 QString Current(ushort key) {
+	Test::NoteLangRead(key);
 	return GetInstance().getValue(key);
 }
 

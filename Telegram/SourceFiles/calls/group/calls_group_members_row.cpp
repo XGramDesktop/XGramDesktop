@@ -9,19 +9,18 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "calls/group/calls_group_call.h"
 #include "calls/group/calls_group_common.h"
-#include "data/data_peer.h"
 #include "data/data_group_call.h"
+#include "data/data_peer.h"
+#include "lang/lang_keys.h"
+#include "ui/effects/ripple_animation.h"
 #include "ui/paint/arcs.h"
 #include "ui/paint/blobs.h"
-#include "ui/text/text_options.h"
-#include "ui/effects/ripple_animation.h"
 #include "ui/painter.h"
-#include "lang/lang_keys.h"
-#include "webrtc/webrtc_video_track.h"
+
 #include "styles/style_calls.h"
 
-// XGram includes
-#include "xgram/ui/xgram_userpic.h"
+// AyuGram includes
+#include "ayu/ui/ayu_userpic.h"
 
 
 namespace Calls::Group {
@@ -385,14 +384,14 @@ void MembersRow::ensureUserpicCache(
 	_blobsAnimation->userpicKey = key;
 	cache.fill(Qt::transparent);
 	{
-		Painter p(&cache);
+		auto p = QPainter(&cache);
 		const auto skip = (kWideScale - 1) / 2 * size;
 		user->paintUserpicLeft(p, view, skip, skip, kWideScale * size, size);
 	}
 }
 
 void MembersRow::paintBlobs(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int sizew,
@@ -411,7 +410,7 @@ void MembersRow::paintBlobs(
 			st::groupCallMemberInactiveStatus,
 			st::groupCallMemberActiveStatus,
 			_speakingAnimation.value(_speaking ? 1. : 0.));
-	if (XGramUserpic::IsCircle()) {
+	if (AyuUserpic::IsCircle()) {
 		_blobsAnimation->blobs.paint(p, brush);
 	} else {
 		const auto level = _blobsAnimation->blobs.currentLevel();
@@ -420,7 +419,7 @@ void MembersRow::paintBlobs(
 			const auto scale = blob.minScale + (1. - blob.minScale) * level;
 			const auto radius = blob.maxRadius;
 			const auto rectSize = 2. * radius;
-			const auto cornerRadius = XGramUserpic::ComputeRadiusF(rectSize);
+			const auto cornerRadius = AyuUserpic::ComputeRadiusF(rectSize);
 			p.save();
 			p.scale(scale, scale);
 			p.setOpacity(p.opacity() * blob.alpha);
@@ -438,7 +437,7 @@ void MembersRow::paintBlobs(
 }
 
 void MembersRow::paintScaledUserpic(
-		Painter &p,
+		QPainter &p,
 		Ui::PeerUserpicView &userpic,
 		int x,
 		int y,
@@ -462,7 +461,7 @@ void MembersRow::paintScaledUserpic(
 	}
 	ensureUserpicCache(userpic, size);
 
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 
 	auto target = QRect(
 		x + (1 - kWideScale) / 2 * size,
@@ -508,14 +507,14 @@ QString MembersRow::generateShortName() {
 
 auto MembersRow::generatePaintUserpicCallback(bool forceRound)
 -> PaintRoundImageCallback {
-	return [=](Painter &p, int x, int y, int outerWidth, int size) {
+	return [=](QPainter &p, int x, int y, int outerWidth, int size) {
 		const auto outer = outerWidth;
 		paintComplexUserpic(p, x, y, outer, size, size, PanelMode::Default);
 	};
 }
 
 void MembersRow::paintComplexUserpic(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int outerWidth,
@@ -555,7 +554,7 @@ int MembersRow::statusIconHeight() const {
 }
 
 void MembersRow::paintStatusIcon(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		const style::PeerListItem &st,
@@ -611,11 +610,7 @@ void MembersRow::paintStatusIcon(
 	}
 	p.setFont(st::normalFont);
 	p.setPen(st.statusFgActive);
-	p.drawTextLeft(
-		x + iconWidth,
-		y,
-		fullWidth,
-		_statusIcon->percent);
+	Ui::DrawTextLeft(p, x + iconWidth, y, fullWidth, _statusIcon->percent);
 	p.restore();
 }
 
@@ -628,7 +623,7 @@ void MembersRow::setAbout(const QString &about) {
 }
 
 void MembersRow::paintStatusText(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,
@@ -647,7 +642,7 @@ void MembersRow::paintStatusText(
 }
 
 void MembersRow::paintComplexStatusText(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,
@@ -716,7 +711,8 @@ void MembersRow::paintComplexStatusText(
 		});
 	} else {
 		p.setFont(font);
-		p.drawTextLeft(
+		Ui::DrawTextLeft(
+			p,
 			x,
 			y,
 			outerWidth,
@@ -754,7 +750,7 @@ QMargins MembersRow::rightActionMargins() const {
 }
 
 void MembersRow::rightActionPaint(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int outerWidth,

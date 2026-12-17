@@ -9,27 +9,25 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "api/api_compose_with_ai.h"
 #include "apiwrap.h"
+#include "boxes/compose_ai_box_chat_style.h"
 #include "boxes/create_ai_tone_box.h"
-#include "core/shortcuts.h"
-#include "menu/menu_check_item.h"
-#include "settings/sections/settings_shortcuts.h"
-#include "ui/widgets/checkbox.h"
-#include "window/window_session_controller.h"
 #include "boxes/premium_preview_box.h"
 #include "boxes/share_box.h"
+#include "boxes/translate_box.h"
 #include "chat_helpers/compose/compose_show.h"
 #include "chat_helpers/stickers_lottie.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "core/core_settings.h"
+#include "core/shortcuts.h"
 #include "core/ui_integration.h"
+#include "data/stickers/data_custom_emoji.h"
 #include "data/data_ai_compose_tones.h"
 #include "data/data_document.h"
 #include "data/data_file_origin.h"
 #include "data/data_msg_id.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
-#include "data/stickers/data_custom_emoji.h"
 #include "info/channel_statistics/boosts/giveaway/boost_badge.h" // InfiniteRadialAnimationWidget.
 #include "iv/markdown/iv_markdown_article.h"
 #include "iv/markdown/iv_markdown_article_scroll_forwarder.h"
@@ -40,8 +38,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
 #include "main/session/session_show.h"
+#include "main/main_app_config.h"
 #include "main/main_session.h"
+#include "menu/menu_check_item.h"
 #include "settings/sections/settings_premium.h"
+#include "settings/sections/settings_shortcuts.h"
 #include "spellcheck/platform/platform_language.h"
 #include "ui/boxes/about_cocoon_box.h"
 #include "ui/boxes/choose_language_box.h"
@@ -50,28 +51,34 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/labeled_emoji_tabs.h"
 #include "ui/controls/send_button.h"
 #include "ui/effects/ripple_animation.h"
-#include "ui/effects/skeleton_animation.h"
+#include "ui/effects/skeleton_label.h"
 #include "ui/layers/generic_box.h"
-#include "ui/painter.h"
-#include "ui/ui_utility.h"
 #include "ui/text/custom_emoji_helper.h"
 #include "ui/text/custom_emoji_text_badge.h"
 #include "ui/text/text_extended_data.h"
 #include "ui/text/text_utilities.h"
-#include "ui/vertical_list.h"
-#include "ui/wrap/slide_wrap.h"
-#include "ui/wrap/vertical_layout.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
+#include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
-#include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/tooltip.h"
+#include "ui/wrap/slide_wrap.h"
+#include "ui/wrap/vertical_layout.h"
+#include "ui/painter.h"
+#include "ui/ui_utility.h"
+#include "ui/vertical_list.h"
 #include "window/themes/window_theme.h"
+#include "window/window_session_controller.h"
+
 #include "styles/style_basic.h"
 #include "styles/style_boxes.h"
 #include "styles/style_chat_helpers.h"
+#include "styles/style_compose_ai_box.h"
 #include "styles/style_iv.h"
+#include "styles/style_labeled_emoji_tabs.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_widgets.h"
@@ -83,12 +90,7 @@ namespace HistoryView::Controls {
 namespace {
 
 constexpr auto kAiComposeStyleTooltipHiddenPref = "ai_compose_style_tooltip_hidden"_cs;
-
-enum class ComposeAiMode {
-	Translate,
-	Style,
-	Fix,
-};
+constexpr auto kPromptRemainingThreshold = 100;
 
 enum class CardState {
 	Waiting,
@@ -181,20 +183,6 @@ enum class CardState {
 		tr::marked);
 }
 
-[[nodiscard]] LanguageId DefaultAiTranslateTo(LanguageId offeredFrom) {
-	const auto current = LanguageId{
-		QLocale(Lang::LanguageIdOrDefault(Lang::Id())).language()
-	};
-	if (current && (current != offeredFrom)) {
-		return current;
-	}
-	const auto english = LanguageId{ QLocale::English };
-	if (english != offeredFrom) {
-		return english;
-	}
-	return LanguageId{ QLocale::Spanish };
-}
-
 [[nodiscard]] const style::icon &ModeIcon(
 		ComposeAiMode mode,
 		bool active) {
@@ -234,6 +222,16 @@ enum class CardState {
 	return ComposeAiColorWithAlpha(
 		ripple.color,
 		opacity);
+}
+
+void SetRequestTone(
+		Api::ComposeWithAi::Request &request,
+		const Data::AiComposeTone &tone) {
+	if (tone.isDefault) {
+		request.setDefaultTone(tone.defaultType);
+	} else {
+		request.setCustomTone(tone.id, tone.accessHash);
+	}
 }
 
 [[nodiscard]] Ui::LabeledEmojiTab ResolveStyleDescriptor(
@@ -283,6 +281,95 @@ enum class CardState {
 		.iconActive = &st::aiComposeAddStyleIconOver,
 	});
 	return tabs;
+}
+
+[[nodiscard]] auto WithPromptTab(std::vector<Ui::LabeledEmojiTab> tabs)
+-> std::vector<Ui::LabeledEmojiTab> {
+	tabs.insert(begin(tabs), {
+		.id = u"_prompt"_q,
+		.label = tr::lng_ai_compose_tone_prompt(tr::now),
+		.icon = &st::aiComposePromptIcon,
+		.iconActive = &st::aiComposePromptIconOver,
+	});
+	return tabs;
+}
+
+struct ComposeAiStylePanel {
+	Ui::SlideWrap<Ui::VerticalLayout> *wrap = nullptr;
+	Ui::LabeledEmojiScrollTabs *tabs = nullptr;
+	Ui::SlideWrap<Ui::InputField> *promptWrap = nullptr;
+	Ui::InputField *prompt = nullptr;
+};
+
+[[nodiscard]] ComposeAiStylePanel AddComposeAiStylePanel(
+		not_null<Ui::VerticalLayout*> container,
+		std::vector<Ui::LabeledEmojiTab> descriptors,
+		Ui::Text::CustomEmojiFactory factory,
+		int promptLimit,
+		const style::margins &margin,
+		const style::margins &padding) {
+	auto owned = object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
+		container,
+		object_ptr<Ui::VerticalLayout>(container),
+		padding);
+	auto result = ComposeAiStylePanel{ .wrap = owned.data() };
+	const auto panel = result.wrap->entity();
+
+	const auto bg = Ui::CreateChild<Ui::RpWidget>(panel);
+	bg->setAttribute(Qt::WA_TransparentForMouseEvents);
+	bg->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(bg);
+		auto hq = PainterHighQualityEnabler(p);
+		p.setPen(Qt::NoPen);
+		p.setBrush(st::aiComposeStyleTabsBg);
+		const auto radius = st::aiComposeStyleTabsRadius;
+		p.drawRoundedRect(bg->rect(), radius, radius);
+	}, bg->lifetime());
+	panel->sizeValue() | rpl::on_next([=](QSize size) {
+		bg->setGeometry(QRect(QPoint(), size));
+	}, bg->lifetime());
+	bg->lower();
+
+	result.tabs = panel->add(
+		object_ptr<Ui::LabeledEmojiScrollTabs>(
+			panel,
+			std::move(descriptors),
+			std::move(factory)));
+	if (promptLimit > 0) {
+		const auto promptWrap = panel->add(
+			object_ptr<Ui::SlideWrap<Ui::InputField>>(
+				panel,
+				object_ptr<Ui::InputField>(
+					panel,
+					st::aiTonePromptField,
+					Ui::InputField::Mode::MultiLine,
+					rpl::producer<QString>())),
+			st::aiComposePromptFieldMargin);
+		const auto field = promptWrap->entity();
+		field->setSubmitSettings(Core::App().settings().sendSubmitWay());
+		Ui::AddLengthLimitLabel(field, promptLimit, {
+			.customThreshold = kPromptRemainingThreshold,
+		});
+		const auto fieldPadding = st::aiToneFieldPadding;
+		const auto lineHeight = st::aiTonePromptField.style.font->height;
+		field->setMaxHeight(lineHeight * st::aiComposePromptFieldMaxLines
+			+ fieldPadding.top()
+			+ fieldPadding.bottom());
+		const auto placeholder = AddAiComposeFieldDecor(
+			field,
+			tr::lng_ai_compose_style_prompt_placeholder());
+		placeholder->heightValue(
+		) | rpl::on_next([=](int height) {
+			field->setMinHeight(height
+				+ fieldPadding.top()
+				+ fieldPadding.bottom());
+		}, field->lifetime());
+		promptWrap->toggle(false, anim::type::instant);
+		result.promptWrap = promptWrap;
+		result.prompt = field;
+	}
+	container->add(std::move(owned), margin);
+	return result;
 }
 
 [[nodiscard]] TextWithEntities LoadingTitleSparkle(
@@ -360,6 +447,7 @@ private:
 	Iv::Markdown::MarkdownArticle _article;
 	std::unique_ptr<Ui::ChatTheme> _theme;
 	std::unique_ptr<Ui::ChatStyle> _style;
+	std::vector<Ui::Text::SpecialColor> _highlightColors;
 	Iv::Markdown::MarkdownArticleScrollForwarder _scrollForwarder;
 	int _paletteVersion = -1;
 	bool _hasArticle = false;
@@ -419,7 +507,7 @@ private:
 	int _dividerTop = 0;
 	CardState _state = CardState::Waiting;
 	ComposeAiRichBody *_richBody = nullptr;
-	Ui::SkeletonAnimation _skeleton;
+	Ui::Skeleton::Label _skeleton;
 	std::array<Ui::Text::SpecialColor, 2> _diffColors;
 
 };
@@ -436,7 +524,6 @@ public:
 	[[nodiscard]] const TextWithEntities &result() const;
 	[[nodiscard]] std::shared_ptr<const Iv::RichPage> richResult() const;
 	[[nodiscard]] const std::vector<Ui::LabeledEmojiTab> &stylesData() const;
-	[[nodiscard]] const std::vector<Data::AiComposeTone> &tones() const;
 	void setReadyChangedCallback(Fn<void(bool)> callback);
 	void setLoadingChangedCallback(Fn<void(bool)> callback);
 	void setPremiumFloodCallback(Fn<void()> callback);
@@ -444,10 +531,16 @@ public:
 	void setStyleSelectedCallback(Fn<void()> callback);
 	[[nodiscard]] ComposeAiMode mode() const;
 	[[nodiscard]] bool hasStyleSelection() const;
+	[[nodiscard]] bool promptSelected() const;
+	[[nodiscard]] bool promptReadyToGenerate() const;
+	[[nodiscard]] const Data::AiComposeTone *toneByTabIndex(int index) const;
+	[[nodiscard]] ComposeAiChatStyle *chatStyle() const;
+	[[nodiscard]] rpl::producer<> tonesUpdated() const;
 	void setModeTabs(not_null<ComposeAiModeTabs*> tabs);
-	void setStyleTabs(not_null<Ui::SlideWrap<Ui::LabeledEmojiScrollTabs>*> stylesWrap);
+	void setStylePanel(ComposeAiStylePanel panel);
 	void refreshTones();
 	void selectToneById(uint64 id);
+	void generateFromPrompt();
 	void start();
 
 protected:
@@ -461,20 +554,33 @@ private:
 	void updateTitles();
 	void updatePinnedTabs(anim::type animated);
 	void cancelRequest();
+	[[nodiscard]] Api::ComposeWithAi::Request prepareRequest() const;
 	void request();
 	void requestRich(Api::ComposeWithAi::Request &&request);
+	void applyChatStyle();
+	bool applyChatStyleTone();
+	void updateChatStyleChoice(bool byUser);
 	void resetState(CardState state);
 	void applyResult(Api::ComposeWithAi::Result &&result);
-	void applyRichResult(std::shared_ptr<const Iv::RichPage> page);
+	void applyRichResult(
+		std::shared_ptr<const Iv::RichPage> page,
+		std::shared_ptr<const Iv::RichPage> display);
 	void showError(const QString &error = {});
 	void setAuthorId(UserId authorId);
 	void notifyLoadingChanged();
 	void notifyReadyChanged();
+	void selectPromptTab();
+	void togglePrompt(bool shown);
+	[[nodiscard]] std::shared_ptr<const Iv::RichPage> promptRichSource();
+	[[nodiscard]] int toneTabOffset() const;
+	[[nodiscard]] int styleTabIndex() const;
 	[[nodiscard]] QString currentTranslateStyle() const;
 	[[nodiscard]] QString currentTranslateStyleLabel() const;
+	[[nodiscard]] const Data::AiComposeTone *currentTranslateTone() const;
 
 	const not_null<Ui::GenericBox*> _box;
 	const not_null<Main::Session*> _session;
+	const std::unique_ptr<ComposeAiChatStyle> _chatStyle;
 	const std::shared_ptr<const Iv::RichPage> _richSource;
 	const TextWithEntities _original;
 	const LanguageId _detectedFrom;
@@ -484,9 +590,12 @@ private:
 	std::vector<Ui::LabeledEmojiTab> _translateStylesData;
 	QPointer<ComposeAiModeTabs> _tabs;
 	QPointer<Ui::LabeledEmojiScrollTabs> _styles;
-	QPointer<Ui::SlideWrap<Ui::LabeledEmojiScrollTabs>> _stylesWrap;
+	QPointer<Ui::SlideWrap<Ui::VerticalLayout>> _stylesWrap;
+	QPointer<Ui::SlideWrap<Ui::InputField>> _promptWrap;
+	QPointer<Ui::InputField> _prompt;
 	const not_null<ComposeAiPreviewCard*> _preview;
 	const not_null<Ui::FlatLabel*> _authorLabel;
+	const bool _allowPrompt = false;
 	Fn<void(bool)> _readyChanged;
 	Fn<void(bool)> _loadingChanged;
 	Fn<void()> _premiumFlood;
@@ -496,7 +605,12 @@ private:
 	int _styleIndex = -1;
 	int _translateStyleIndex = 0;
 	UserId _authorId = UserId(0);
+	QString _promptText;
+	QString _promptApplied;
+	std::shared_ptr<const Iv::RichPage> _promptSource;
+	bool _promptSelected = false;
 	bool _emojify = false;
+	bool _scrollToActiveStyle = false;
 	CardState _state = CardState::Waiting;
 	mtpRequestId _requestId = 0;
 	int _requestToken = 0;
@@ -531,8 +645,8 @@ ComposeAiMode ComposeAiModeButton::mode() const {
 }
 
 void ComposeAiModeButton::paintEvent(QPaintEvent *e) {
-	Painter p(this);
-	PainterHighQualityEnabler hq(p);
+	auto p = QPainter(this);
+	auto hq = PainterHighQualityEnabler(p);
 
 	const auto radius = ComposeAiPillRadius(height());
 	if (_selected) {
@@ -642,8 +756,8 @@ int ComposeAiModeTabs::resizeGetHeight(int newWidth) {
 }
 
 void ComposeAiModeTabs::paintEvent(QPaintEvent *e) {
-	Painter p(this);
-	PainterHighQualityEnabler hq(p);
+	auto p = QPainter(this);
+	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(st::aiComposeTabsBg);
 	const auto radius = st::aiComposeTabsRadius;
@@ -1006,8 +1120,8 @@ int ComposeAiPreviewCard::resizeGetHeight(int newWidth) {
 }
 
 void ComposeAiPreviewCard::paintEvent(QPaintEvent *e) {
-	Painter p(this);
-	PainterHighQualityEnabler hq(p);
+	auto p = QPainter(this);
+	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	p.setBrush(st::aiComposeCardBg);
 	p.drawRoundedRect(
@@ -1058,6 +1172,25 @@ ComposeAiRichBody::ComposeAiRichBody(
 	_style->apply(_theme.get());
 	_paletteVersion = _style->paletteVersion();
 	setAttribute(Qt::WA_AcceptTouchEvents);
+
+	_highlightColors = Ui::SyntaxHighlightColors(_style.get());
+	const auto &linkFg = _style->lightButtonFg();
+	const auto &linkBg = _style->lightButtonBgOver();
+	_highlightColors.push_back({
+		&linkFg->p,
+		&linkFg->p,
+		&linkBg->b,
+		&linkBg->b,
+	});
+	_highlightColors.push_back({
+		&st::boxTextFgGood->p,
+		&st::boxTextFgGood->p,
+	});
+	_highlightColors.push_back({
+		&st::attentionButtonFg->p,
+		&st::attentionButtonFg->p,
+	});
+	Ensures(_highlightColors.size() == Iv::kTextDiffDeletedColorIndex);
 
 	const auto weak = base::make_weak(this);
 	_article.setTextRepaintCallbacks(
@@ -1167,7 +1300,7 @@ void ComposeAiRichBody::paintEvent(QPaintEvent *e) {
 		_paletteVersion = _style->paletteVersion();
 		_article.invalidatePaletteCache();
 	}
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	auto context = Iv::Markdown::MarkdownArticlePaintContext(
 		_theme->preparePaintContext(
 			_style.get(),
@@ -1179,7 +1312,7 @@ void ComposeAiRichBody::paintEvent(QPaintEvent *e) {
 	context.caches = {
 		.pre = messageStyle->preCache.get(),
 		.blockquote = context.quoteCache({}, 0),
-		.colors = _style->highlightColors(),
+		.colors = _highlightColors,
 		.st = &messageStyle->richPageStyle,
 		.repaint = [weak = base::make_weak(this)] {
 			if (const auto owner = weak.get()) {
@@ -1208,12 +1341,15 @@ ComposeAiContent::ComposeAiContent(
 : RpWidget(parent)
 , _box(box)
 , _session(args.session)
+, _chatStyle(args.chatStylePeer
+	? std::make_unique<ComposeAiChatStyle>(_session, args.chatStylePeer)
+	: nullptr)
 , _richSource(args.richSource)
 , _original(_richSource
 	? Iv::FlattenRichPageSummary(*_richSource)
 	: std::move(args.text))
 , _detectedFrom(Platform::Language::Recognize(_original.text))
-, _to(DefaultAiTranslateTo(_detectedFrom))
+, _to(Ui::DefaultTranslateTo(_detectedFrom))
 , _tones(_session->data().aiComposeTones().list())
 , _stylesData(ResolveStyleDescriptors(_tones))
 , _translateStylesData(ResolveTranslateStyleDescriptors(_session, _stylesData))
@@ -1226,7 +1362,8 @@ ComposeAiContent::ComposeAiContent(
 		_richSource))
 , _authorLabel(Ui::CreateChild<Ui::FlatLabel>(
 	this,
-	st::aiComposeAuthorLabel)) {
+	st::aiComposeAuthorLabel))
+, _allowPrompt(args.allowPrompt) {
 	if (_tones.empty()) {
 		_session->data().aiComposeTones().refresh();
 	}
@@ -1238,6 +1375,7 @@ ComposeAiContent::ComposeAiContent(
 		if (_mode != ComposeAiMode::Fix) {
 			request();
 		}
+		updateChatStyleChoice(true);
 	});
 	_preview->setShow(_box->uiShow());
 	_authorLabel->setVisible(false);
@@ -1260,6 +1398,7 @@ ComposeAiContent::ComposeAiContent(
 		}
 		return true;
 	});
+	applyChatStyle();
 }
 
 ComposeAiContent::~ComposeAiContent() {
@@ -1282,10 +1421,6 @@ const std::vector<Ui::LabeledEmojiTab> &ComposeAiContent::stylesData() const {
 	return _stylesData;
 }
 
-const std::vector<Data::AiComposeTone> &ComposeAiContent::tones() const {
-	return _tones;
-}
-
 void ComposeAiContent::setReadyChangedCallback(Fn<void(bool)> callback) {
 	_readyChanged = std::move(callback);
 }
@@ -1303,15 +1438,23 @@ void ComposeAiContent::setModeTabs(not_null<ComposeAiModeTabs*> tabs) {
 	_tabs->setActive(_mode);
 }
 
-void ComposeAiContent::setStyleTabs(
-		not_null<Ui::SlideWrap<Ui::LabeledEmojiScrollTabs>*> stylesWrap) {
-	_stylesWrap = stylesWrap;
+void ComposeAiContent::setStylePanel(ComposeAiStylePanel panel) {
+	_stylesWrap = panel.wrap;
 	_stylesWrap->setDuration(0);
-	_styles = stylesWrap->entity();
+	_styles = panel.tabs;
+	_promptWrap = panel.promptWrap;
+	_prompt = panel.prompt;
 	_styles->setChangedCallback([=](int index) {
-		if (index >= 0 && index < int(_tones.size())) {
-			const auto wasNoSelection = (_styleIndex < 0);
-			_styleIndex = index;
+		if (_allowPrompt && !index) {
+			selectPromptTab();
+			return;
+		}
+		const auto toneIndex = index - toneTabOffset();
+		if (toneIndex >= 0 && toneIndex < int(_tones.size())) {
+			const auto wasNoSelection = (_styleIndex < 0) && !_promptSelected;
+			_promptSelected = false;
+			togglePrompt(false);
+			_styleIndex = toneIndex;
 			updateTitles();
 			if (_mode == ComposeAiMode::Style) {
 				request();
@@ -1319,8 +1462,9 @@ void ComposeAiContent::setStyleTabs(
 					_styleSelected();
 				}
 			}
-		} else if (index == int(_tones.size())) {
-			_styles->setActive(_styleIndex);
+			updateChatStyleChoice(true);
+		} else if (toneIndex == int(_tones.size())) {
+			_styles->setActive(styleTabIndex());
 			_box->uiShow()->show(Box(
 				CreateAiToneBox,
 				_session,
@@ -1329,40 +1473,176 @@ void ComposeAiContent::setStyleTabs(
 				})));
 		}
 	});
-	_styles->setActive(_styleIndex);
+	if (_prompt) {
+		if (!_promptText.isEmpty()) {
+			_prompt->setText(_promptText);
+		}
+		_prompt->changes() | rpl::on_next(crl::guard(this, [=] {
+			const auto text = _prompt->getLastText();
+			if (_promptText == text) {
+				return;
+			}
+			_promptText = text;
+			if (!_promptSelected) {
+				return;
+			}
+			if (!_promptApplied.isEmpty() && _promptApplied != text) {
+				_promptApplied = QString();
+				cancelRequest();
+				resetState(CardState::Waiting);
+			} else {
+				notifyReadyChanged();
+			}
+		}), _prompt->lifetime());
+		_prompt->submits() | rpl::on_next(crl::guard(this, [=] {
+			generateFromPrompt();
+		}), _prompt->lifetime());
+		togglePrompt(_promptSelected && (_mode == ComposeAiMode::Style));
+		_promptWrap->finishAnimating();
+	}
+	_styles->setActive(styleTabIndex());
+	if (base::take(_scrollToActiveStyle)) {
+		_styles->scrollToActive();
+	}
 	_stylesWrap->toggle(_mode == ComposeAiMode::Style, anim::type::instant);
 }
 
-void ComposeAiContent::refreshTones() {
-	auto previousKey = QString();
-	auto hadSelection = false;
-	if (_styleIndex >= 0 && _styleIndex < int(_tones.size())) {
-		const auto &prev = _tones[_styleIndex];
-		previousKey = prev.isDefault
-			? prev.defaultType
-			: QString::number(prev.id);
-		hadSelection = true;
+int ComposeAiContent::toneTabOffset() const {
+	return _allowPrompt ? 1 : 0;
+}
+
+int ComposeAiContent::styleTabIndex() const {
+	return _promptSelected
+		? 0
+		: (_styleIndex < 0)
+		? -1
+		: (_styleIndex + toneTabOffset());
+}
+
+void ComposeAiContent::togglePrompt(bool shown) {
+	if (!_promptWrap || !_styles || (_promptWrap->toggled() == shown)) {
+		return;
 	}
-	_tones = _session->data().aiComposeTones().list();
+	_promptWrap->toggle(shown, anim::type::normal);
+	if (shown) {
+		_styles->setPaintBottomOuterCorners(false);
+	} else {
+		_promptWrap->setFinishedCallback(crl::guard(this, [=] {
+			if (_styles && _promptWrap && !_promptWrap->toggled()) {
+				_styles->setPaintBottomOuterCorners(true);
+			}
+		}));
+	}
+}
+
+std::shared_ptr<const Iv::RichPage> ComposeAiContent::promptRichSource() {
+	if (_richSource) {
+		return _richSource;
+	} else if (!_promptSource) {
+		auto page = std::make_shared<Iv::RichPage>();
+		auto block = Iv::RichPage::Block();
+		block.kind = Iv::RichPage::BlockKind::Paragraph;
+		block.text.text = _original;
+		page->blocks.push_back(std::move(block));
+		_promptSource = std::move(page);
+	}
+	return _promptSource;
+}
+
+void ComposeAiContent::selectPromptTab() {
+	if (!_prompt) {
+		return;
+	} else if (!_promptSelected) {
+		_promptSelected = true;
+		_styleIndex = -1;
+		_styles->setActive(styleTabIndex());
+		togglePrompt(true);
+		cancelRequest();
+		resetState(CardState::Waiting);
+		if (_styleSelected) {
+			_styleSelected();
+		}
+		updateChatStyleChoice(true);
+	}
+	_prompt->setFocus();
+}
+
+void ComposeAiContent::generateFromPrompt() {
+	if (!_prompt || !_promptSelected) {
+		return;
+	}
+	const auto text = _prompt->getLastText();
+	if (text.trimmed().isEmpty()
+		|| (_state == CardState::Loading && _promptApplied == text)) {
+		return;
+	}
+	_promptApplied = text;
+	_prompt->clearFocus();
+	request();
+}
+
+bool ComposeAiContent::promptSelected() const {
+	return _promptSelected;
+}
+
+bool ComposeAiContent::promptReadyToGenerate() const {
+	return _promptSelected && !_promptText.trimmed().isEmpty();
+}
+
+const Data::AiComposeTone *ComposeAiContent::toneByTabIndex(int index) const {
+	const auto toneIndex = index - toneTabOffset();
+	return (toneIndex >= 0 && toneIndex < int(_tones.size()))
+		? &_tones[toneIndex]
+		: nullptr;
+}
+
+ComposeAiChatStyle *ComposeAiContent::chatStyle() const {
+	return _chatStyle.get();
+}
+
+rpl::producer<> ComposeAiContent::tonesUpdated() const {
+	auto updated = _session->data().aiComposeTones().updated();
+	if (!_chatStyle) {
+		return updated;
+	}
+	return rpl::merge(std::move(updated), _chatStyle->tonesResolved());
+}
+
+void ComposeAiContent::refreshTones() {
+	const auto selected = [&](int index) {
+		return (index >= 0 && index < int(_tones.size()))
+			? std::make_optional(_tones[index])
+			: std::nullopt;
+	};
+	const auto styleTone = selected(_styleIndex);
+	const auto translateTone = selected(_translateStyleIndex - 1);
+	_tones = _chatStyle
+		? _chatStyle->tones()
+		: _session->data().aiComposeTones().list();
 	_stylesData = ResolveStyleDescriptors(_tones);
 	_translateStylesData = ResolveTranslateStyleDescriptors(
 		_session,
 		_stylesData);
-	auto remapped = -1;
-	if (hadSelection) {
-		for (auto i = 0; i != int(_tones.size()); ++i) {
-			const auto &tone = _tones[i];
-			const auto key = tone.isDefault
-				? tone.defaultType
-				: QString::number(tone.id);
-			if (key == previousKey) {
-				remapped = i;
-				break;
-			}
+	const auto remap = [&](const std::optional<Data::AiComposeTone> &tone) {
+		if (!tone) {
+			return -1;
 		}
-	}
-	_styleIndex = remapped;
-	if (_mode == ComposeAiMode::Style && hadSelection && _styleIndex < 0) {
+		const auto i = ranges::find_if(_tones, [&](const auto &entry) {
+			return ComposeAiSameTone(entry, *tone);
+		});
+		return (i != end(_tones)) ? int(i - begin(_tones)) : -1;
+	};
+	_styleIndex = remap(styleTone);
+	_translateStyleIndex = remap(translateTone) + 1;
+	const auto lostStyle = (_mode == ComposeAiMode::Style)
+		&& styleTone
+		&& (_styleIndex < 0);
+	const auto lostTranslateStyle = (_mode == ComposeAiMode::Translate)
+		&& translateTone
+		&& !_translateStyleIndex;
+	const auto hydrated = applyChatStyleTone();
+	updateChatStyleChoice(false);
+	if (lostStyle || lostTranslateStyle || hydrated) {
 		request();
 	}
 }
@@ -1371,11 +1651,13 @@ void ComposeAiContent::selectToneById(uint64 id) {
 	for (auto i = 0; i != int(_tones.size()); ++i) {
 		const auto &tone = _tones[i];
 		if (!tone.isDefault && tone.id == id) {
-			const auto wasNoSelection = (_styleIndex < 0);
+			const auto wasNoSelection = (_styleIndex < 0) && !_promptSelected;
+			_promptSelected = false;
+			togglePrompt(false);
 			_styleIndex = i;
 			updateTitles();
 			if (_styles) {
-				_styles->setActive(_styleIndex);
+				_styles->setActive(styleTabIndex());
 				_styles->scrollToActive();
 			}
 			if (_mode == ComposeAiMode::Style) {
@@ -1384,6 +1666,7 @@ void ComposeAiContent::selectToneById(uint64 id) {
 					_styleSelected();
 				}
 			}
+			updateChatStyleChoice(true);
 			return;
 		}
 	}
@@ -1435,6 +1718,7 @@ void ComposeAiContent::chooseLanguage() {
 			}
 			weak->updateTitles();
 			weak->request();
+			weak->updateChatStyleChoice(true);
 		};
 		Ui::ChooseLanguageBox(
 			box,
@@ -1489,6 +1773,8 @@ void ComposeAiContent::setMode(ComposeAiMode mode) {
 	}
 	if (mode != ComposeAiMode::Style) {
 		_styleIndex = -1;
+		_promptSelected = false;
+		togglePrompt(false);
 	}
 	_mode = mode;
 	_state = CardState::Waiting;
@@ -1502,6 +1788,7 @@ void ComposeAiContent::setMode(ComposeAiMode mode) {
 	updateTitles();
 	refreshLayout();
 	request();
+	updateChatStyleChoice(true);
 }
 
 void ComposeAiContent::updateTitles() {
@@ -1532,7 +1819,7 @@ void ComposeAiContent::updatePinnedTabs(anim::type animated) {
 		_tabs->setActive(_mode);
 	}
 	if (_styles) {
-		_styles->setActive(_styleIndex);
+		_styles->setActive(styleTabIndex());
 	}
 	if (_stylesWrap) {
 		_stylesWrap->toggle(_mode == ComposeAiMode::Style, animated);
@@ -1542,7 +1829,7 @@ void ComposeAiContent::updatePinnedTabs(anim::type animated) {
 void ComposeAiContent::cancelRequest() {
 	++_requestToken;
 	if (_requestId) {
-		if (_richSource) {
+		if (_session->api().pending(_requestId)) {
 			_session->api().request(_requestId).cancel();
 		} else {
 			_session->api().composeWithAi().cancel(_requestId);
@@ -1551,9 +1838,37 @@ void ComposeAiContent::cancelRequest() {
 	}
 }
 
+Api::ComposeWithAi::Request ComposeAiContent::prepareRequest() const {
+	auto result = Api::ComposeWithAi::Request{
+		.proofread = (_mode == ComposeAiMode::Fix),
+		.emojify = (_mode != ComposeAiMode::Fix) && _emojify,
+	};
+	switch (_mode) {
+	case ComposeAiMode::Translate:
+		result.translateToLang = _to.twoLetterCode();
+		if (const auto tone = currentTranslateTone()) {
+			SetRequestTone(result, *tone);
+		}
+		break;
+	case ComposeAiMode::Style:
+		if (_promptSelected) {
+			result.setCustomPrompt(_promptApplied);
+		} else if (_styleIndex >= 0 && _styleIndex < int(_tones.size())) {
+			SetRequestTone(result, _tones[_styleIndex]);
+		}
+		break;
+	case ComposeAiMode::Fix:
+		break;
+	}
+	return result;
+}
+
 void ComposeAiContent::request() {
 	cancelRequest();
-	if (_mode == ComposeAiMode::Style && _styleIndex < 0 && !_emojify) {
+	const auto styleWaiting = _promptSelected
+		? _promptApplied.isEmpty()
+		: (_styleIndex < 0 && !_emojify);
+	if (_mode == ComposeAiMode::Style && styleWaiting) {
 		if (_state != CardState::Waiting) {
 			resetState(CardState::Waiting);
 		}
@@ -1561,34 +1876,9 @@ void ComposeAiContent::request() {
 	}
 	resetState(CardState::Loading);
 
-	auto request = Api::ComposeWithAi::Request{
-		.text = _original,
-		.emojify = (_mode != ComposeAiMode::Fix) && _emojify,
-	};
-	switch (_mode) {
-	case ComposeAiMode::Translate: {
-		request.translateToLang = _to.twoLetterCode();
-		const auto style = currentTranslateStyle();
-		if (!style.isEmpty()) {
-			request.setDefaultTone(style);
-		}
-	} break;
-	case ComposeAiMode::Style:
-		if (_styleIndex >= 0 && _styleIndex < int(_tones.size())) {
-			const auto &tone = _tones[_styleIndex];
-			if (tone.isDefault) {
-				request.setDefaultTone(tone.defaultType);
-			} else {
-				request.setCustomTone(tone.id, tone.accessHash);
-			}
-		}
-		break;
-	case ComposeAiMode::Fix:
-		request.proofread = true;
-		break;
-	}
-
-	if (_richSource) {
+	auto request = prepareRequest();
+	request.text = _original;
+	if (_richSource || _promptSelected) {
 		requestRich(std::move(request));
 		return;
 	}
@@ -1617,9 +1907,10 @@ void ComposeAiContent::request() {
 }
 
 void ComposeAiContent::requestRich(Api::ComposeWithAi::Request &&request) {
+	const auto source = promptRichSource();
 	const auto serialized = Iv::SerializeInputRichMessage(
 		_session,
-		*_richSource,
+		*source,
 		Iv::SerializeInputRichMessageMode::Draft);
 	if (serialized.status != Iv::SerializeInputRichMessageStatus::Success
 		|| !serialized.value) {
@@ -1650,22 +1941,29 @@ void ComposeAiContent::requestRich(Api::ComposeWithAi::Request &&request) {
 			(request.translateToLang.isEmpty()
 				? MTPstring()
 				: MTP_string(request.translateToLang)),
-			(request.tone
-				? (request.tone->id
-					? MTP_inputAiComposeToneID(
-						MTP_long(request.tone->id),
-						MTP_long(request.tone->accessHash))
-					: MTP_inputAiComposeToneDefault(
-						MTP_string(request.tone->defaultTone)))
-				: MTPInputAiComposeTone()))
+			Api::ComposeWithAi::SerializeTone(request.tone))
 	).done([=](const MTPmessages_ComposedRichMessageWithAI &result) {
 		if (!weak || weak->_requestToken != token) {
 			return;
 		}
 		weak->_requestId = 0;
-		weak->applyRichResult(Iv::ParseRichPage(
-			weak->_session,
-			result.data().vresult()));
+		const auto &message = result.data().vresult();
+		auto page = Iv::ParseRichPage(weak->_session, message);
+		if (!weak->_richSource) {
+			weak->applyResult({
+				.resultText = (page
+					? Iv::FlattenRichPageToSimpleText(*page)
+					: TextWithEntities()),
+			});
+			return;
+		}
+		auto display = (weak->_mode == ComposeAiMode::Fix)
+			? Iv::ParseRichPage(
+				weak->_session,
+				message,
+				Iv::RichParseMode::DisplayTextDiff)
+			: page;
+		weak->applyRichResult(std::move(page), std::move(display));
 	}).fail([=](const MTP::Error &error) {
 		if (!weak || weak->_requestToken != token) {
 			return;
@@ -1677,6 +1975,42 @@ void ComposeAiContent::requestRich(Api::ComposeWithAi::Request &&request) {
 		}
 		weak->showError(error.type());
 	}).handleFloodErrors().send();
+}
+
+void ComposeAiContent::applyChatStyle() {
+	if (!_chatStyle) {
+		return;
+	}
+	if (const auto style = _chatStyle->initial()) {
+		_mode = ComposeAiChatStyleMode(*style);
+		_emojify = style->emojify;
+		if (const auto to = ComposeAiChatStyleLanguage(style->toLang)) {
+			_to = to;
+		}
+		applyChatStyleTone();
+	}
+	updateChatStyleChoice(false);
+}
+
+bool ComposeAiContent::applyChatStyleTone() {
+	const auto index = _chatStyle ? _chatStyle->takeInitialTone(_tones) : -1;
+	if (index < 0) {
+		return false;
+	} else if (_mode == ComposeAiMode::Translate) {
+		_translateStyleIndex = index + 1;
+	} else if (_mode == ComposeAiMode::Style) {
+		_styleIndex = index;
+		_scrollToActiveStyle = true;
+	}
+	return true;
+}
+
+void ComposeAiContent::updateChatStyleChoice(bool byUser) {
+	if (_chatStyle) {
+		_chatStyle->setChoice(
+			ComposeAiChatStyleChoice(_mode, prepareRequest()),
+			byUser);
+	}
 }
 
 void ComposeAiContent::setAuthorId(UserId authorId) {
@@ -1751,7 +2085,8 @@ void ComposeAiContent::applyResult(Api::ComposeWithAi::Result &&result) {
 }
 
 void ComposeAiContent::applyRichResult(
-		std::shared_ptr<const Iv::RichPage> page) {
+		std::shared_ptr<const Iv::RichPage> page,
+		std::shared_ptr<const Iv::RichPage> display) {
 	if (!page || page->blocks.empty()) {
 		showError({});
 		return;
@@ -1760,7 +2095,7 @@ void ComposeAiContent::applyRichResult(
 	_state = CardState::Ready;
 	_preview->setState(_state);
 	notifyLoadingChanged();
-	_preview->setResultPage(_richResult);
+	_preview->setResultPage(display ? std::move(display) : _richResult);
 	if (_mode == ComposeAiMode::Style
 		&& _styleIndex >= 0
 		&& _styleIndex < int(_tones.size())) {
@@ -1781,30 +2116,10 @@ void ComposeAiContent::showError(const QString &error) {
 	updateTitles();
 	notifyReadyChanged();
 	refreshLayout();
-	if (error == u"AICOMPOSE_FLOOD_PREMIUM"_q) {
-		const auto show = Main::MakeSessionShow(
-			_box->uiShow(),
-			_session);
-		Settings::ShowPremiumPromoToast(
-			show,
-			ChatHelpers::ResolveWindowDefault(),
-			tr::lng_ai_compose_flood_text(
-				tr::now,
-				lt_link,
-				tr::link(tr::lng_ai_compose_flood_link(tr::now, tr::bold)),
-				tr::rich),
-			u"ai_compose"_q);
-		if (_premiumFlood) {
-			_premiumFlood();
-		}
-		return;
-	} else if (error == u"INPUT_TEXT_TOO_LONG"_q) {
-		_box->showToast(tr::lng_ai_compose_error_too_long(tr::now));
-		return;
+	ShowComposeAiError(Main::MakeSessionShow(_box->uiShow(), _session), error);
+	if (error == u"AICOMPOSE_FLOOD_PREMIUM"_q && _premiumFlood) {
+		_premiumFlood();
 	}
-	_box->showToast(error.isEmpty()
-		? tr::lng_ai_compose_error(tr::now)
-		: error);
 }
 
 void ComposeAiContent::notifyLoadingChanged() {
@@ -1847,6 +2162,13 @@ QString ComposeAiContent::currentTranslateStyleLabel() const {
 			: QString();
 	}
 	return QString();
+}
+
+const Data::AiComposeTone *ComposeAiContent::currentTranslateTone() const {
+	const auto index = _translateStyleIndex - 1;
+	return (index >= 0 && index < int(_tones.size()))
+		? &_tones[index]
+		: nullptr;
 }
 
 ComposeAiMode ComposeAiContent::mode() const {
@@ -1975,10 +2297,13 @@ void ComposeAiBox(not_null<Ui::GenericBox*> box, ComposeAiBoxArgs &&args) {
 	const auto content = body->add(
 		object_ptr<ComposeAiContent>(box, box, args),
 		st::aiComposeContentMargin);
+	if (const auto chatStyle = content->chatStyle()) {
+		AddComposeAiChatStyleRow(body, box->uiShow(), chatStyle);
+	}
 	const auto contextMenu = box->lifetime().make_state<
 		base::unique_qptr<Ui::PopupMenu>>();
-	const auto stylesWrapHolder = box->lifetime().make_state<
-		QPointer<Ui::SlideWrap<Ui::LabeledEmojiScrollTabs>>>();
+	const auto panelHolder = box->lifetime().make_state<
+		ComposeAiStylePanel>();
 	const auto styleTooltipHolder = box->lifetime().make_state<
 		QPointer<Ui::ImportantTooltip>>();
 	const auto styleTooltipUpdater = box->lifetime().make_state<
@@ -1986,10 +2311,16 @@ void ComposeAiBox(not_null<Ui::GenericBox*> box, ComposeAiBoxArgs &&args) {
 
 	content->setModeTabs(tabs);
 
+	const auto allowPrompt = args.allowPrompt;
+	const auto promptLimit = allowPrompt
+		? session->appConfig().get<int>(
+			u"aicompose_tone_prompt_length_max"_q,
+			1024)
+		: 0;
 	const auto rebuildStylesWrap = [=] {
 		auto savedScroll = -1;
-		if (const auto old = stylesWrapHolder->data()) {
-			savedScroll = old->entity()->scrollLeft();
+		if (const auto old = panelHolder->wrap) {
+			savedScroll = panelHolder->tabs->scrollLeft();
 			delete old;
 		}
 		if (const auto old = styleTooltipHolder->data()) {
@@ -1997,29 +2328,27 @@ void ComposeAiBox(not_null<Ui::GenericBox*> box, ComposeAiBoxArgs &&args) {
 		}
 		auto emojiFactory = session->data().customEmojiManager().factory(
 			Data::CustomEmojiSizeTag::Large);
-		auto wrap = object_ptr<Ui::SlideWrap<Ui::LabeledEmojiScrollTabs>>(
+		auto descriptors = WithAddStyleTab(content->stylesData());
+		if (allowPrompt) {
+			descriptors = WithPromptTab(std::move(descriptors));
+		}
+		const auto panel = AddComposeAiStylePanel(
 			pinnedToTop,
-			object_ptr<Ui::LabeledEmojiScrollTabs>(
-				pinnedToTop,
-				WithAddStyleTab(content->stylesData()),
-				std::move(emojiFactory)),
+			std::move(descriptors),
+			std::move(emojiFactory),
+			promptLimit,
+			st::aiComposeContentMargin,
 			tabsSkip);
-		const auto ptr = wrap.data();
-		pinnedToTop->add(std::move(wrap), st::aiComposeContentMargin);
-		*stylesWrapHolder = ptr;
-		ptr->entity()->setContextMenuCallback([=](int index, QPoint globalPos) {
-			const auto &tones = content->tones();
-			if (index < 0 || index >= int(tones.size())) {
-				return;
-			}
-			const auto &tone = tones[index];
-			if (tone.isDefault) {
+		*panelHolder = panel;
+		panel.tabs->setContextMenuCallback([=](int index, QPoint globalPos) {
+			const auto found = content->toneByTabIndex(index);
+			if (!found || found->isDefault) {
 				return;
 			}
 			*contextMenu = base::make_unique_q<Ui::PopupMenu>(
-				ptr->entity(),
+				panel.tabs,
 				st::popupMenuWithIcons);
-			const auto toneCopy = tone;
+			const auto toneCopy = *found;
 			if (!toneCopy.slug.isEmpty()) {
 				const auto shortcutText = Api::AiApplyShortcutText();
 				if (shortcutText.isEmpty()) {
@@ -2047,11 +2376,11 @@ void ComposeAiBox(not_null<Ui::GenericBox*> box, ComposeAiBoxArgs &&args) {
 					auto item = base::make_unique_q<Menu::ItemWithCheck>(
 						(*contextMenu)->menu(),
 						st::popupMenuWithIcons.menu,
-						Ui::CreateChild<QAction>(
-							(*contextMenu)->menu().get()),
+						QString(),
+						nullptr,
 						nullptr,
 						nullptr);
-					item->action()->setText(label);
+					item->setText(label);
 					item->init(checked);
 					item->checkView()->checkedChanges(
 					) | rpl::on_next([=](bool toggled) {
@@ -2092,36 +2421,31 @@ void ComposeAiBox(not_null<Ui::GenericBox*> box, ComposeAiBoxArgs &&args) {
 			(*contextMenu)->addAction(base::make_unique_q<Ui::Menu::Action>(
 				(*contextMenu)->menu(),
 				st::menuWithIconsAttention,
-				Ui::Menu::CreateAction(
-					(*contextMenu)->menu().get(),
-					toneCopy.creator
-						? tr::lng_ai_compose_tone_delete(tr::now)
-						: tr::lng_ai_compose_tone_remove(tr::now),
-					[=] {
-						ConfirmDeleteAiTone(
-							box->uiShow(),
-							session,
-							toneCopy);
-					}),
+				toneCopy.creator
+					? tr::lng_ai_compose_tone_delete(tr::now)
+					: tr::lng_ai_compose_tone_remove(tr::now),
+				[=] {
+					ConfirmDeleteAiTone(box->uiShow(), session, toneCopy);
+				},
 				&st::menuIconDeleteAttention,
 				&st::menuIconDeleteAttention));
 			(*contextMenu)->popup(globalPos);
 		});
-		content->setStyleTabs(ptr);
 		if (savedScroll >= 0) {
-			ptr->entity()->setScrollLeft(savedScroll);
+			panel.tabs->setScrollLeft(savedScroll);
 		}
+		content->setStylePanel(panel);
 		auto handle = SetupStyleTooltip(
 			box,
 			pinnedToTop,
-			ptr,
+			panel.wrap,
 			[=] { return content->mode(); });
 		*styleTooltipHolder = handle.tooltip;
 		*styleTooltipUpdater = std::move(handle.updateVisibility);
 	};
 	rebuildStylesWrap();
 
-	session->data().aiComposeTones().updated(
+	content->tonesUpdated(
 	) | rpl::on_next([=] {
 		content->refreshTones();
 		rebuildStylesWrap();
@@ -2244,6 +2568,16 @@ void ComposeAiBox(not_null<Ui::GenericBox*> box, ComposeAiBoxArgs &&args) {
 				close();
 			});
 		} else if (content->mode() == ComposeAiMode::Style
+				&& content->promptSelected()
+				&& !content->hasResult()) {
+			const auto btn = addApplyButton(
+				*boxStyleNoSend,
+				tr::lng_ai_compose_generate(),
+				[=] { content->generateFromPrompt(); });
+			if (!content->promptReadyToGenerate()) {
+				disableButton(btn);
+			}
+		} else if (content->mode() == ComposeAiMode::Style
 				&& !content->hasStyleSelection()
 				&& !content->hasResult()) {
 			const auto btn = addApplyButton(
@@ -2327,6 +2661,28 @@ void ShowComposeAiBox(
 		std::shared_ptr<Ui::Show> show,
 		ComposeAiBoxArgs &&args) {
 	show->show(Box(ComposeAiBox, std::move(args)));
+}
+
+void ShowComposeAiError(
+		std::shared_ptr<Main::SessionShow> show,
+		const QString &error) {
+	if (error == u"AICOMPOSE_FLOOD_PREMIUM"_q) {
+		Settings::ShowPremiumPromoToast(
+			show,
+			ChatHelpers::ResolveWindowDefault(),
+			tr::lng_ai_compose_flood_text(
+				tr::now,
+				lt_link,
+				tr::link(tr::lng_ai_compose_flood_link(tr::now, tr::bold)),
+				tr::rich),
+			u"ai_compose"_q);
+	} else if (error == u"INPUT_TEXT_TOO_LONG"_q) {
+		show->showToast(tr::lng_ai_compose_error_too_long(tr::now));
+	} else {
+		show->showToast(error.isEmpty()
+			? tr::lng_ai_compose_error(tr::now)
+			: error);
+	}
 }
 
 } // namespace HistoryView::Controls

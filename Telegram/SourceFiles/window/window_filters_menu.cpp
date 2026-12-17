@@ -7,47 +7,54 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_filters_menu.h"
 
-#include "mainwindow.h"
-#include "window/window_session_controller.h"
-#include "window/window_controller.h"
-#include "window/window_main_menu.h"
-#include "window/window_peer_menu.h"
-#include "main/main_session.h"
+#include "api/api_chat_filters.h"
+#include "apiwrap.h"
 #include "base/event_filter.h"
-#include "core/ui_integration.h"
-#include "data/data_session.h"
-#include "data/data_chat_filters.h"
-#include "data/data_user.h"
-#include "data/data_peer_values.h"
-#include "data/data_premium_limits.h"
-#include "data/data_unread_value.h"
-#include "lang/lang_keys.h"
-#include "ui/filter_icons.h"
-#include "ui/wrap/vertical_layout.h"
-#include "ui/wrap/vertical_layout_reorder.h"
-#include "ui/widgets/menu/menu_add_action_callback_factory.h"
-#include "ui/widgets/popup_menu.h"
-#include "ui/boxes/confirm_box.h"
-#include "ui/power_saving.h"
-#include "ui/screen_reader_mode.h"
-#include "ui/ui_utility.h"
+#include "base/options.h"
 #include "boxes/filters/edit_filter_box.h"
 #include "boxes/choose_filter_box.h"
 #include "boxes/premium_limits_box.h"
+#include "core/application.h"
+#include "core/core_settings.h"
+#include "core/ui_integration.h"
+#include "data/data_chat_filters.h"
+#include "data/data_peer_values.h"
+#include "data/data_premium_limits.h"
+#include "data/data_session.h"
+#include "data/data_unread_value.h"
+#include "data/data_user.h"
+#include "dialogs/dialogs_loading_skeleton.h"
+#include "lang/lang_keys.h"
+#include "main/main_session.h"
+#include "mainwindow.h"
+#include "menu/menu_mark_as_read.h"
 #include "settings/sections/settings_folders.h"
 #include "storage/storage_media_prepare.h"
-#include "api/api_chat_filters.h"
-#include "apiwrap.h"
-#include "styles/style_widgets.h"
-#include "styles/style_window.h"
-#include "styles/style_layers.h" // attentionBoxButton
-#include "styles/style_menu_icons.h"
-#include "rpl/combine.h"
-
-// XGram includes
-#include "xgram/xgram_settings.h"
+#include "ui/widgets/menu/menu_add_action_callback_factory.h"
+#include "ui/widgets/popup_menu.h"
+#include "ui/wrap/slide_wrap.h"
+#include "ui/wrap/vertical_layout.h"
+#include "ui/wrap/vertical_layout_reorder.h"
+#include "ui/filter_icons.h"
+#include "ui/filter_title_icon.h"
+#include "ui/power_saving.h"
+#include "ui/screen_reader_mode.h"
+#include "ui/ui_utility.h"
+#include "window/window_controller.h"
+#include "window/window_filters_favorite.h"
+#include "window/window_main_menu.h"
+#include "window/window_peer_menu.h"
+#include "window/window_session_controller.h"
 
 #include <QtGui/QtEvents>
+
+#include "styles/style_menu_icons.h"
+#include "styles/style_widgets.h"
+#include "styles/style_window.h"
+
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+
 
 namespace Window {
 namespace {
@@ -112,6 +119,11 @@ FiltersMenu::FiltersMenu(
 		}
 	});
 	setup();
+	Dialogs::SetupFiltersLoadingSkeleton(
+		&_outer,
+		&_session->session(),
+		buttonStyle(),
+		_scroll.geometryValue());
 }
 
 FiltersMenu::~FiltersMenu() = default;
@@ -124,6 +136,13 @@ void FiltersMenu::setup() {
 
 	_outer.setAttribute(Qt::WA_OpaquePaintEvent);
 	_outer.show();
+
+	// Keep the sidebar's Tab chain in visual order: the main menu button
+	// above the scroll area, and inside it the folders list (entered at
+	// its roving Tab-stop), the favorite link and the edit button - even
+	// as folders are reordered and the favorite appears or disappears.
+	_outer.setVisualTabOrder(true);
+	_container->setVisualTabOrder(true);
 	_outer.paintRequest(
 	) | rpl::on_next([=](QRect clip) {
 		auto p = QPainter(&_outer);
@@ -179,6 +198,23 @@ void FiltersMenu::setup() {
 	_menu.setClickedCallback([=] {
 		_session->widget()->showMainMenu();
 	});
+
+	Core::App().settings().chatFiltersTabsModeValue(
+	) | rpl::skip(1) | rpl::on_next([=] {
+		if (!_list) {
+			return;
+		}
+		_setup = prepareButton(
+			_container,
+			-1,
+			{ TextWithEntities{ tr::lng_filters_setup(tr::now) } },
+			Ui::FilterIcon::Edit);
+		if (_favorite) {
+			_favorite = nullptr;
+			updateFavorite();
+		}
+		refresh();
+	}, _outer.lifetime());
 }
 
 void FiltersMenu::setupDragAndDrop() {
@@ -206,20 +242,17 @@ void FiltersMenu::setupDragAndDrop() {
 }
 
 void FiltersMenu::setupMainMenuIcon() {
-	rpl::combine(
-		OtherAccountsUnreadState(
-			&_session->session().account()),
-		XGramSettings::getInstance().hideNotificationCountersValue()
-	) | rpl::on_next([=](
-			const OthersUnreadState &state,
-			bool hideNotificationCounters) {
+	OtherAccountsUnreadState(
+		&_session->session().account()
+	) | rpl::on_next([=](const OthersUnreadState &state) {
 		auto icon = !state.count
 			? nullptr
 			: !state.allMuted
 			? &st::windowFiltersMainMenuUnread
 			: &st::windowFiltersMainMenuUnreadMuted;
 
-		if (hideNotificationCounters) {
+		const auto &settings = AyuSettings::getInstance();
+		if (settings.hideNotificationCounters()) {
 			icon = nullptr;
 		}
 
@@ -242,7 +275,9 @@ void FiltersMenu::scrollToButton(not_null<Ui::RpWidget*> widget) {
 	const auto scrollTo = scrollTop + (isBottomEdge ? localBottom : localTop);
 
 	auto scroll = [=] {
-		_scroll.scrollToY(qRound(_scrollToAnimation.value(scrollTo)));
+		const auto animated
+			= int(base::SafeRound(_scrollToAnimation.value(scrollTo)));
+		_scroll.scrollToY(animated);
 	};
 
 	_scrollToAnimation.start(
@@ -301,17 +336,21 @@ void FiltersMenu::moveToFilterEdge(int delta) {
 }
 
 void FiltersMenu::setListTabStop(not_null<Ui::SideBarButton*> stop) {
-	// Single source of truth for the list's roving Tab-stop, wired between the
-	// main menu and the edit button. Promote `stop` to the only TabFocus item
-	// and demote the previous one, so Tab/Shift+Tab always leave the list the
-	// same way regardless of which folder is focused.
+	// Single source of truth for the list's roving Tab-stop: promote `stop`
+	// to the only TabFocus item and demote the previous one, so Tab always
+	// enters the list at the same folder. Its position in the Tab chain
+	// comes from the containers' visual order (see setup()).
 	if (const auto previous = _tabStop.get(); previous && previous != stop) {
 		previous->setFocusPolicy(Qt::ClickFocus);
 	}
 	stop->setFocusPolicy(Qt::TabFocus);
 	_tabStop = stop.get();
-	QWidget::setTabOrder(&_menu, stop.get());
-	QWidget::setTabOrder(stop.get(), _setup.get());
+
+	// The Tab-stop moved outside of any layout change, so a Tab entering
+	// the sidebar from outside would still walk to the demoted button's
+	// old chain position - rewire the visual order right away.
+	_outer.refreshVisualTabOrder();
+	_container->refreshVisualTabOrder();
 }
 
 bool FiltersMenu::listFocused() const {
@@ -324,8 +363,8 @@ bool FiltersMenu::listFocused() const {
 }
 
 void FiltersMenu::refresh() {
-	// XGram hideAllChatsFolder
-	const auto &settings = XGramSettings::getInstance();
+	// AyuGram hideAllChatsFolder
+	const auto &settings = AyuSettings::getInstance();
 
 	const auto filters = &_session->session().data().chatsFilters();
 	if (!filters->has() || _ignoreRefresh) {
@@ -363,17 +402,32 @@ void FiltersMenu::refresh() {
 
 	auto now = base::flat_map<int, base::unique_qptr<Ui::SideBarButton>>();
 	const auto &currentFilter = _session->activeChatsFilterCurrent();
+	using Mode = Ui::ChatsFiltersTabsMode;
+	const auto withIcons = (tabsMode() != Mode::TextOnly);
+	_titleIconsLifetime.destroy();
 	for (const auto &filter : filters->list()) {
 		const auto nextIsLocked = (now.size() >= premiumFrom);
 		if (nextIsLocked && (currentFilter == filter.id())) {
 			_session->setActiveChatsFilter(FilterId(0));
 		}
+		const auto title = filter.title();
+		const auto titleIcon = (withIcons && filter.id())
+			? Ui::ResolveFilterTitleIcon(
+				&_session->session(),
+				filter,
+				title,
+				&_outer,
+				_titleIconsLifetime,
+				[=] { refresh(); })
+			: Ui::FilterTitleIcon();
 		auto button = prepareButton(
 			_list,
 			filter.id(),
-			filter.title(),
+			title,
 			Ui::ComputeFilterIcon(filter),
-			nextIsLocked);
+			nextIsLocked,
+			false,
+			&titleIcon);
 		now.emplace(filter.id(), std::move(button));
 	}
 	_filters = std::move(now);
@@ -407,13 +461,14 @@ void FiltersMenu::refresh() {
 	// so we have to restore it.
 	_scroll.scrollToY(oldTop);
 
+	if (settings.hideAllChatsFolder()
+		&& _session->widget()->sessionContent()) {
+		_session->setActiveChatsFilter(filters->lookupId(0));
+	}
+
 	if (refocus) {
 		refocus->setFocus();
 		scrollToButton(refocus);
-	}
-	if (settings.hideAllChatsFolder() && _session->widget()->sessionContent()) {
-		const auto lookupId = filters->lookupId(0);
-		_session->setActiveChatsFilter(lookupId);
 	}
 }
 
@@ -441,20 +496,88 @@ void FiltersMenu::setupList() {
 			}
 		}
 	}, _outer.lifetime());
+
+	base::options::lookup<QString>(kOptionFolderFavoriteLink).changes(
+	) | rpl::on_next([=] {
+		updateFavorite();
+	}, _outer.lifetime());
+	updateFavorite();
+}
+
+void FiltersMenu::updateFavorite() {
+	const auto link = base::options::lookup<QString>(
+		kOptionFolderFavoriteLink).value().trimmed();
+	if (link.isEmpty()) {
+		if (_favorite && _favorite->toggled()) {
+			// Animate out; the finished callback drops it afterwards.
+			_favorite->toggle(false, anim::type::normal);
+		} else if (_favorite) {
+			// Hidden already (e.g. still resolving), so nothing to animate.
+			destroyFavorite();
+		}
+		return;
+	}
+	if (!_favorite) {
+		createFavorite();
+	}
+	const auto button = _favorite->entity();
+	button->setLink(link);
+	if (button->shown() && !_favorite->toggled()) {
+		_favorite->toggle(true, anim::type::normal);
+	}
+}
+
+void FiltersMenu::createFavorite() {
+	_favorite = base::unique_qptr<Ui::SlideWrap<FolderFavoriteButton>>(
+		_container->insert(
+			_container->count() - 1,
+			object_ptr<Ui::SlideWrap<FolderFavoriteButton>>(
+				_container,
+				object_ptr<FolderFavoriteButton>(
+					_container,
+					_session,
+					buttonStyle()))));
+	_favorite->toggle(false, anim::type::instant);
+	_favorite->setFinishedCallback([=] {
+		if (_favorite && !_favorite->toggled()) {
+			destroyFavorite();
+		}
+	});
+	_favorite->entity()->shownValue(
+	) | rpl::on_next([=](bool shown) {
+		if (_favorite && shown) {
+			_favorite->toggle(true, anim::type::normal);
+		}
+	}, _favorite->lifetime());
+}
+
+void FiltersMenu::destroyFavorite() {
+	Ui::PostponeCall(&_outer, [=] {
+		const auto empty = base::options::lookup<QString>(
+			kOptionFolderFavoriteLink).value().trimmed().isEmpty();
+		if (_favorite && !_favorite->toggled() && empty) {
+			_favorite = nullptr;
+		}
+	});
 }
 
 bool FiltersMenu::premium() const {
 	return _session->session().user()->isPremium();
 }
 
-base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareAll() {
-	return prepareButton(
-		_container,
-		0,
-		{},
-		Ui::FilterIcon::All,
-		false,
-		true);
+Ui::ChatsFiltersTabsMode FiltersMenu::tabsMode() const {
+	return Ui::VerticalChatsFiltersTabsMode(
+		Core::App().settings().chatFiltersTabsMode());
+}
+
+const style::SideBarButton &FiltersMenu::buttonStyle() const {
+	using Mode = Ui::ChatsFiltersTabsMode;
+	switch (tabsMode()) {
+	case Mode::TextOnly: return st::windowFiltersButtonTextOnly;
+	case Mode::TextAndIcons: return st::windowFiltersButton;
+	case Mode::IconsOnly: return st::windowFiltersButtonIconsOnly;
+	}
+	return st::windowFiltersButton;
 }
 
 base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
@@ -463,7 +586,8 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
 		Data::ChatFilterTitle title,
 		Ui::FilterIcon icon,
 		bool locked,
-		bool toBeginning) {
+		bool toBeginning,
+		const Ui::FilterTitleIcon *titleIcon) {
 	const auto isStatic = title.isStatic;
 	const auto paused = [=] {
 		return On(PowerSaving::kEmojiChat)
@@ -475,10 +599,15 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
 	// configuring the role up front avoids a transient or separately-announced
 	// role change.
 	const auto listItem = (id >= 0);
+	const auto mode = tabsMode();
 	auto prepared = object_ptr<Ui::SideBarButton>(
 		container,
-		id ? title.text : TextWithEntities{ tr::lng_filters_all(tr::now) },
-		st::windowFiltersButton,
+		!id
+			? tr::marked(tr::lng_filters_all(tr::now))
+			: titleIcon
+			? Ui::FilterTitleWithoutIcon(title.text, *titleIcon)
+			: title.text,
+		buttonStyle(),
 		Core::TextContext({
 			.session = &_session->session(),
 			.customEmojiLoopLimit = isStatic ? -1 : 0,
@@ -486,6 +615,8 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
 		paused);
 	prepared->setLocked(locked);
 	prepared->setIsListItem(listItem);
+	prepared->setShowIcon(mode != Ui::ChatsFiltersTabsMode::TextOnly);
+	prepared->setShowText(mode != Ui::ChatsFiltersTabsMode::IconsOnly);
 	auto added = toBeginning
 		? container->insert(0, std::move(prepared))
 		: container->add(std::move(prepared));
@@ -498,6 +629,14 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
 		? icon
 		: Ui::FilterIcon::All);
 	raw->setIconOverride(icons.normal, icons.active);
+	if (titleIcon && titleIcon->document) {
+		raw->setIconPainter(
+			Ui::MakeFilterEmojiIcon(
+				raw,
+				*titleIcon,
+				isStatic,
+				paused));
+	}
 	if (id >= 0) {
 		if (locked) {
 			// Surface a locked folder's premium-gated status and what pressing
@@ -511,7 +650,7 @@ base::unique_qptr<Ui::SideBarButton> FiltersMenu::prepareButton(
 		rpl::combine(
 			Data::UnreadStateValue(&_session->session(), id),
 			Data::IncludeMutedCounterFoldersValue(),
-			XGramSettings::getInstance().hideNotificationCountersValue()
+			AyuSettings::getInstance().hideNotificationCountersValue()
 		) | rpl::on_next([=](
 				const Dialogs::UnreadState &state,
 				bool includeMuted,
@@ -677,8 +816,9 @@ void FiltersMenu::showMenu(QPoint position, FilterId id) {
 		auto filteredChats = [=] {
 			return _session->session().data().chatsFilters().chatsList(id);
 		};
-		Window::MenuAddMarkAsReadChatListAction(
+		MarkAsReadMenu::AddChatListAction(
 			_session,
+			MarkAsReadMenu::ChatListKind::Folder,
 			std::move(filteredChats),
 			addAction);
 
@@ -691,22 +831,16 @@ void FiltersMenu::showMenu(QPoint position, FilterId id) {
 			.isAttention = true,
 		});
 	} else {
-		auto customUnreadState = [=] {
-			const auto session = &_session->session();
-			return Data::MainListMapUnreadState(
-				session,
-				session->data().chatsList()->unreadState());
-		};
-		Window::MenuAddMarkAsReadChatListAction(
-			_session,
-			[=] { return _session->session().data().chatsList(); },
-			addAction,
-			std::move(customUnreadState));
-
 		addAction(
 			tr::lng_filters_setup_menu(tr::now),
 			crl::guard(&_outer, [=] { openFiltersSettings(); }),
 			&st::menuIconEdit);
+
+		MarkAsReadMenu::AddChatListAction(
+			_session,
+			MarkAsReadMenu::ChatListKind::AllChats,
+			[=] { return _session->session().data().chatsList(); },
+			addAction);
 	}
 	if (_popupMenu->empty()) {
 		_popupMenu = nullptr;
@@ -723,8 +857,8 @@ void FiltersMenu::applyReorder(
 		return;
 	}
 
-	// XGram hideAllChatsFolder
-	const auto &settings = XGramSettings::getInstance();
+	// AyuGram hideAllChatsFolder
+	const auto &settings = AyuSettings::getInstance();
 
 	const auto filters = &_session->session().data().chatsFilters();
 	const auto &list = filters->list();

@@ -7,15 +7,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "base/timer.h"
 #include "chat_helpers/compose/compose_features.h"
 #include "chat_helpers/tabbed_selector.h"
 #include "ui/effects/animations.h"
 #include "ui/widgets/tooltip.h"
 #include "ui/round_rect.h"
-#include "base/timer.h"
 
 #include <map>
 
+class QPainter;
 class StickerPremiumMark;
 
 namespace style {
@@ -66,6 +67,8 @@ class MediaPreviewWidget;
 
 namespace ChatHelpers {
 
+struct EmojiKeyboardRow;
+
 inline constexpr auto kEmojiSectionCount = 8;
 
 struct StickerIcon;
@@ -84,6 +87,7 @@ enum class EmojiListMode {
 	UserpicBuilder,
 	BackgroundEmoji,
 	PeerTitle,
+	UnicodeOnly,
 	MessageEffects,
 	CustomOnly,
 };
@@ -130,6 +134,9 @@ public:
 
 	void afterShown() override;
 	void beforeHiding() override;
+	[[nodiscard]] bool canConsumeHorizontalScroll(
+		QPoint position,
+		int delta) override;
 
 	void showSet(uint64 setId);
 	[[nodiscard]] uint64 currentSet(int yOffset) const;
@@ -143,6 +150,11 @@ public:
 
 	void refreshEmoji();
 
+	bool focusSearch();
+	[[nodiscard]] QRect moveKeyboardSelection(int key);
+	void activateKeyboardSelection();
+	void clearKeyboardSelection();
+
 	[[nodiscard]] rpl::producer<EmojiChosen> chosen() const;
 	[[nodiscard]] rpl::producer<FileChosen> customChosen() const;
 	[[nodiscard]] rpl::producer<> jumpedToPremium() const;
@@ -150,11 +162,16 @@ public:
 
 	void provideRecent(const std::vector<EmojiStatusId> &customRecentList);
 
+	void setMarkedCustomIds(base::flat_set<DocumentId> ids);
+	void setMarkedCustomPainter(
+		Fn<void(QPainter&, QRect, DocumentId)> painter);
+
 	void setSearchRightReserved(int value);
+	void refreshSearchColors();
 
 	void prepareExpanding();
 	void paintExpanding(
-		Painter &p,
+		QPainter &p,
 		QRect clip,
 		int finalBottom,
 		float64 geometryProgress,
@@ -211,6 +228,7 @@ private:
 		DocumentData *thumbnailDocument = nullptr;
 		QString title;
 		std::vector<CustomOne> list;
+		mutable std::unique_ptr<Ui::Text::CustomEmoji> shortcutIcon;
 		mutable std::unique_ptr<Ui::RippleAnimation> ripple;
 		bool painted = false;
 		bool expanded = false;
@@ -359,8 +377,11 @@ private:
 	[[nodiscard]] QRect searchShortcutRect(int index) const;
 	void refreshSearchShortcutsScroll(int newWidth);
 	void scrollSearchShortcutsTo(int value);
-	void paintSearchShortcuts(Painter &p, QRect clip);
-	void paintSearchShortcutIcon(Painter &p, const CustomSet &set, QRect rect);
+	void paintSearchShortcuts(QPainter &p, QRect clip);
+	void paintSearchShortcutIcon(
+		QPainter &p,
+		const CustomSet &set,
+		QRect rect);
 	void toggleSearchShortcut(int index);
 	void backToSearchResults();
 	[[nodiscard]] CustomSet &searchSetBySection(int section);
@@ -368,6 +389,8 @@ private:
 	void ensureLoaded(int section);
 	void updateSelected();
 	void setSelected(OverState newSelected);
+	void activateEmoji(OverEmoji over);
+	[[nodiscard]] std::vector<EmojiKeyboardRow> keyboardRows() const;
 	void setPressed(OverState newPressed);
 
 	void fillRecentMenu(
@@ -381,6 +404,7 @@ private:
 	[[nodiscard]] base::unique_qptr<Ui::PopupMenu> fillSetContextMenu(
 		const CustomSet &set);
 
+	[[nodiscard]] bool customMarked(int section, int index) const;
 	[[nodiscard]] EmojiPtr lookupOverEmoji(const OverEmoji *over) const;
 	[[nodiscard]] ResolvedCustom lookupCustomEmoji(
 		const OverEmoji *over) const;
@@ -396,7 +420,7 @@ private:
 		Api::SendOptions options = Api::SendOptions());
 	void selectEmoji(EmojiChosen data);
 	void selectCustom(FileChosen data);
-	void paint(Painter &p, ExpandingContext context, QRect clip);
+	void paint(QPainter &p, ExpandingContext context, QRect clip);
 	void drawCollapsedBadge(QPainter &p, QPoint position, int count);
 	void drawRecent(
 		QPainter &p,
@@ -447,7 +471,7 @@ private:
 		const SectionInfo &info,
 		bool selected,
 		QRect clip) const;
-	void paintEmptySearchResults(Painter &p);
+	void paintEmptySearchResults(QPainter &p);
 
 	void displaySet(not_null<DocumentData*> document);
 	void displaySet(uint64 setId);
@@ -469,7 +493,8 @@ private:
 	[[nodiscard]] not_null<Ui::Text::CustomEmoji*> resolveCustomEmoji(
 		EmojiStatusId id,
 		not_null<DocumentData*> document,
-		uint64 setId);
+		uint64 setId,
+		bool search = false);
 	[[nodiscard]] Ui::Text::CustomEmoji *resolveCustomRecent(
 		Core::RecentEmojiId customId);
 	[[nodiscard]] not_null<Ui::Text::CustomEmoji*> resolveCustomRecent(
@@ -477,6 +502,7 @@ private:
 	[[nodiscard]] not_null<Ui::Text::CustomEmoji*> resolveCustomRecent(
 		EmojiStatusId id);
 	[[nodiscard]] Fn<void()> repaintCallback(
+		EmojiStatusId id,
 		DocumentId documentId,
 		uint64 setId);
 
@@ -489,6 +515,7 @@ private:
 	const std::shared_ptr<Show> _show;
 	const ComposeFeatures _features;
 	const bool _onlyUnicodeEmoji;
+	const bool _focusUnicodeSearch;
 	Mode _mode = Mode::Full;
 	QWidget *_mediaPreviewParent = nullptr;
 	QMargins _mediaPreviewMargins;
@@ -526,6 +553,10 @@ private:
 	int _customSingleSize = 0;
 	bool _allowWithoutPremium = false;
 	Ui::RoundRect _overBg;
+	Ui::RoundRect _markedBg;
+	Ui::RoundRect _keyboardBg;
+	base::flat_set<DocumentId> _markedCustomIds;
+	Fn<void(QPainter&, QRect, DocumentId)> _markedCustomPainter;
 	QImage _searchExpandCache;
 
 	std::unique_ptr<StickerPremiumMark> _premiumMark;
@@ -580,6 +611,7 @@ private:
 	RightButton _restore;
 	Ui::RoundRect _collapsedBg;
 
+	bool _keyboardSelection = false;
 	OverState _selected;
 	OverState _pressed;
 	OverState _pickerSelected;

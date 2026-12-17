@@ -7,40 +7,40 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "intro/intro_step.h"
 
-#include "intro/intro_widget.h"
+#include "api/api_peer_photo.h"
+#include "apiwrap.h"
+#include "boxes/abstract_box.h"
+#include "core/application.h"
+#include "core/core_settings.h"
+#include "data/data_auto_download.h"
+#include "data/data_chat_filters.h"
+#include "data/data_session.h"
+#include "data/data_user.h"
 #include "intro/intro_signup.h"
-#include "storage/localstorage.h"
-#include "storage/storage_account.h"
-#include "lang/lang_keys.h"
-#include "lang/lang_instance.h"
+#include "intro/intro_widget.h"
 #include "lang/lang_cloud_manager.h"
+#include "lang/lang_instance.h"
+#include "lang/lang_keys.h"
 #include "main/main_account.h"
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
-#include "boxes/abstract_box.h"
-#include "core/application.h"
-#include "core/core_settings.h"
-#include "apiwrap.h"
-#include "api/api_peer_photo.h"
 #include "mainwindow.h"
+#include "storage/localstorage.h"
+#include "storage/storage_account.h"
 #include "ui/boxes/confirm_box.h"
-#include "ui/text/text_utilities.h"
+#include "ui/effects/slide_animation.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/fade_wrap.h"
-#include "ui/effects/slide_animation.h"
 #include "ui/ui_utility.h"
-#include "data/data_user.h"
-#include "data/data_auto_download.h"
-#include "data/data_session.h"
-#include "data/data_chat_filters.h"
 #include "window/window_controller.h"
+
 #include "styles/style_intro.h"
 #include "styles/style_window.h"
 
-// XGram includes
-#include "xgram/ui/xgram_logo.h"
+// AyuGram includes
+#include "ayu/ui/ayu_logo.h"
 
 
 namespace Intro {
@@ -159,6 +159,10 @@ void Step::goReplace(Step *step, Animate animate) {
 	}
 }
 
+Step *Step::stepBelow() const {
+	return _stepBelowCallback ? _stepBelowCallback() : nullptr;
+}
+
 void Step::finish(const MTPauth_Authorization &auth, QImage &&photo) {
 	auth.match([&](const MTPDauth_authorization &data) {
 		if (data.vuser().type() != mtpc_user
@@ -237,6 +241,13 @@ void Step::createSession(
 		mtpc_dialogFilter,
 		&MTPDialogFilter::type);
 	settings->setDialogsFiltersEnabled(hasFilters);
+	const auto mute = ranges::any_of(
+		Core::App().domain().accounts(),
+		[](const auto &entry) {
+			const auto session = entry.account->maybeSession();
+			return session && session->settings().accountNotificationsMuted();
+		});
+	settings->setAccountNotificationsMuted(mute);
 
 	const auto account = _account;
 	account->createSession(user, std::move(settings));
@@ -246,7 +257,7 @@ void Step::createSession(
 	account->local().writeMtpData();
 	auto &session = account->session();
 	session.data().chatsFilters().setPreloaded(filters, tagsEnabled);
-	if (hasFilters) {
+	if (hasFilters || mute) {
 		session.saveSettingsDelayed();
 	}
 	if (!photo.isNull()) {
@@ -390,14 +401,6 @@ void Step::fillSentCodeData(const MTPDauth_sentCode &data) {
 	});
 }
 
-void Step::showDescription() {
-	_description->show(anim::type::normal);
-}
-
-void Step::hideDescription() {
-	_description->hide(anim::type::normal);
-}
-
 void Step::paintContentSnapshot(QPainter &p, const QPixmap &snapshot, float64 alpha, float64 howMuchHidden) {
 	if (!snapshot.isNull()) {
 		const auto contentTop = anim::interpolate(
@@ -464,17 +467,23 @@ void Step::paintCover(QPainter &p, int top) {
 	}
 	if (top < 0) {
 		auto shown = float64(coverHeight) / st::introCoverHeight;
-		auto leftShown = qRound(shown * (left + st::introCoverLeft.width()));
+		const auto leftFull = left + st::introCoverLeft.width();
+		auto leftShown = int(base::SafeRound(shown * leftFull));
 		left = leftShown - st::introCoverLeft.width();
-		auto rightShown = qRound(shown * (right + st::introCoverRight.width()));
+		const auto rightFull = right + st::introCoverRight.width();
+		auto rightShown = int(base::SafeRound(shown * rightFull));
 		right = rightShown - st::introCoverRight.width();
 	}
 	st::introCoverLeft.paint(p, left, coverHeight - st::introCoverLeft.height(), width());
 	st::introCoverRight.paint(p, width() - right - st::introCoverRight.width(), coverHeight - st::introCoverRight.height(), width());
 
 	auto planeTop = top + st::introCoverIconTop;
-	const auto xgramGramIcon = Ui::PixmapFromImage(XGramAssets::currentAppLogo());
-	QIcon(xgramGramIcon).paint(&p, QRect(width() / 2 - xgramGramIcon.width() / 2, planeTop - 16, xgramGramIcon.width(), st::introCoverIcon.height()));
+	const auto ayuGramIcon = Ui::PixmapFromImage(AyuAssets::currentAppLogo());
+	QIcon(ayuGramIcon).paint(&p, QRect(
+		width() / 2 - ayuGramIcon.width() / 2,
+		planeTop - st::introCoverAyuLogoSkip,
+		ayuGramIcon.width(),
+		st::introCoverIcon.height()));
 }
 
 int Step::contentLeft() const {
@@ -491,7 +500,7 @@ int Step::contentTop() const {
 				/ (st::introStepHeightFull - st::windowMinHeight),
 			0.,
 			1.);
-		result += qRound(added * st::introContentTopAdd);
+		result += int(base::SafeRound(added * st::introContentTopAdd));
 	}
 	return result;
 }
@@ -594,6 +603,10 @@ void Step::setShowAnimationClipping(QRect clipping) {
 void Step::setGoCallback(
 		Fn<void(Step *step, StackAction action, Animate animate)> callback) {
 	_goCallback = std::move(callback);
+}
+
+void Step::setStepBelowCallback(Fn<Step*()> callback) {
+	_stepBelowCallback = std::move(callback);
 }
 
 void Step::setShowResetCallback(Fn<void()> callback) {

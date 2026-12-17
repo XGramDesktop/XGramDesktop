@@ -16,25 +16,25 @@
 #include <QtGui/QtEvents>
 #include <QtCore/QtMath>
 
-#include "xgram/xgram_ui_settings.h"
+#include "ayu/ayu_ui_settings.h"
 
 namespace Ui {
 namespace {
 
 int SwitchShift(not_null<const style::Toggle *> st) {
-	return XGramUiSettings::isMaterialSwitches() ? st->shift : st::defaultToggleShift;
+	return AyuUiSettings::isMaterialSwitches() ? st->shift : st::defaultToggleShift;
 }
 
 int SwitchDiameter(not_null<const style::Toggle *> st) {
-	return XGramUiSettings::isMaterialSwitches() ? st->diameter : st::defaultToggleDiameter;
+	return AyuUiSettings::isMaterialSwitches() ? st->diameter : st::defaultToggleDiameter;
 }
 
 int SwitchDiameter(not_null<const style::Check *> st) {
-	return XGramUiSettings::isMaterialSwitches() ? st->diameter : st::defaultToggleDiameter;
+	return AyuUiSettings::isMaterialSwitches() ? st->diameter : st::defaultToggleDiameter;
 }
 
 int SwitchDiameter(not_null<const style::Radio *> st) {
-	return XGramUiSettings::isMaterialSwitches() ? st->diameter : st::defaultToggleDiameter;
+	return AyuUiSettings::isMaterialSwitches() ? st->diameter : st::defaultToggleDiameter;
 }
 
 } // namespace
@@ -58,8 +58,8 @@ void AbstractCheckView::setChecked(bool checked, anim::type animated) {
 			[=] { if (_updateCallback) _updateCallback(); },
 			_checked ? 0. : 1.,
 			_checked ? 1. : 0.,
-			XGramUiSettings::isMaterialSwitches() ? _duration : st::defaultToggleDuration,
-			XGramUiSettings::isMaterialSwitches() ? anim::easeOutCubic : anim::linear);
+			AyuUiSettings::isMaterialSwitches() ? _duration : st::defaultToggleDuration,
+			AyuUiSettings::isMaterialSwitches() ? anim::easeOutCubic : anim::linear);
 	}
 	checkedChangedHook(animated);
 	if (changed) {
@@ -120,9 +120,9 @@ void ToggleView::paint(QPainter &p, int left, int top, int outerWidth) {
 	auto fgBrush = anim::brush(_st->untoggledFg, _st->toggledFg, toggled);
 
 	auto fgRectF = QRectF(fgRect);
-	if (XGramUiSettings::isMaterialSwitches()) {
-		const auto xgramToggleAnim = anim::interpolateToF(_st->animPadding, 0, toggled);
-		fgRectF.setRect(fgRectF.x() + xgramToggleAnim / 2., fgRectF.y() + xgramToggleAnim / 2., fgRectF.width() - xgramToggleAnim, fgRectF.height() - xgramToggleAnim);
+	if (AyuUiSettings::isMaterialSwitches()) {
+		const auto ayuToggleAnim = anim::interpolateToF(_st->animPadding, 0, toggled);
+		fgRectF.setRect(fgRectF.x() + ayuToggleAnim / 2., fgRectF.y() + ayuToggleAnim / 2., fgRectF.width() - ayuToggleAnim, fgRectF.height() - ayuToggleAnim);
 	}
 
 	p.setPen(Qt::NoPen);
@@ -721,7 +721,7 @@ void Checkbox::updateNaturalWidth() {
 }
 
 void Checkbox::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	auto check = checkRect();
 	auto active = _check->currentAnimationValue();
@@ -735,7 +735,12 @@ void Checkbox::paintEvent(QPaintEvent *e) {
 	auto realCheckRect = myrtlrect(check);
 	if (realCheckRect.intersects(e->rect())) {
 		if (isDisabled()) {
-			p.drawPixmapLeft(check.left(), check.top(), width(), _checkCache);
+			Ui::DrawPixmapLeft(
+				p,
+				check.left(),
+				check.top(),
+				width(),
+				_checkCache);
 		} else {
 			_check->paint(p, check.left(), check.top(), width());
 		}
@@ -828,6 +833,7 @@ void Checkbox::paintEvent(QPaintEvent *e) {
 
 void Checkbox::mousePressEvent(QMouseEvent *e) {
 	RippleButton::mousePressEvent(e);
+	mouseMoveEvent(e);
 	ClickHandler::pressed();
 }
 
@@ -897,7 +903,7 @@ QPixmap Checkbox::grabCheckCache() const {
 	image.fill(Qt::transparent);
 	image.setDevicePixelRatio(style::DevicePixelRatio());
 	{
-		Painter p(&image);
+		auto p = QPainter(&image);
 		_check->paint(p, 0, 0, checkSize.width());
 	}
 	return PixmapFromImage(std::move(image));

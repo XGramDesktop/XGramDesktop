@@ -19,8 +19,11 @@
 #include <QtGui/QScreen>
 #include <QtGui/QWindow>
 #include <QtWidgets/QApplication>
+
+#ifndef DESKTOP_APP_DISABLE_PRIVATE_QT_API
 #include <qpa/qplatformwindow.h>
 #include <qpa/qplatformwindow_p.h>
+#endif // !DESKTOP_APP_DISABLE_PRIVATE_QT_API
 
 extern "C" {
 
@@ -170,9 +173,10 @@ void ShowXCBWindowMenu(not_null<QWidget*> widget, const QPoint &point) {
 		return;
 	}
 
-	const auto globalPos = point
-		* widget->windowHandle()->devicePixelRatio()
-		+ widget->windowHandle()->handle()->geometry().topLeft();
+	const auto window = not_null(widget->windowHandle());
+	const auto origin = window->screen()->geometry().topLeft();
+	const auto globalPos = (window->geometry().topLeft() + point - origin)
+		* window->devicePixelRatio() + origin;
 
 	xcb_client_message_event_t xev;
 	xev.response_type = XCB_CLIENT_MESSAGE;
@@ -204,6 +208,7 @@ void ShowXCBWindowMenu(not_null<QWidget*> widget, const QPoint &point) {
 }
 
 #if defined QT_FEATURE_wayland && QT_CONFIG(wayland)
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
 constexpr auto kWaylandMarshalFlagDestroy = uint32_t(1);
 const auto kWaylandImportedObjectName = u"_td_wayland_foreign_imported"_q;
 
@@ -453,41 +458,41 @@ WaylandImportedParent::~WaylandImportedParent() {
 }
 
 void WaylandImportedParent::apply() {
-	if (_imported || _handle.isEmpty()) {
-		return;
-	}
-
-	using namespace QNativeInterface;
-	using namespace QNativeInterface::Private;
-	const auto native = qApp->nativeInterface<QWaylandApplication>();
-	const auto nativeWindow = _window->nativeInterface<QWaylandWindow>();
-	if (!native || !nativeWindow) {
-		return;
-	}
-
-	const auto surface = nativeWindow->surface();
-	if (!surface) {
-		QObject::connect(
-			nativeWindow,
-			&QWaylandWindow::surfaceCreated,
-			this,
-			[this] { apply(); },
-			Qt::SingleShotConnection);
-		return;
-	}
-	if (!nativeWindow->surfaceRole<xdg_toplevel>()) {
-		QObject::connect(
-			nativeWindow,
-			&QWaylandWindow::surfaceRoleCreated,
-			this,
-			[this] { apply(); },
-			Qt::SingleShotConnection);
+	if (!_window->isExposed() || _handle.isEmpty()) {
 		return;
 	}
 
 	const auto wayland = Wayland();
+	if (!wayland) {
+		return;
+	}
+
+	const auto guard = gsl::finally([&] {
+		if (!_imported) {
+			return;
+		}
+		const auto surface = reinterpret_cast<wl_surface*>(_window->winId());
+		wayland->proxyMarshalFlags(
+			reinterpret_cast<wl_proxy*>(_imported),
+			1,
+			nullptr,
+			wayland->proxyGetVersion(reinterpret_cast<wl_proxy*>(_imported)),
+			0,
+			surface);
+	});
+
+	if (_imported) {
+		return;
+	}
+
+	using namespace QNativeInterface;
+	const auto native = qApp->nativeInterface<QWaylandApplication>();
+	if (!native) {
+		return;
+	}
+
 	const auto importer = WaylandImporter(native->display());
-	if (!wayland || !importer) {
+	if (!importer) {
 		return;
 	}
 
@@ -501,21 +506,11 @@ void WaylandImportedParent::apply() {
 			0,
 			nullptr,
 			handle.constData()));
-	if (!_imported) {
-		return;
-	}
 
 	wayland->proxyAddListener(
 		reinterpret_cast<wl_proxy*>(_imported),
 		reinterpret_cast<void(**)(void)>(&kWaylandImportedListener),
 		this);
-	wayland->proxyMarshalFlags(
-		reinterpret_cast<wl_proxy*>(_imported),
-		1,
-		nullptr,
-		wayland->proxyGetVersion(reinterpret_cast<wl_proxy*>(_imported)),
-		0,
-		surface);
 }
 
 void WaylandImportedParent::destroyImported() {
@@ -535,7 +530,9 @@ void WaylandImportedParent::ImportedDestroyed(
 	const auto self = static_cast<WaylandImportedParent*>(data);
 	self->_imported = nullptr;
 }
+#endif // Qt >= 6.9.0
 
+#ifndef DESKTOP_APP_DISABLE_PRIVATE_QT_API
 void ShowWaylandWindowMenu(not_null<QWidget*> widget, const QPoint &point) {
 	static const auto wl_proxy_marshal_array = [] {
 		void (*result)(
@@ -585,9 +582,14 @@ void ShowWaylandWindowMenu(not_null<QWidget*> widget, const QPoint &point) {
 			wl_argument{ .i = pos.y() },
 		}.data());
 }
+#endif // !DESKTOP_APP_DISABLE_PRIVATE_QT_API
 #endif // wayland
 
 } // namespace
+
+bool IsMaximizedNatively(not_null<QWidget*> window) {
+	return window->isMaximized();
+}
 
 bool IsApplicationActive() {
 	return QApplication::activeWindow() != nullptr;
@@ -659,12 +661,13 @@ void ClearTransientParent(not_null<QWidget*> widget) {
 void SetForeignTransientParent(
 		not_null<QWidget*> widget,
 		const ForeignParent &parent) {
-#if defined QT_FEATURE_wayland && QT_CONFIG(wayland)
+	const auto window = widget->windowHandle();
+	if (!window) {
+		return;
+	}
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0) && defined QT_FEATURE_wayland && QT_CONFIG(wayland)
 	if (::Platform::IsWayland()) {
-		const auto window = widget->windowHandle();
-		if (!window) {
-			return;
-		}
 		if (const auto existingObject = window->findChild<QObject*>(
 				kWaylandImportedObjectName,
 				Qt::FindDirectChildrenOnly)) {
@@ -685,13 +688,9 @@ void SetForeignTransientParent(
 		}
 		return;
 	}
-#endif // wayland
+#endif // Qt >= 6.9.0 && wayland
 
 	if (::Platform::IsX11()) {
-		const auto window = widget->windowHandle();
-		if (!window) {
-			return;
-		}
 		const auto id = (parent.type == ForeignParent::Type::X11)
 			? WId(parent.x11)
 			: WId(0);
@@ -724,7 +723,7 @@ void SetForeignTransientParent(
 }
 
 bool WindowMarginsSupported() {
-#if defined QT_FEATURE_wayland && QT_CONFIG(wayland)
+#if !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API && defined QT_FEATURE_wayland && QT_CONFIG(wayland)
 	static const auto WaylandResult = [] {
 		using namespace QNativeInterface::Private;
 		QWindow window;
@@ -735,7 +734,7 @@ bool WindowMarginsSupported() {
 	if (WaylandResult) {
 		return true;
 	}
-#endif // wayland
+#endif // !DESKTOP_APP_DISABLE_PRIVATE_QT_API && wayland
 
 	namespace XCB = base::Platform::XCB;
 	if (::Platform::IsX11()
@@ -749,18 +748,14 @@ bool WindowMarginsSupported() {
 }
 
 void SetWindowMargins(not_null<QWidget*> widget, const QMargins &margins) {
-#if defined QT_FEATURE_wayland && QT_CONFIG(wayland)
+#if !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API && defined QT_FEATURE_wayland && QT_CONFIG(wayland)
 	using namespace QNativeInterface::Private;
 	const auto window = not_null(widget->windowHandle());
-	const auto platformWindow = not_null(window->handle());
 	if (const auto native = window->nativeInterface<QWaylandWindow>()) {
-		native->setCustomMargins(
-			margins
-				* window->devicePixelRatio()
-				/ platformWindow->devicePixelRatio());
+		native->setCustomMargins(margins);
 		return;
 	}
-#endif // wayland
+#endif // !DESKTOP_APP_DISABLE_PRIVATE_QT_API && wayland
 
 	if (::Platform::IsX11()) {
 		SetXCBFrameExtents(widget, margins);
@@ -769,12 +764,12 @@ void SetWindowMargins(not_null<QWidget*> widget, const QMargins &margins) {
 }
 
 void ShowWindowMenu(not_null<QWidget*> widget, const QPoint &point) {
-#if defined QT_FEATURE_wayland && QT_CONFIG(wayland)
+#if !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API && defined QT_FEATURE_wayland && QT_CONFIG(wayland)
 	if (::Platform::IsWayland()) {
 		ShowWaylandWindowMenu(widget, point);
 		return;
 	}
-#endif // wayland
+#endif // !DESKTOP_APP_DISABLE_PRIVATE_QT_API && wayland
 
 	if (::Platform::IsX11()) {
 		ShowXCBWindowMenu(widget, point);

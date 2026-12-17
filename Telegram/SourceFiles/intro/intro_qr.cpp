@@ -7,32 +7,33 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "intro/intro_qr.h"
 
+#include "ayu/ui/ayu_logo.h"
+
+#include "base/unixtime.h"
 #include "boxes/abstract_box.h"
-#include "data/components/passkeys.h"
-#include "intro/intro_phone.h"
-#include "intro/intro_widget.h"
-#include "intro/intro_password_check.h"
-#include "lang/lang_keys.h"
-#include "ui/widgets/buttons.h"
-#include "ui/widgets/labels.h"
-#include "ui/wrap/fade_wrap.h"
-#include "ui/wrap/vertical_layout.h"
-#include "ui/effects/radial_animation.h"
-#include "ui/text/text_utilities.h"
-#include "ui/image/image_prepare.h"
-#include "ui/painter.h"
-#include "main/main_app_config.h"
-#include "main/main_account.h"
-#include "ui/boxes/confirm_box.h"
 #include "core/application.h"
 #include "core/core_cloud_password.h"
 #include "core/update_checker.h"
-#include "base/unixtime.h"
-#include "qr/qr_generate.h"
+#include "data/components/passkeys.h"
+#include "data/data_passkey_deserialize.h"
+#include "intro/intro_password_check.h"
+#include "intro/intro_phone.h"
+#include "intro/intro_widget.h"
+#include "lang/lang_keys.h"
+#include "main/main_account.h"
+#include "main/main_app_config.h"
 #include "platform/platform_webauthn.h"
+#include "qr/qr_generate.h"
+#include "ui/boxes/confirm_box.h"
+#include "ui/effects/radial_animation.h"
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/labels.h"
+#include "ui/wrap/vertical_layout.h"
+#include "ui/painter.h"
+
 #include "styles/style_intro.h"
 
-// XGram includes
+// AyuGram includes
 #include "main/main_domain.h"
 
 
@@ -66,7 +67,8 @@ namespace {
 
 [[nodiscard]] not_null<Ui::RpWidget*> PrepareQrWidget(
 		not_null<QWidget*> parent,
-		rpl::producer<QByteArray> codes) {
+		rpl::producer<QByteArray> codes,
+		rpl::producer<bool> active) {
 	struct State {
 		explicit State(Fn<void()> callback)
 		: waiting(callback, st::defaultInfiniteRadialAnimation) {
@@ -123,9 +125,22 @@ namespace {
 	std::move(
 		palettes
 	) | rpl::map([] {
-		return TelegramLogoImage();
+		return XGramLogoImage();
 	}) | rpl::on_next([=](QImage &&image) {
 		state->center = std::move(image);
+	}, result->lifetime());
+	std::move(
+		active
+	) | rpl::on_next([=](bool active) {
+		if (active) {
+			state->previous = QImage();
+			state->qr = QImage();
+			state->shown.stop();
+			state->waiting.start();
+		} else {
+			state->waiting.stop(anim::type::instant);
+		}
+		result->update();
 	}, result->lifetime());
 	result->paintRequest(
 	) | rpl::on_next([=](QRect clip) {
@@ -271,7 +286,7 @@ void QrWidget::checkForTokenUpdate(const MTPUpdate &update) {
 }
 
 void QrWidget::submit() {
-	goReplace<PhoneWidget>(Animate::Forward);
+	goNextOrBack<PhoneWidget>();
 }
 
 rpl::producer<QString> QrWidget::nextButtonText() const {
@@ -283,7 +298,10 @@ bool QrWidget::hasBack() const {
 }
 
 void QrWidget::setupControls() {
-	const auto code = PrepareQrWidget(this, _qrCodes.events());
+	const auto code = PrepareQrWidget(
+		this,
+		_qrCodes.events(),
+		_qrActive.events());
 	rpl::combine(
 		sizeValue(),
 		code->widthValue()
@@ -384,10 +402,10 @@ void QrWidget::setupPasskeyLink() {
 	}, _passkey->lifetime());
 
 	_passkey->setClickedCallback([=] {
-		const auto initialDc = api().instance().mainDcId();
-		::Data::InitPasskeyLogin(api(), [=](
-			const ::Data::Passkey::LoginData &loginData) {
-			Platform::WebAuthn::Login(loginData, [=](
+		const auto attempt = [=](
+				const ::Data::Passkey::LoginData &loginData) {
+			const auto initialDc = _passkeyLoginDc;
+			Platform::WebAuthn::Login(loginData, crl::guard(this, [=](
 					Platform::WebAuthn::LoginResult result) {
 				if (result.userHandle.isEmpty()) {
 					using Error = Platform::WebAuthn::Error;
@@ -403,19 +421,35 @@ void QrWidget::setupPasskeyLink() {
 					result,
 					[=](const MTPauth_Authorization &auth) { done(auth); },
 					[=](QString error) {
+						_passkeyLoginData = std::nullopt;
 						if (error == u"SESSION_PASSWORD_NEEDED"_q) {
 							sendCheckPasswordRequest();
 						} else {
 							showError(rpl::single(error));
 						}
 					});
+			}));
+		};
+		if (_passkeyLoginData
+			&& (crl::now() - _passkeyLoginTime
+				< crl::time(_passkeyLoginData->timeout))) {
+			attempt(*_passkeyLoginData);
+		} else {
+			_passkeyLoginData = std::nullopt;
+			const auto initedDc = api().instance().mainDcId();
+			::Data::InitPasskeyLogin(api(), [=](
+				const ::Data::Passkey::LoginData &loginData) {
+				_passkeyLoginData = loginData;
+				_passkeyLoginTime = crl::now();
+				_passkeyLoginDc = initedDc;
+				attempt(loginData);
 			});
-		});
+		}
 	});
 }
 
 void QrWidget::refreshCode() {
-	if (_requestId) {
+	if (_requestId || _stopped) {
 		return;
 	}
 	_requestId = api().request(MTPauth_ExportLoginToken(
@@ -512,6 +546,10 @@ void QrWidget::activate() {
 	Step::activate();
 	showChildren();
 
+	if (base::take(_stopped)) {
+		_qrActive.fire(true);
+		refreshCode();
+	}
 	if (_skip) {
 		_skip->setFocus(Qt::OtherFocusReason);
 	}
@@ -519,6 +557,10 @@ void QrWidget::activate() {
 
 void QrWidget::finished() {
 	Step::finished();
+	_stopped = true;
+	_forceRefresh = false;
+	_qrActive.fire(false);
+	hideError();
 	_refreshTimer.cancel();
 	apiClear();
 	cancelled();
@@ -528,7 +570,7 @@ void QrWidget::cancelled() {
 	api().request(base::take(_requestId)).cancel();
 }
 
-QImage TelegramLogoImage() {
+QImage XGramLogoImage() {
 	const auto size = QSize(st::introQrCenterSize, st::introQrCenterSize);
 	auto result = QImage(
 		size * style::DevicePixelRatio(),
@@ -538,10 +580,19 @@ QImage TelegramLogoImage() {
 	{
 		auto p = QPainter(&result);
 		auto hq = PainterHighQualityEnabler(p);
-		p.setBrush(QrActiveColor());
+		p.setBrush(Qt::white);
 		p.setPen(Qt::NoPen);
 		p.drawEllipse(QRect(QPoint(), size));
-		st::introQrPlane.paintInCenter(p, QRect(QPoint(), size));
+		const auto &rooster = AyuAssets::xgramRooster();
+		const auto inset = st::introQrCenterSize / 12;
+		const auto target = rooster.size().scaled(
+			size - QSize(2 * inset, 2 * inset),
+			Qt::KeepAspectRatio);
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		p.drawImage(QRect(
+			QPoint((size.width() - target.width()) / 2,
+				(size.height() - target.height()) / 2),
+			target), rooster);
 	}
 	return result;
 }

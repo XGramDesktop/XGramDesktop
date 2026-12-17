@@ -10,41 +10,42 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/compose/compose_show.h"
 #include "chat_helpers/emoji_list_widget.h"
 #include "chat_helpers/stickers_lottie.h"
+#include "data/stickers/data_custom_emoji.h"
 #include "data/data_ai_compose_tones.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_forum_icons.h"
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
-#include "data/stickers/data_custom_emoji.h"
 #include "history/view/media/history_view_sticker_player.h"
 #include "lang/lang_keys.h"
 #include "main/session/session_show.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "settings/sections/settings_premium.h"
-#include "ui/abstract_button.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/controls/custom_emoji_toast_icon.h"
 #include "ui/controls/warning_tooltip.h"
 #include "ui/effects/animations.h"
 #include "ui/layers/generic_box.h"
 #include "ui/layers/show.h"
-#include "ui/painter.h"
 #include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
-#include "ui/vertical_list.h"
+#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
-#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/shadow.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/wrap/vertical_layout.h"
+#include "ui/abstract_button.h"
+#include "ui/painter.h"
+#include "ui/vertical_list.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_boxes.h"
 #include "styles/style_chat_helpers.h"
+#include "styles/style_compose_ai_box.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_layers.h"
 
@@ -387,7 +388,23 @@ not_null<Ui::AbstractButton*> AddAiToneIconPreview(
 
 namespace {
 
-void SetupToneBox(
+void SetToneSubmitPending(
+		const QPointer<Ui::RoundButton> &button,
+		bool pending) {
+	if (!button) {
+		return;
+	}
+	if (pending) {
+		button->clearState();
+	}
+	button->setDisabled(pending);
+	button->setAttribute(Qt::WA_TransparentForMouseEvents, pending);
+	button->setTextFgOverride(pending
+		? anim::color(st::activeButtonBg, st::activeButtonFg, 0.5)
+		: std::optional<QColor>());
+}
+
+QPointer<Ui::RoundButton> SetupToneBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Main::Session*> session,
 		DocumentId initialEmojiId,
@@ -565,6 +582,7 @@ void SetupToneBox(
 
 	const auto submitBtn = box->addButton(std::move(submitLabel), save);
 	submitBtn->setFullRadius(true);
+	return submitBtn;
 }
 
 } // namespace
@@ -573,7 +591,12 @@ void CreateAiToneBox(
 		not_null<Ui::GenericBox*> box,
 		not_null<Main::Session*> session,
 		Fn<void(Data::AiComposeTone)> saved) {
-	SetupToneBox(
+	struct State {
+		QPointer<Ui::RoundButton> submitButton;
+		bool pending = false;
+	};
+	const auto state = box->lifetime().make_state<State>();
+	state->submitButton = SetupToneBox(
 		box,
 		session,
 		DocumentId(0),
@@ -586,6 +609,11 @@ void CreateAiToneBox(
 				const QString &name,
 				const QString &prompt,
 				bool displayAuthor) {
+			if (state->pending) {
+				return;
+			}
+			state->pending = true;
+			SetToneSubmitPending(state->submitButton, true);
 			session->data().aiComposeTones().create(
 				name,
 				prompt,
@@ -600,6 +628,8 @@ void CreateAiToneBox(
 					}
 				}),
 				crl::guard(box, [=](const MTP::Error &error) {
+					state->pending = false;
+					SetToneSubmitPending(state->submitButton, false);
 					if (error.type() == u"TONES_SAVED_TOO_MANY"_q) {
 						ShowAiComposeToneLimitError(box->uiShow(), session);
 					} else if (!MTP::IgnoreError(error)) {

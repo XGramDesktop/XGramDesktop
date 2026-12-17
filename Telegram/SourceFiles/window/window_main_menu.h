@@ -7,13 +7,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "base/timer.h"
-#include "base/object_ptr.h"
 #include "base/binary_guard.h"
-#include "ui/rp_widget.h"
-#include "ui/unread_badge.h"
+#include "base/object_ptr.h"
+#include "base/timer.h"
 #include "ui/controls/swipe_handler_data.h"
 #include "ui/layers/layer_widget.h"
+#include "ui/rp_widget.h"
+#include "ui/unread_badge.h"
+
+class QPainter;
 
 namespace base {
 enum class EventFilterResult;
@@ -61,6 +63,7 @@ private:
 	bool eventHook(QEvent *event) override;
 	void paintEvent(QPaintEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
+	void hideEvent(QHideEvent *e) override;
 
 	void doSetInnerFocus() override {
 		setFocus();
@@ -71,6 +74,7 @@ private:
 	void setupAccounts();
 	void setupAccountsToggle();
 	void setupSetEmojiStatus();
+	void setupEmojiStatusDismiss();
 	void setupArchive();
 	void setupMenu();
 	void updateControlsGeometry();
@@ -83,7 +87,7 @@ private:
 	[[nodiscard]] base::EventFilterResult redirectToInnerChecked(
 		not_null<QEvent*> e);
 
-	void drawName(Painter &p);
+	void drawName(QPainter &p);
 
 	const not_null<SessionController*> _controller;
 	object_ptr<Ui::UserpicButton> _userpicButton;
@@ -113,6 +117,7 @@ private:
 
 	rpl::variable<bool> _showFinished = false;
 	bool _insideEventRedirect = false;
+	bool _emojiStatusDismissSetup = false;
 
 };
 

@@ -15,17 +15,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_common.h"
 #include "ui/effects/animation_value.h"
 #include "ui/layers/generic_box.h"
-#include "ui/painter.h"
-#include "ui/power_saving.h"
-#include "ui/rect.h"
-#include "ui/round_rect.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_custom_emoji.h"
-#include "ui/ui_rpl_filter.h"
-#include "ui/ui_utility.h"
-#include "ui/unread_badge_paint.h"
-#include "ui/vertical_list.h"
-#include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/elastic_scroll.h"
 #include "ui/widgets/labels.h"
@@ -34,17 +25,25 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/wrap/padding_wrap.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
-#include "styles/style_boxes.h"
-#include "styles/style_chat_helpers.h"
+#include "ui/painter.h"
+#include "ui/power_saving.h"
+#include "ui/rect.h"
+#include "ui/round_rect.h"
+#include "ui/ui_rpl_filter.h"
+#include "ui/ui_utility.h"
+#include "ui/unread_badge_paint.h"
+#include "ui/vertical_list.h"
+#include "ui/vertical_list.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_dialogs.h"
-#include "styles/style_layers.h"
-#include "styles/style_premium.h"
 #include "styles/style_settings.h"
 #include "styles/style_window.h"
 
 namespace Dialogs {
 namespace {
+
+constexpr auto kButtonLayoutPasses = 8;
 
 [[nodiscard]] QString FormatUnconfirmedAuthMessage(
 		const std::vector<Data::UnreviewedAuth> &list) {
@@ -52,12 +51,35 @@ namespace {
 		return QString();
 	} else if (list.size() == 1) {
 		const auto &auth = list.at(0);
+		if (auth.botId) {
+			return tr::lng_unconfirmed_auth_single_bot(
+				tr::now,
+				lt_bot,
+				auth.botName.isEmpty()
+					? tr::lng_status_bot(tr::now)
+					: auth.botName,
+				lt_from,
+				auth.device.isEmpty()
+					? auth.location
+					: auth.location.isEmpty()
+					? auth.device
+					: auth.device + u", "_q + auth.location);
+		}
 		return tr::lng_unconfirmed_auth_single(
 			tr::now,
 			lt_from,
 			auth.device,
 			lt_country,
 			auth.location);
+	}
+	const auto hasBots = ranges::any_of(list, [](const auto &auth) {
+		return auth.botId != 0;
+	});
+	if (hasBots) {
+		return tr::lng_unconfirmed_auth_connections(
+			tr::now,
+			lt_count,
+			list.size());
 	}
 	auto commonLocation = list.at(0).location;
 	for (auto i = 1; i < list.size(); ++i) {
@@ -130,12 +152,7 @@ int PaintSuggestionBubbleBackground(
 		pill.width() / 2,
 		pill.height() / 2,
 	});
-	shadow.paint(p, pill, radius);
-	auto hq = PainterHighQualityEnabler(p);
-	p.setBrush(st::dialogsBg);
-	p.setPen(Qt::NoPen);
-	p.drawRoundedRect(pill, radius, radius);
-	PaintPillOutline(p, pill, radius);
+	PaintPillBackground(p, shadow, pill, radius);
 	return radius;
 }
 
@@ -196,17 +213,26 @@ int UnconfirmedAuthWrap::resizeGetHeight(int newWidth) {
 		return int(base::SafeRound(
 			fullHeight * (1. - _collapseProgress)));
 	}
-	if (const auto w = wrapped()) {
+	const auto w = wrapped();
+	if (TopBarSuggestionNarrow(newWidth)) {
+		if (w) {
+			w->hide();
+		}
+		return 0;
+	}
+	if (w) {
+		w->show();
 		w->resizeToWidth(newWidth);
 	}
-	return wrapped() ? wrapped()->height() : 0;
+	return w ? w->height() : 0;
 }
 
 not_null<UnconfirmedAuthWrap*> CreateUnconfirmedAuthContent(
 		not_null<Ui::RpWidget*> parent,
 		rpl::producer<std::vector<Data::UnreviewedAuth>> list,
-		Fn<void(bool)> callback,
-		rpl::producer<float64> collapseProgress) {
+		Fn<void(bool, Fn<void()>)> callback,
+		rpl::producer<float64> collapseProgress,
+		rpl::producer<bool> busy) {
 	const auto wrap = Ui::CreateChild<UnconfirmedAuthWrap>(
 		parent,
 		object_ptr<Ui::VerticalLayout>(parent));
@@ -230,7 +256,11 @@ not_null<UnconfirmedAuthWrap*> CreateUnconfirmedAuthContent(
 	content->add(
 		object_ptr<Ui::FlatLabel>(
 			content,
-			tr::lng_unconfirmed_auth_title(),
+			rpl::duplicate(list) | rpl::map([](const auto &list) {
+				return (list.size() == 1 && list.front().botId)
+					? tr::lng_unconfirmed_auth_title_bot()
+					: tr::lng_unconfirmed_auth_title();
+			}) | rpl::flatten_latest(),
 			st::dialogsUnconfirmedAuthTitle),
 		padding,
 		style::al_top);
@@ -240,7 +270,9 @@ not_null<UnconfirmedAuthWrap*> CreateUnconfirmedAuthContent(
 	content->add(
 		object_ptr<Ui::FlatLabel>(
 			content,
-			std::move(list) | rpl::map(FormatUnconfirmedAuthMessage),
+			rpl::duplicate(list) | rpl::filter([](const auto &list) {
+				return !list.empty();
+			}) | rpl::map(FormatUnconfirmedAuthMessage),
 			st::dialogsUnconfirmedAuthAbout),
 		padding,
 		style::al_top)->setTryMakeSimilarLines(true);
@@ -257,18 +289,35 @@ not_null<UnconfirmedAuthWrap*> CreateUnconfirmedAuthContent(
 		buttons,
 		tr::lng_unconfirmed_auth_deny(),
 		st::dialogsUnconfirmedAuthButtonNo);
-	yes->setClickedCallback([=] {
-		wrap->toggle(false, anim::type::normal);
-		base::call_delayed(st::universalDuration, wrap, [=] {
-			callback(true);
-		});
-	});
-	no->setClickedCallback([=] {
-		wrap->toggle(false, anim::type::normal);
-		base::call_delayed(st::universalDuration, wrap, [=] {
-			callback(false);
-		});
-	});
+	struct State {
+		bool busy = false;
+		bool empty = false;
+	};
+	const auto state = wrap->lifetime().make_state<State>();
+	rpl::combine(std::move(list), std::move(busy)) | rpl::on_next([=](
+			const auto &list,
+			bool busy) {
+		state->busy = busy;
+		state->empty = list.empty();
+		yes->setDisabled(busy || state->empty);
+		no->setDisabled(busy || state->empty);
+		yes->setText(busy
+			? tr::lng_contacts_loading()
+			: tr::lng_unconfirmed_auth_confirm());
+	}, wrap->lifetime());
+	const auto submit = [=](bool confirmed) {
+		if (yes->isDisabled()) {
+			return;
+		}
+		yes->setDisabled(true);
+		no->setDisabled(true);
+		callback(confirmed, crl::guard(wrap, [=] {
+			yes->setDisabled(state->busy || state->empty);
+			no->setDisabled(state->busy || state->empty);
+		}));
+	};
+	yes->setClickedCallback([=] { submit(true); });
+	no->setClickedCallback([=] { submit(false); });
 	buttons->sizeValue(
 	) | rpl::filter_size(
 	) | rpl::on_next([=](const QSize &s) {
@@ -297,6 +346,23 @@ TopBarSuggestionContent::TopBarSuggestionContent(
 , _emojiPaused(std::move(emojiPaused)) {
 	_leftPadding = st::dialogsTopBarLeftPadding;
 	setRightIcon(RightIcon::Close);
+	Ui::AbstractButton::setClickedCallback([=] {
+		if (TopBarSuggestionNarrow(width())) {
+			if (_narrowExpandCallback) {
+				_narrowExpandCallback();
+			}
+		} else if (_suggestionClickCallback) {
+			_suggestionClickCallback();
+		}
+	});
+}
+
+void TopBarSuggestionContent::setClickedCallback(Fn<void()> callback) {
+	_suggestionClickCallback = std::move(callback);
+}
+
+void TopBarSuggestionContent::setNarrowExpandCallback(Fn<void()> callback) {
+	_narrowExpandCallback = std::move(callback);
 }
 
 void TopBarSuggestionContent::setRightIcon(RightIcon icon) {
@@ -372,21 +438,43 @@ void TopBarSuggestionContent::setRightButton(
 		sizeValue(),
 		_rightButton->sizeValue()
 	) | rpl::on_next([=](QSize outer, QSize inner) {
-		const auto cardHeight = _geometry.cardInnerHeight
-			? _geometry.cardInnerHeight
-			: (outer.height() - rect::m::sum::v(margins));
-		const auto verticalGap = (cardHeight - inner.height()) / 2;
-		const auto rightInset = _geometry.rightInset
-			? _geometry.rightInset
-			: (margins.right() + verticalGap);
 		_rightButton->moveToRight(
-			rightInset,
-			margins.top() + verticalGap,
+			rightButtonInset(outer.height()),
+			margins.top() + rightButtonVerticalGap(outer.height()),
 			outer.width());
 	}, _rightButton->lifetime());
 	_rightButton->setFullRadius(true);
 	_rightButton->setClickedCallback(std::move(callback));
 	_rightButton->show();
+	_rightButton->widthValue() | rpl::on_next([=] {
+		if (width() > 0) {
+			resizeToWidth(width());
+		}
+		update();
+	}, _rightButton->lifetime());
+}
+
+int TopBarSuggestionContent::rightButtonVerticalGap(int outerHeight) const {
+	const auto &margins = st::dialogsTopBarSuggestionMargins;
+	const auto cardHeight = _geometry.cardInnerHeight
+		? _geometry.cardInnerHeight
+		: (outerHeight - rect::m::sum::v(margins));
+	return (cardHeight - _rightButton->height()) / 2;
+}
+
+int TopBarSuggestionContent::rightButtonInset(int outerHeight) const {
+	return _geometry.rightInset
+		? _geometry.rightInset
+		: (st::dialogsTopBarSuggestionMargins.right()
+			+ rightButtonVerticalGap(outerHeight));
+}
+
+int TopBarSuggestionContent::rightButtonSkip(int outerHeight) const {
+	return _rightButton
+		? (rightButtonInset(outerHeight)
+			+ _rightButton->width()
+			+ st::dialogsTopBarSuggestionMargins.right())
+		: 0;
 }
 
 void TopBarSuggestionContent::setRightBadge(rpl::producer<int> count) {
@@ -410,13 +498,24 @@ void TopBarSuggestionContent::setRightBadge(rpl::producer<int> count) {
 
 void TopBarSuggestionContent::draw(QPainter &p) {
 	const auto outer = Ui::RpWidget::rect();
-	if (TopBarSuggestionNarrow(width())) {
-		if (_leadingWidget) {
-			_leadingWidget->hide();
+	const auto setControlsVisible = [&](bool visible) {
+		const auto widgets = std::array<Ui::RpWidget*, 4>{
+			_leadingWidget.data(),
+			_rightHide.get(),
+			_rightArrow.get(),
+			_rightButton.get(),
+		};
+		for (const auto widget : widgets) {
+			if (widget) {
+				widget->setVisible(visible);
+			}
 		}
+	};
+	if (TopBarSuggestionNarrow(width())) {
+		setControlsVisible(false);
 		const auto &margins = st::dialogsTopBarSuggestionMargins;
 		const auto pill = outer - margins;
-		PaintSuggestionBubbleBackground(
+		const auto radius = PaintSuggestionBubbleBackground(
 			p,
 			outer,
 			_shadow,
@@ -424,6 +523,11 @@ void TopBarSuggestionContent::draw(QPainter &p) {
 		if (pill.isEmpty()) {
 			return;
 		}
+		auto clipPath = QPainterPath();
+		clipPath.addRoundedRect(pill, radius, radius);
+		p.setClipPath(clipPath);
+		Ui::RippleButton::paintRipple(p, 0, 0);
+		p.setClipping(false);
 		const auto accentSide = st::dialogsRequestsBubbleIconSize;
 		const auto accent = QRect(
 			pill.x() + (pill.width() - accentSide) / 2,
@@ -438,9 +542,7 @@ void TopBarSuggestionContent::draw(QPainter &p) {
 		st::dialogsRequestsBubbleIcon.paintInCenter(p, accent);
 		return;
 	}
-	if (_leadingWidget) {
-		_leadingWidget->show();
-	}
+	setControlsVisible(true);
 	const auto &margins = st::dialogsTopBarSuggestionMargins;
 	const auto pill = outer - margins;
 
@@ -472,16 +574,21 @@ void TopBarSuggestionContent::draw(QPainter &p) {
 			: 0)
 		- leftPadding
 		- rightPadding;
-	const auto availableWidth = availableWidthNoPhoto
+	const auto availableWidthNoButton = availableWidthNoPhoto
 		- (_rightHide ? _rightHide->width() : 0)
 		- (_rightBadgeText.isEmpty() ? 0 : _rightBadgeSize.width());
+	const auto availableWidth = _rightButton
+		? std::min(
+			availableWidthNoButton,
+			outer.width() - rightButtonSkip(outer.height()) - leftPadding)
+		: availableWidthNoButton;
 	const auto titleRight = leftPadding;
 	const auto hasSecondLineTitle = availableWidth < _contentTitle.maxWidth();
 	const auto paused = On(PowerSaving::kEmojiChat)
 		|| (_emojiPaused && _emojiPaused());
 	p.setPen(st::windowActiveTextFg);
 	p.setPen(st::windowFg);
-	{
+	if (availableWidth > 0) {
 		const auto left = leftPadding;
 		const auto top = topPadding;
 		_contentTitle.draw(p, {
@@ -494,7 +601,7 @@ void TopBarSuggestionContent::draw(QPainter &p) {
 			.elisionLines = hasSecondLineTitle ? 2 : 1,
 		});
 	}
-	{
+	if (availableWidth > 0) {
 		const auto left = leftPadding;
 		const auto top = hasSecondLineTitle
 			? (topPadding
@@ -620,16 +727,53 @@ int TopBarSuggestionContent::resizeGetHeight(int newWidth) {
 		return int(base::SafeRound(
 			withMargins * (1. - _collapseProgress)));
 	}
-	const auto topPadding = st::msgReplyPadding.top();
-	const auto bottomPadding = st::msgReplyPadding.top();
 	const auto availableWidthNoPhoto = newWidth
 		- rect::m::sum::h(margins)
 		- (_rightArrow
 			? (_rightArrow->width() / 4 * 3) // Takes full height.
 			: 0)
 		- _leftPadding;
-	const auto availableWidth = availableWidthNoPhoto
+	const auto availableWidthNoButton = availableWidthNoPhoto
 		- (_rightHide ? _rightHide->width() : 0);
+	if (!_rightButton) {
+		return int(base::SafeRound(
+			fullHeightFor(availableWidthNoButton)
+				* (1. - _collapseProgress)));
+	}
+	const auto availableFor = [&](int outerHeight) {
+		return std::min(
+			availableWidthNoButton,
+			newWidth
+				- rightButtonSkip(outerHeight)
+				- margins.left()
+				- _leftPadding);
+	};
+	// The button inset grows with the height, which can wrap more text.
+	auto outerHeight = height();
+	auto settled = false;
+	for (auto i = 0; i != kButtonLayoutPasses; ++i) {
+		const auto available = availableFor(outerHeight);
+		const auto full = fullHeightFor(available);
+		if (full == outerHeight) {
+			settled = (available > 0);
+			break;
+		}
+		outerHeight = full;
+	}
+	if (!settled) {
+		const auto tallest = (_geometry.cardInnerHeight
+			? _geometry.cardInnerHeight
+			: st::sponsoredMessageBarMaxHeight) + rect::m::sum::v(margins);
+		const auto available = availableFor(tallest);
+		outerHeight = (available > 0) ? fullHeightFor(available) : tallest;
+	}
+	return int(base::SafeRound(outerHeight * (1. - _collapseProgress)));
+}
+
+int TopBarSuggestionContent::fullHeightFor(int availableWidth) const {
+	const auto &margins = st::dialogsTopBarSuggestionMargins;
+	const auto topPadding = st::msgReplyPadding.top();
+	const auto bottomPadding = st::msgReplyPadding.top();
 	if (availableWidth <= 0) {
 		return topPadding + bottomPadding + rect::m::sum::v(margins);
 	}
@@ -662,8 +806,7 @@ int TopBarSuggestionContent::resizeGetHeight(int newWidth) {
 	const auto capped = std::min(
 		natural,
 		st::sponsoredMessageBarMaxHeight);
-	const auto withMargins = capped + rect::m::sum::v(margins);
-	return int(base::SafeRound(withMargins * (1. - _collapseProgress)));
+	return capped + rect::m::sum::v(margins);
 }
 
 void TopBarSuggestionContent::setCollapseProgress(
@@ -704,7 +847,7 @@ void TopBarSuggestionContent::setLeadingWidget(Ui::RpWidget *widget) {
 	widget->setParent(this);
 	widget->setAttribute(Qt::WA_TransparentForMouseEvents);
 	const auto &margins = st::dialogsTopBarSuggestionMargins;
-	const auto &row = st::defaultDialogRow;
+	const auto iconPadding = st::dialogsTopBarSuggestionIconPadding;
 	sizeValue() | rpl::filter_size(
 	) | rpl::on_next([=](const QSize &s) {
 		widget->raise();
@@ -714,15 +857,14 @@ void TopBarSuggestionContent::setLeadingWidget(Ui::RpWidget *widget) {
 			: (s.height() - rect::m::sum::v(margins));
 		const auto leftInset = _geometry.iconLeft
 			? _geometry.iconLeft
-			: (row.padding.left()
-				+ (row.photoSize - widget->width()) / 2);
+			: (margins.left() + iconPadding);
 		widget->moveToLeft(
 			leftInset,
 			margins.top() + (cardHeight - widget->height()) / 2);
 	}, _leadingWidgetLifetime);
-	const auto padding = (_geometry.leadingTextSkip
-		? _geometry.leadingTextSkip
-		: row.nameLeft) - margins.left();
+	const auto padding = _geometry.leadingTextSkip
+		? (_geometry.leadingTextSkip - margins.left())
+		: (iconPadding + widget->width() + iconPadding);
 	if (_leftPadding != padding) {
 		_leftPadding = padding;
 		resizeToWidth(width());
@@ -758,7 +900,14 @@ void MountTopBarSuggestion(MountTopBarSuggestionArgs args) {
 	}
 	wrap->setParent(scroll);
 	wrap->raise();
-	wrap->heightValue() | rpl::on_next([=](int h) {
+	wrap->setVisible(wrap->toggled() || wrap->animating());
+	const auto lastHeight = wrap->entity()->lifetime().make_state<int>(-1);
+	const auto syncHeight = [=] {
+		const auto h = wrap->height();
+		if (*lastHeight == h) {
+			return;
+		}
+		*lastHeight = h;
 		if (placeholder) {
 			if (const auto raw = placeholder->get()) {
 				raw->resize(raw->width(), h);
@@ -768,15 +917,22 @@ void MountTopBarSuggestion(MountTopBarSuggestionArgs args) {
 		if (heightChanged) {
 			heightChanged(h);
 		}
-	}, wrap->entity()->lifetime());
+	};
+	wrap->heightValue() | rpl::to_empty | rpl::on_next(
+		syncHeight,
+		wrap->entity()->lifetime());
 	const auto pinToScroll = [=] {
 		wrap->resizeToWidth(scroll->width());
+		Ui::SendPendingMoveResizeEvents(wrap);
 		wrap->moveToLeft(0, 0);
+		syncHeight();
 	};
-	scroll->sizeValue(
-	) | rpl::to_empty | rpl::on_next(
-		pinToScroll,
-		wrap->entity()->lifetime());
+	rpl::merge(
+		scroll->sizeValue() | rpl::to_empty,
+		wrap->toggledValue() | rpl::filter([](bool shown) {
+			return shown;
+		}) | rpl::to_empty
+	) | rpl::on_next(pinToScroll, wrap->entity()->lifetime());
 	pinToScroll();
 }
 

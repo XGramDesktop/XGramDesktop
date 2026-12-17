@@ -144,7 +144,6 @@ public:
 		const TextWithEntities &textWithEntities,
 		Text::MarkedContext context = {});
 	void setSelectable(bool selectable);
-	void selectAll();
 	void setDoubleClickSelectsParagraph(bool doubleClickSelectsParagraph);
 	void setContextCopyText(const QString &copyText);
 	void setBreakEverywhere(bool breakEverywhere);

@@ -109,6 +109,23 @@ int TableLayout::resizeGetHeight(int newWidth) {
 	if (labelMax <= 0 || valueMin <= 0 || _rows.empty()) {
 		return 0;
 	}
+	auto valuesNatural = 0;
+	for (auto &row : _rows) {
+		if (!row.label || !row.value) {
+			continue;
+		}
+		const auto natural = row.value->naturalWidth();
+		if (natural < 0) {
+			valuesNatural = -1;
+			break;
+		}
+		valuesNatural = std::max(
+			valuesNatural,
+			natural + row.valueMargin.left() + row.valueMargin.right());
+	}
+	const auto labelLimit = (valuesNatural >= 0)
+		? std::max(labelMax, available - valuesNatural)
+		: labelMax;
 	auto label = _st.labelMinWidth;
 	for (auto &row : _rows) {
 		const auto natural = (row.label && row.value)
@@ -116,8 +133,8 @@ int TableLayout::resizeGetHeight(int newWidth) {
 				+ row.labelMargin.left()
 				+ row.labelMargin.right())
 			: 0;
-		if (natural < 0 || natural >= labelMax) {
-			label = labelMax;
+		if (natural < 0 || natural >= labelLimit) {
+			label = labelLimit;
 			break;
 		} else if (natural > label) {
 			label = natural;
@@ -225,6 +242,13 @@ void TableLayout::insertRow(
 			labelMargin,
 			valueMargin,
 		});
+		// heightValue() emits at subscribe time, for a row nothing has
+		// positioned yet, so rowVerticalSkip() would measure the new
+		// widgets at their natural width rather than their column width
+		// and publish a short height outward. The pass below positions and
+		// sizes the row, so that one echo is suppressed the way
+		// VerticalLayout::subscribeToWidth() suppresses its own.
+		const auto taken = std::exchange(_inResize, true);
 		if (wlabel) {
 			wlabel->heightValue(
 			) | rpl::on_next_done([=] {
@@ -233,6 +257,11 @@ void TableLayout::insertRow(
 				}
 			}, [=] {
 				removeChild(wlabel);
+			}, _rowsLifetime);
+
+			wlabel->naturalWidthValue(
+			) | rpl::skip(1) | rpl::on_next([=] {
+				childNaturalWidthUpdated();
 			}, _rowsLifetime);
 		}
 		if (wvalue) {
@@ -244,7 +273,15 @@ void TableLayout::insertRow(
 			}, [=] {
 				removeChild(wvalue);
 			}, _rowsLifetime);
+
+			wvalue->naturalWidthValue(
+			) | rpl::skip(1) | rpl::on_next([=] {
+				childNaturalWidthUpdated();
+			}, _rowsLifetime);
 		}
+		_inResize = taken;
+
+		childNaturalWidthUpdated();
 	}
 }
 
@@ -255,7 +292,13 @@ void TableLayout::childHeightUpdated(RpWidget *child) {
 	const auto end = _rows.end();
 	Assert(it != end);
 
-	auto top = it->top;
+	auto top = [&] {
+		if (it == _rows.begin()) {
+			return _st.border;
+		}
+		const auto prev = it - 1;
+		return prev->top + rowVerticalSkip(*prev);
+	}();
 	const auto outer = width();
 	for (; it != end; ++it) {
 		const auto &row = *it;
@@ -263,6 +306,14 @@ void TableLayout::childHeightUpdated(RpWidget *child) {
 		top += rowVerticalSkip(row);
 	}
 	resize(width(), _rows.empty() ? 0 : top);
+}
+
+void TableLayout::childNaturalWidthUpdated() {
+	if (_inResize || width() <= 0) {
+		return;
+	}
+	resizeToWidth(width(), true);
+	update();
 }
 
 void TableLayout::removeChild(RpWidget *child) {

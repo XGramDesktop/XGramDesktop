@@ -7,15 +7,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/chat/group_call_userpics.h"
 
+#include "base/random.h"
 #include "ui/paint/blobs.h"
 #include "ui/painter.h"
 #include "ui/power_saving.h"
-#include "base/random.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_chat_helpers.h"
 
-// XGram includes
-#include "xgram/ui/xgram_userpic.h"
+// AyuGram includes
+#include "ayu/ui/ayu_userpic.h"
 
 
 namespace Ui {
@@ -277,7 +278,9 @@ void GroupCallUserpics::validateCache(Userpic &userpic) {
 			p.setCompositionMode(QPainter::CompositionMode_Source);
 			p.setBrush(Qt::transparent);
 			p.setPen(pen);
-			XGramUserpic::PaintShape(p, QRectF(skip - size + shift, skip, size, size));
+			AyuUserpic::PaintShape(
+				p,
+				QRectF(skip - size + shift, skip, size, size));
 		}
 	}
 }

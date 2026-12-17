@@ -7,72 +7,76 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "ui/chat/attach/attach_bot_webview.h"
 
+#include "base/platform/base_platform_info.h"
+#include "base/debug_log.h"
+#include "base/invoke_queued.h"
+#include "base/qt_signal_producer.h"
+#include "base/random.h"
+#include "core/file_utilities.h"
+#include "core/shortcuts.h"
+#include "lang/lang_keys.h"
+#include "ui/boxes/confirm_box.h"
 #include "ui/chat/attach/attach_bot_downloads.h"
 #include "ui/chat/attach/attach_bot_webview_linux_shell.h"
 #include "ui/effects/radial_animation.h"
 #include "ui/effects/ripple_animation.h"
-#include "ui/boxes/confirm_box.h"
 #include "ui/layers/box_content.h"
 #include "ui/layers/standalone_layer_stack.h"
 #include "ui/platform/ui_platform_utility.h"
-#include "ui/round_rect.h"
 #include "ui/style/style_core_palette.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_utilities.h"
-#include "ui/widgets/separate_panel.h"
+#include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
-#include "ui/widgets/menu/menu_add_action_callback.h"
+#include "ui/widgets/separate_panel.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/integration.h"
 #include "ui/painter.h"
 #include "ui/rect.h"
+#include "ui/round_rect.h"
 #include "ui/ui_utility.h"
-#include "lang/lang_keys.h"
-#include "core/file_utilities.h"
-#include "webview/webview_embed.h"
 #include "webview/webview_dialog.h"
+#include "webview/webview_embed.h"
 #include "webview/webview_interface.h"
-#include "base/debug_log.h"
-#include "base/invoke_queued.h"
-#include "base/platform/base_platform_info.h"
-#include "base/qt_signal_producer.h"
-#include "base/random.h"
+
 #include "styles/style_chat.h"
 #include "styles/style_info.h"
-#include "styles/style_payments.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
+#include "styles/style_payments.h"
 
 #include <QtCore/QBuffer>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonArray>
 #include <QtCore/QUrl>
+#include <QtCore/QtMath>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QClipboard>
 #include <QtGui/QWindow>
 #include <QtGui/QScreen>
-#include <QtGui/qpa/qplatformscreen.h>
-
-// XGram includes
-#include "xgram/xgram_settings.h"
-#include "styles/style_xgram_styles.h"
 
 #include <algorithm>
 #include <memory>
+
+// AyuGram includes
+#include "ayu/ayu_settings.h"
+#include "styles/style_ayu_styles.h"
+
 
 namespace Ui::BotWebView {
 
 namespace {
 
 constexpr auto kClipboardReadTimeout = crl::time(10000);
+constexpr auto kOpenLinkTimeout = crl::time(3000);
 constexpr auto kProgressDuration = crl::time(200);
 constexpr auto kProgressOpacity = 0.3;
 constexpr auto kLightnessThreshold = 128;
 constexpr auto kLightnessDelta = 32;
 constexpr auto kExternalShellButtonIconSize = 20;
-constexpr auto kMaxNativeMessageBytes = 1024 * 1024;
+constexpr auto kMaxNativeMessageBytes = 64 * 1024 * 1024;
 constexpr auto kExternalMessageType = "tdesktop_external_bot_webapp";
 
 enum class NativeMessageSource {
@@ -174,6 +178,18 @@ void NavigateToExternalShellTop(not_null<Webview::Window*> window) {
 		&& normalizedA == normalizedB;
 }
 
+[[nodiscard]] QByteArray OriginCheckScript(const QString &origin) {
+	auto url = QUrl(origin);
+	if ((url.scheme() == u"https"_q && url.port() == 443)
+		|| (url.scheme() == u"http"_q && url.port() == 80)) {
+		url.setPort(-1);
+	}
+	const auto encoded = QJsonDocument(QJsonArray{
+		QString::fromLatin1(url.toEncoded()),
+	}).toJson(QJsonDocument::Compact);
+	return "this.location.origin === " + encoded + "[0]";
+}
+
 [[nodiscard]] RectPart ParsePosition(const QString &position) {
 	if (position == u"left"_q) {
 		return RectPart::Left;
@@ -266,10 +282,6 @@ void LogNativeMessageRejected(
 		bool externalShell,
 		const QString &shellToken) {
 	const auto byteCount = quint64(bytes.size());
-	if (bytes.size() > kMaxNativeMessageBytes) {
-		LogNativeMessageRejected(u"payload too large"_q, byteCount);
-		return std::nullopt;
-	}
 	auto error = QJsonParseError();
 	const auto document = QJsonDocument::fromJson(bytes, &error);
 	if (error.error != QJsonParseError::NoError) {
@@ -289,6 +301,9 @@ void LogNativeMessageRejected(
 			LogNativeMessageRejected(reason, byteCount, command);
 			return std::optional<NativeMessage>();
 		};
+		if (!IsExternalShellOrigin(OriginFromUrl(sourceUrl))) {
+			return reject(u"bad external sender"_q);
+		}
 		if (object.value(u"type"_q).toString()
 			!= QString::fromLatin1(kExternalMessageType)) {
 			return reject(u"bad external type"_q);
@@ -314,6 +329,9 @@ void LogNativeMessageRejected(
 				|| !IsExternalShellOrigin(origin.toString())) {
 				return reject(u"bad shell origin"_q);
 			}
+		} else if (!origin.isString()
+			|| OriginFromUrl(origin.toString()).isEmpty()) {
+			return reject(u"bad webapp origin"_q);
 		}
 		if (!object.value(u"eventType"_q).isString() || command.isEmpty()) {
 			return reject(u"bad command"_q);
@@ -334,7 +352,7 @@ void LogNativeMessageRejected(
 		return NativeMessage{
 			.source = source,
 			.origin = (source == NativeMessageSource::ExternalWebApp)
-				? origin.toString()
+				? OriginFromUrl(origin.toString())
 				: QString(),
 			.command = command,
 			.arguments = arguments,
@@ -376,7 +394,25 @@ void LogNativeMessageRejected(
 }
 
 [[nodiscard]] bool UseExternalBotWebApps() {
-	return ::Platform::IsLinux();
+	return ::Platform::IsWayland();
+}
+
+[[nodiscard]] QString MiniAppWindowTitle(const QString &title) {
+	return tr::lng_credits_box_history_entry_miniapp(tr::now)
+		+ u": "_q
+		+ title;
+}
+
+[[nodiscard]] QSize PanelInnerSize() {
+	const auto &settings = AyuSettings::getInstance();
+	auto size = QSize(st::botWebViewPanelSize);
+	if (settings.increaseWebviewHeight()) {
+		size.setHeight(st::botWebViewPanelHeightIncreased);
+	}
+	if (settings.increaseWebviewWidth()) {
+		size.setWidth(st::botWebViewPanelWidthIncreased);
+	}
+	return size;
 }
 
 [[nodiscard]] QColor ResolveExternalShellThemeColor(QColor color) {
@@ -410,6 +446,7 @@ enum class SharedPanelMenuAction {
 	ShareGame,
 	Terms,
 	Privacy,
+	Report,
 	RemoveFromMenu,
 	RemoveFromMainMenu,
 	DownloadOpen,
@@ -426,7 +463,6 @@ struct SharedPanelMenuItem {
 	const style::icon *icon = nullptr;
 	bool isSeparator = false;
 	bool isAttention = false;
-	bool isEnabled = true;
 	std::vector<SharedPanelMenuItem> children;
 };
 
@@ -459,6 +495,8 @@ struct SharedPanelMenuDispatchArgs {
 		return u"terms"_q;
 	case SharedPanelMenuAction::Privacy:
 		return u"privacy"_q;
+	case SharedPanelMenuAction::Report:
+		return u"report"_q;
 	case SharedPanelMenuAction::RemoveFromMenu:
 		return u"remove_from_menu"_q;
 	case SharedPanelMenuAction::RemoveFromMainMenu:
@@ -521,6 +559,8 @@ struct ParsedSharedPanelMenuAction {
 		return { SharedPanelMenuAction::Terms };
 	} else if (id == u"privacy"_q) {
 		return { SharedPanelMenuAction::Privacy };
+	} else if (id == u"report"_q) {
+		return { SharedPanelMenuAction::Report };
 	} else if (id == u"remove_from_menu"_q) {
 		return { SharedPanelMenuAction::RemoveFromMenu };
 	} else if (id == u"remove_from_main_menu"_q) {
@@ -573,6 +613,11 @@ void DispatchSharedPanelMenuAction(
 	case SharedPanelMenuAction::Privacy:
 		if (dispatch.privacy) {
 			dispatch.privacy();
+		}
+		break;
+	case SharedPanelMenuAction::Report:
+		if (dispatch.menuButton) {
+			dispatch.menuButton(MenuButton::Report);
 		}
 		break;
 	case SharedPanelMenuAction::RemoveFromMenu:
@@ -632,7 +677,6 @@ void DispatchSharedPanelMenuAction(
 			tr::lng_bot_download_retry(tr::now));
 		item.actionLabel = tr::lng_bot_download_retry(tr::now);
 	}
-	item.isEnabled = !item.id.isEmpty();
 	return item;
 }
 
@@ -698,6 +742,14 @@ void DispatchSharedPanelMenuAction(
 			.iconKey = u"privacy"_q,
 			.icon = &st::menuIconAntispam,
 		});
+		if (args.buttons & MenuButton::Report) {
+			result.push_back({
+				.id = SharedPanelMenuActionId(SharedPanelMenuAction::Report),
+				.text = tr::lng_profile_report(tr::now),
+				.iconKey = u"report"_q,
+				.icon = &st::menuIconReport,
+			});
+		}
 	}
 	if (args.buttons & MenuButton::RemoveFromMainMenu) {
 		result.push_back({
@@ -759,28 +811,12 @@ void FillNativeSharedPanelMenu(
 	}
 }
 
-[[nodiscard]] QImage RasterizeStyleIcon(const style::icon &icon) {
-	const auto size = icon.size();
-	const auto ratio = style::DevicePixelRatio();
-	auto image = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
-	image.setDevicePixelRatio(ratio);
-	image.fill(Qt::transparent);
-	auto painter = Painter(&image);
-	icon.paintInCenter(painter, QRect(QPoint(), size));
-	return image;
-}
-
-[[nodiscard]] QImage RasterizeVerifiedBadge() {
-	const auto size = st::infoVerifiedStar.size() + QSize(0, st::lineWidth);
-	const auto ratio = style::DevicePixelRatio();
-	auto image = QImage(size * ratio, QImage::Format_ARGB32_Premultiplied);
-	image.setDevicePixelRatio(ratio);
-	image.fill(Qt::transparent);
-	auto painter = Painter(&image);
-	const auto width = size.width();
-	st::infoVerifiedStar.paint(painter, st::lineWidth, 0, width);
-	st::infoPeerBadge.verifiedCheck.paint(painter, st::lineWidth, 0, width);
-	return image;
+// WebKit maps CSS pixels to the screen by itself, so rasterize above any
+// screen density (Qt floors it on X11) and let it downscale.
+[[nodiscard]] int ExternalShellAssetRatio() {
+	return std::min(
+		style::DevicePixelRatio() + 1,
+		style::kScaleMax / 100);
 }
 
 [[nodiscard]] QString PngDataUrl(const QImage &image) {
@@ -806,15 +842,41 @@ void FillNativeSharedPanelMenu(
 	return result;
 }
 
-[[nodiscard]] QJsonObject SerializeStyleIconAsset(const style::icon &icon) {
-	return SerializeRasterAsset(RasterizeStyleIcon(icon), icon.size());
+[[nodiscard]] QJsonObject SerializeStyleIconAsset(
+		const style::icon &icon,
+		const style::color &color) {
+	const auto ratio = ExternalShellAssetRatio();
+	const auto image = icon.instance(
+		color->c,
+		ratio * 100,
+		true);
+	return SerializeRasterAsset(image, image.size() / ratio);
 }
 
 [[nodiscard]] QJsonObject SerializeVerifiedBadgeAsset() {
-	const auto size = st::infoVerifiedStar.size() + QSize(0, st::lineWidth);
+	const auto ratio = ExternalShellAssetRatio();
+	const auto scale = ratio * 100;
+	const auto star = st::infoVerifiedStar.instance(
+		st::profileVerifiedCheckBg->c,
+		scale,
+		true);
+	const auto check = st::infoPeerBadge.verifiedCheck.instance(
+		st::profileVerifiedCheckFg->c,
+		scale,
+		true);
+	const auto line = LinuxShell::Unscaled(st::lineWidth) * ratio;
+	auto image = QImage(
+		star.size() + QSize(0, line),
+		QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::transparent);
+	{
+		auto p = QPainter(&image);
+		p.drawImage(line, 0, star);
+		p.drawImage(line, 0, check);
+	}
 	return SerializeRasterAsset(
-		RasterizeVerifiedBadge(),
-		size,
+		image,
+		image.size() / ratio,
 		tr::lng_sr_verified_badge(tr::now));
 }
 
@@ -825,7 +887,9 @@ void CollectSharedPanelMenuIcons(
 		if (!item.iconKey.isEmpty()
 			&& item.icon
 			&& !result.contains(item.iconKey)) {
-			result.insert(item.iconKey, SerializeStyleIconAsset(*item.icon));
+			result.insert(
+				item.iconKey,
+				SerializeStyleIconAsset(*item.icon, st::menuIconColor));
 		}
 		if (!item.children.empty()) {
 			CollectSharedPanelMenuIcons(item.children, result);
@@ -842,7 +906,6 @@ void CollectSharedPanelMenuIcons(
 		{ u"id"_q, item.id },
 		{ u"text"_q, item.text },
 		{ u"attention"_q, item.isAttention },
-		{ u"enabled"_q, item.isEnabled },
 	};
 	if (!item.subtitle.isEmpty()) {
 		result.insert(u"subtitle"_q, item.subtitle);
@@ -1132,7 +1195,7 @@ void Panel::Button::setupProgressGeometry() {
 }
 
 void Panel::Button::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	_roundRect.paint(p, rect());
 
@@ -1203,34 +1266,22 @@ Panel::Panel(Args &&args)
 		_widget->setAttribute(Qt::WA_DontShowOnScreen);
 		_externalLayer->boxAdded(
 		) | rpl::on_next([=] {
-			setExternalShellBlocked(true);
+			setWebviewBlocked(true);
 		}, _widget->lifetime());
 		_externalLayer->boxClosed(
 		) | rpl::on_next([=] {
-			setExternalShellBlocked(false);
+			setWebviewBlocked(false);
 		}, _widget->lifetime());
 	}
 	_widget->setWindowFlag(Qt::WindowStaysOnTopHint, false);
 
-	const auto &settings = XGramSettings::getInstance();
-	auto size = QSize(st::botWebViewPanelSize);
-	if (settings.increaseWebviewHeight()) {
-		size.setHeight(st::botWebViewPanelHeightIncreased);
-	}
-	if (settings.increaseWebviewWidth()) {
-		size.setWidth(st::botWebViewPanelWidthIncreased);
-	}
-
-	_widget->setInnerSize(size, true);
+	_widget->setInnerSize(PanelInnerSize(), true);
 
 	const auto panel = _widget.get();
 	rpl::duplicate(
 		args.title
 	) | rpl::on_next([=](const QString &title) {
-		const auto value = tr::lng_credits_box_history_entry_miniapp(tr::now)
-			+ u": "_q
-			+ title;
-		panel->window()->setWindowTitle(value);
+		panel->window()->setWindowTitle(MiniAppWindowTitle(title));
 	}, panel->lifetime());
 
 	const auto params = _delegate->botThemeParams();
@@ -1242,7 +1293,6 @@ Panel::Panel(Args &&args)
 			if (!_webview) {
 				return;
 			}
-			applyExternalShellFullscreen(fullscreen);
 			sendFullScreen();
 			sendSafeArea();
 			sendContentSafeArea();
@@ -1265,22 +1315,25 @@ Panel::Panel(Args &&args)
 
 	_widget->closeRequests(
 	) | rpl::on_next([=] {
-		if (_closeNeedConfirmation) {
-			scheduleCloseWithConfirmation();
-		} else {
-			_delegate->botClose();
-		}
+		requestWindowClose();
 	}, _widget->lifetime());
 
 	_widget->closeEvents(
 	) | rpl::filter([=] {
 		return !_hiddenForPayment;
 	}) | rpl::on_next([=] {
-		_delegate->botClose();
+		requestClose();
+	}, _widget->lifetime());
+
+	Ui::Integration::Instance().forcePopupMenuHideRequests(
+	) | rpl::on_next([=] {
+		_closeRequested = true;
+		_widget->hideForStacking();
 	}, _widget->lifetime());
 
 	_widget->backRequests(
 	) | rpl::on_next([=] {
+		_lastUserInteraction = crl::now();
 		postEvent("back_button_pressed");
 	}, _widget->lifetime());
 
@@ -1298,16 +1351,11 @@ Panel::Panel(Args &&args)
 	}, _widget->lifetime());
 
 	setTitle(std::move(args.title));
-	_bottomText.value() | rpl::on_next([=](const QString &text) {
-		if (_externalShell) {
-			return;
-		}
-	}, _widget->lifetime());
 	_externalTitleBadgeVisible = (args.titleBadge.paint != nullptr);
 	_widget->setTitleBadge(std::move(args.titleBadge));
 
-	if (!showWebview(std::move(args), params)) {
-		if (_externalShell && _externalLayer) {
+	if (!showWebview(std::move(args), params) && !_vulnerableRefused) {
+		if (_externalLayer) {
 			const auto available = Webview::Availability();
 			if (available.error != Webview::Available::Error::None) {
 				showExternalShellError(WebviewErrorText(
@@ -1317,7 +1365,6 @@ Panel::Panel(Args &&args)
 				showExternalShellError({ tr::lng_bot_webview_failed(tr::now) });
 			}
 		} else {
-			_externalShell = false;
 			const auto available = Webview::Availability();
 			if (available.error != Webview::Available::Error::None) {
 				showWebviewError(tr::lng_bot_no_webview(tr::now), available);
@@ -1326,15 +1373,79 @@ Panel::Panel(Args &&args)
 			}
 		}
 	}
+
+	toggleApplicationEventFilter(true);
 }
 
 Panel::~Panel() {
+	toggleApplicationEventFilter(false);
+	closeExternalShellPopup();
 	base::take(_webview);
 	_progress = nullptr;
 	_externalLayer = nullptr;
 	_externalWebviewParent = nullptr;
 	_widget = nullptr;
 	_externalPanelParent = nullptr;
+}
+
+void Panel::toggleApplicationEventFilter(bool install) {
+	if (!install) {
+		_applicationEventFilter = nullptr;
+		return;
+	} else if (_applicationEventFilter) {
+		return;
+	}
+	class Filter final : public QObject {
+	public:
+		explicit Filter(not_null<Panel*> owner) : _owner(owner) {
+		}
+
+	private:
+		bool eventFilter(QObject *obj, QEvent *e) override {
+			return obj && e && _owner->filterApplicationEvent(obj, e);
+		}
+
+		const not_null<Panel*> _owner;
+
+	};
+
+	_applicationEventFilter = std::make_unique<Filter>(this);
+	qApp->installEventFilter(_applicationEventFilter.get());
+}
+
+bool Panel::filterApplicationEvent(
+		not_null<QObject*> object,
+		not_null<QEvent*> e) {
+	if (e->type() != QEvent::ShortcutOverride) {
+		return false;
+	}
+	const auto event = static_cast<QKeyEvent*>(e.get());
+	if (!isActiveWindow()) {
+		return false;
+	} else if (Shortcuts::MatchesCommand(
+			event,
+			Shortcuts::Command::Close)) {
+		e->accept();
+		requestWindowClose();
+		return true;
+	}
+	return false;
+}
+
+void Panel::requestWindowClose() {
+	if (_closeNeedConfirmation) {
+		scheduleCloseWithConfirmation();
+	} else {
+		requestClose();
+	}
+}
+
+bool Panel::isActiveWindow() const {
+	if (_externalShell) {
+		const auto widget = _webview ? _webview->window.widget() : nullptr;
+		return widget && widget->isActiveWindow();
+	}
+	return _widget->isActiveWindow();
 }
 
 void Panel::setupDownloadsProgress(
@@ -1451,7 +1562,6 @@ void Panel::requestActivate() {
 
 void Panel::toggleProgress(bool shown) {
 	if (_externalShell) {
-		sendExternalShellMethod("setProgress", { { u"shown"_q, shown } });
 		return;
 	}
 	if (!_progress) {
@@ -1574,7 +1684,6 @@ bool Panel::showWebview(Args &&args, const Webview::ThemeParams &params) {
 	_externalUrl = args.url;
 	_sameOrigin = args.sameOrigin;
 	_initialOrigin = OriginFromUrl(args.url);
-	_currentOrigin = _initialOrigin;
 	if (_externalShell && !_webview) {
 		resetExternalShellIdentity();
 	}
@@ -1599,7 +1708,6 @@ bool Panel::showWebview(Args &&args, const Webview::ThemeParams &params) {
 	rpl::duplicate(args.downloadsProgress) | rpl::on_next([=] {
 		_downloadsUpdated.fire({});
 		if (_externalShell && _externalShellBootstrapped) {
-			sendExternalShellAssets();
 			sendExternalShellMenu();
 		}
 	}, lifetime());
@@ -1610,6 +1718,7 @@ bool Panel::showWebview(Args &&args, const Webview::ThemeParams &params) {
 
 	const auto dispatch = SharedPanelMenuDispatchArgs{
 		.settings = [=] {
+			_lastUserInteraction = crl::now();
 			postEvent("settings_button_pressed");
 		},
 		.reload = [=] {
@@ -1623,7 +1732,7 @@ bool Panel::showWebview(Args &&args, const Webview::ThemeParams &params) {
 			}
 		},
 		.terms = [=] {
-			File::OpenUrl(tr::lng_mini_apps_tos_url(tr::now));
+			_delegate->botOpenTermsOfService();
 		},
 		.privacy = [=] {
 			_delegate->botOpenPrivacyPolicy();
@@ -1685,17 +1794,22 @@ void Panel::setExternalShellBottomColor(std::optional<QColor> color) {
 
 LinuxShell::ResolvedColors Panel::externalShellColors(
 		const Webview::ThemeParams &params) const {
+	const auto title = _externalShellColorState.titleUsesTheme
+		? ResolveExternalShellThemeColor(params.titleBg)
+		: _externalShellColorState.title.value_or(params.titleBg);
 	const auto body = _externalShellColorState.bodyUsesTheme
 		? ResolveExternalShellThemeColor(params.bodyBg)
 		: _externalShellColorState.body.value_or(params.bodyBg);
+	const auto titleContrast = ComputeContrastColors(title);
 	return {
-		.titleBg = _externalShellColorState.titleUsesTheme
-			? ResolveExternalShellThemeColor(params.titleBg)
-			: _externalShellColorState.title.value_or(params.titleBg),
+		.titleBg = title,
 		.bodyBg = body,
 		.bottomBg = _externalShellColorState.bottomUsesTheme
 			? body
 			: _externalShellColorState.bottom.value_or(body),
+		.titleFg = titleContrast.text,
+		.titleControlFg = titleContrast.control,
+		.titleControlRipple = titleContrast.ripple,
 	};
 }
 
@@ -1736,13 +1850,11 @@ void Panel::sendExternalShellBootstrap() {
 	sendExternalShellMethod("bootstrap", {
 		{ u"url"_q, _externalUrl },
 		{ u"sameOrigin"_q, bool(_sameOrigin) },
-		{ u"initialOrigin"_q, _initialOrigin },
 		{ u"title"_q, _externalTitle },
+		{ u"windowTitle"_q, MiniAppWindowTitle(_externalTitle) },
 		{ u"metrics"_q, LinuxShell::Metrics() },
 		{ u"colors"_q, LinuxShell::ColorPayload(externalShellColors(params)) },
-		{ u"bottomText"_q, QString() },
 		{ u"backVisible"_q, _externalBackVisible },
-		{ u"menuVisible"_q, true },
 		{ u"badgeVisible"_q, _externalTitleBadgeVisible },
 	});
 	sendExternalShellAssets();
@@ -1879,7 +1991,10 @@ void Panel::requestExternalShellButtonEmoji(const QString &name) {
 	_delegate->botResolveButtonEmoji({
 		.customEmojiId = state->args.iconCustomEmojiId,
 		.textColor = state->textColor,
-		.size = kExternalShellButtonIconSize,
+		// Custom emoji take a logical size, rasterize them as other assets.
+		.size = int(std::ceil(kExternalShellButtonIconSize
+			* ExternalShellAssetRatio()
+			/ double(style::DevicePixelRatio()))),
 		.callback = std::move(send),
 	});
 }
@@ -1908,7 +2023,9 @@ void Panel::sendExternalShellAssets() {
 	sendExternalShellMethod("setAssets", {
 		{ u"icons"_q, icons },
 		{ u"titleMenuIcon"_q,
-			SerializeStyleIconAsset(st::separatePanelMenu.icon) },
+			SerializeStyleIconAsset(
+				st::separatePanelMenu.icon,
+				st::boxTitleCloseFg) },
 		{ u"verifiedBadge"_q, SerializeVerifiedBadgeAsset() },
 		{ u"menuPalette"_q, LinuxShell::MenuPalette() },
 	});
@@ -1917,6 +2034,7 @@ void Panel::sendExternalShellAssets() {
 void Panel::handleExternalShellMenuAction(const QString &id) {
 	DispatchSharedPanelMenuAction(id, {
 		.settings = [=] {
+			_lastUserInteraction = crl::now();
 			postEvent("settings_button_pressed");
 		},
 		.reload = [=] {
@@ -1934,7 +2052,7 @@ void Panel::handleExternalShellMenuAction(const QString &id) {
 			}
 		},
 		.terms = [=] {
-			File::OpenUrl(tr::lng_mini_apps_tos_url(tr::now));
+			_delegate->botOpenTermsOfService();
 		},
 		.privacy = [=] {
 			_delegate->botOpenPrivacyPolicy();
@@ -1951,35 +2069,27 @@ void Panel::handleExternalShellMenuAction(const QString &id) {
 void Panel::sendExternalShellChrome() {
 	sendExternalShellMethod("setChrome", {
 		{ u"backVisible"_q, _externalBackVisible },
-		{ u"menuVisible"_q, true },
 		{ u"badgeVisible"_q, _externalTitleBadgeVisible },
 	});
 }
 
-void Panel::setExternalShellBlocked(bool blocked) {
-	if (!_externalShell) {
-		return;
-	}
-	const auto was = (_externalBlockCount > 0);
+void Panel::setWebviewBlocked(bool blocked) {
+	const auto was = (_webviewBlockCount > 0);
 	if (blocked) {
-		++_externalBlockCount;
-	} else if (_externalBlockCount > 0) {
-		--_externalBlockCount;
+		++_webviewBlockCount;
+	} else if (_webviewBlockCount > 0) {
+		--_webviewBlockCount;
 	}
-	const auto now = (_externalBlockCount > 0);
-	if (was != now) {
-		sendExternalShellMethod("setBlocked", { { u"blocked"_q, now } });
+	const auto now = (_webviewBlockCount > 0);
+	if (was != now && _webview) {
+		_webview->window.setInputBlocked(now);
 	}
 }
 
-void Panel::closeExternalShellLayer() {
-	if (!_externalShell) {
-		return;
+void Panel::closeExternalShellPopup() {
+	if (const auto close = base::take(_closeExternalShellPopup)) {
+		close();
 	}
-	if (_externalLayer) {
-		_externalLayer->hideLayers(anim::type::normal);
-	}
-	Webview::CloseBlockingPopup();
 }
 
 void Panel::showExternalShellError(TextWithEntities text) {
@@ -1990,15 +2100,12 @@ void Panel::showExternalShellError(TextWithEntities text) {
 	base::take(_webview);
 	_externalWebviewParent = nullptr;
 	_webviewParent = nullptr;
-	Webview::CloseBlockingPopup();
+	closeExternalShellPopup();
 	if (!_externalLayer) {
 		showCriticalError(text);
 		return;
 	}
-	_externalLayer->setAnchor(
-		anchor.anchorGeometry,
-		anchor.outerSize,
-		anchor.transientParent);
+	_externalLayer->setAnchor(anchor.outerSize, anchor.transientParent);
 	const auto weak = base::make_weak(this);
 	const auto botClosed = std::make_shared<bool>(false);
 	const auto closeBot = [=] {
@@ -2007,7 +2114,7 @@ void Panel::showExternalShellError(TextWithEntities text) {
 		}
 		*botClosed = true;
 		if (const auto panel = weak.get()) {
-			panel->_delegate->botClose();
+			panel->requestClose();
 		}
 	};
 	auto box = Ui::MakeInformBox({
@@ -2030,14 +2137,11 @@ Panel::ExternalShellAnchor Panel::externalShellAnchor() const {
 	}
 	auto popupAnchor = _webview->window.popupAnchor();
 	auto result = ExternalShellAnchor{
-		.anchorGeometry = std::move(popupAnchor.geometry),
 		.outerSize = std::move(popupAnchor.outerSize),
 		.transientParent = CompatibleForeignParent(
 			std::move(popupAnchor.transientParent)),
 	};
-	if (!result.transientParent
-		&& !result.anchorGeometry
-		&& !result.outerSize) {
+	if (!result.transientParent && !result.outerSize) {
 		return {};
 	}
 	return result;
@@ -2051,31 +2155,30 @@ QWidget *Panel::webviewWindowForPopup() const {
 void Panel::showPopup(
 		Webview::PopupArgs &&args,
 		Fn<void(Webview::PopupResult)> done) {
-	if (!_externalShell) {
-		auto result = Webview::ShowBlockingPopup(std::move(args));
-		if (done) {
-			done(std::move(result));
-		}
-		return;
+	if (_externalShell) {
+		const auto anchor = externalShellAnchor();
+		args.transientParent = anchor.transientParent;
+		args.parent = nullptr;
 	}
-	const auto anchor = externalShellAnchor();
-	args.anchorGeometry = anchor.anchorGeometry;
-	args.transientParent = anchor.transientParent;
-	args.parent = nullptr;
-	setExternalShellBlocked(true);
+	setWebviewBlocked(true);
 	const auto weak = base::make_weak(this);
-	Webview::ShowPopupAsync(
+	// WHY: never block here, a nested event loop would run the deferred
+	// close of this panel under the running webview callback.
+	auto close = Webview::ShowPopupAsync(
 		std::move(args),
 		[=, done = std::move(done)](
 				Webview::PopupResult result) mutable {
 			if (weak) {
-				weak->setExternalShellBlocked(false);
+				weak->setWebviewBlocked(false);
 			}
 			if (done) {
 				done(std::move(result));
 			}
 		},
-		false);
+		true);
+	if (_externalShell) {
+		_closeExternalShellPopup = std::move(close);
+	}
 }
 
 void Panel::createWebviewBottom() {
@@ -2115,7 +2218,7 @@ void Panel::createWebviewBottom() {
 }
 
 bool Panel::createWebview(const Webview::ThemeParams &params) {
-	RpWidget *container = nullptr;
+	auto container = (RpWidget*)nullptr;
 	if (_externalShell) {
 		_externalWebviewParent = std::make_unique<RpWidget>();
 		container = _externalWebviewParent.get();
@@ -2129,6 +2232,12 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 	_headerColorReceived = false;
 	_bodyColorReceived = false;
 	_bottomColorReceived = false;
+	_headerColorLifetime.destroy();
+	_bodyColorLifetime.destroy();
+	_bottomBarColorLifetime.destroy();
+	_externalShellColorState = {};
+	_bottomBarColor = std::nullopt;
+	_widget->overrideBottomBarColor(std::nullopt);
 	updateColorOverrides(params);
 	if (!_externalShell) {
 		createWebviewBottom();
@@ -2138,11 +2247,16 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 		container->show();
 	}
 	_externalWindowCloseRequested = false;
+	const auto allowVulnerable = _delegate->botVulnerableWebViewAllowed();
 	_webview = std::make_unique<WebviewWithLifetime>(
 		container,
 		Webview::WindowConfig{
 			.opaqueBg = params.bodyBg,
 			.storageId = _storageId,
+			.allowThirdPartyCookies = _externalShell,
+			.refusedVulnerableHandler = (allowVulnerable
+				? Fn<void()>()
+				: Fn<void()>([=] { _vulnerableRefused = true; })),
 			.mode = _externalShell
 				? Webview::WindowMode::External
 				: Webview::WindowMode::Embedded,
@@ -2150,10 +2264,10 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 				? Webview::WindowStyle::Frameless
 				: Webview::WindowStyle::Default,
 			.windowMargins = _externalShell
-				? st::botWebViewShellShadowPadding
+				? LinuxShell::Unscaled(st::botWebViewShellShadowPadding)
 				: QMargins(),
 			.initialSize = _externalShell
-				? LinuxShell::WindowSize(st::botWebViewPanelSize)
+				? LinuxShell::WindowSize(PanelInnerSize())
 				: QSize(),
 			.shellMessageToken = _externalShell
 				? _externalShellToken
@@ -2185,18 +2299,23 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 		}
 	});
 	if (!raw->widget()) {
+		if (_vulnerableRefused) {
+			base::take(_webview);
+			_widget->hideForStacking();
+			_delegate->botRefusedVulnerableWebView();
+		}
 		return false;
 	}
 
-#if !defined Q_OS_WIN && !defined Q_OS_MAC
+#if !defined Q_OS_WIN && !defined Q_OS_MACOS
 	if (!_externalShell) {
 		_widget->allowChildFullScreenControls(
 			!raw->widget()->inherits("QWindowContainer"));
 	}
-#endif // !Q_OS_WIN && !Q_OS_MAC
+#endif // !Q_OS_WIN && !Q_OS_MACOS
 
 	raw->setInteractionHandler([=] {
-		_lastWebviewInteraction = crl::now();
+		_lastUserInteraction = crl::now();
 	});
 	raw->setExternalWindowCloseHandler([=] {
 		if (!_externalShell
@@ -2206,7 +2325,12 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 		}
 		_externalWindowCloseRequested = true;
 		invalidateExternalShellSession();
-		_delegate->botClose();
+		requestClose();
+	});
+	raw->setFullscreenChangedHandler([=](bool fullscreen) {
+		if (_externalShell && _webview && &_webview->window == raw) {
+			_fullscreen = fullscreen;
+		}
 	});
 
 	QObject::connect(raw->widget(), &QObject::destroyed, [=] {
@@ -2225,7 +2349,7 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 			invalidateExternalShellSession();
 		}
 		crl::on_main(this, [=] {
-			if (!_webview || &_webview->window != raw) {
+			if (!_webview || &_webview->window != raw || _closeRequested) {
 				return;
 			}
 			if (_externalShell) {
@@ -2251,10 +2375,13 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 				});
 			}
 		}, _webview->lifetime);
+		raw->widget()->show();
 	}
 
 	raw->setMessageHandler([=](Webview::Message message) {
-		if (message.text.size() > size_t(kMaxNativeMessageBytes)) {
+		if (_closeRequested) {
+			return;
+		} else if (message.text.size() > size_t(kMaxNativeMessageBytes)) {
 			LogNativeMessageRejected(
 				u"payload too large"_q,
 				quint64(message.text.size()));
@@ -2290,15 +2417,15 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 				if (_closeNeedConfirmation) {
 					scheduleCloseWithConfirmation();
 				} else {
-					_delegate->botClose();
+					requestClose();
 				}
 			} else if (command == "shell_menu_request") {
-				if (_externalBlockCount <= 0) {
+				if (_webviewBlockCount <= 0) {
 					sendExternalShellAssets();
 					sendExternalShellMenu();
 				}
 			} else if (command == "shell_menu_action") {
-				if (_externalBlockCount <= 0) {
+				if (_webviewBlockCount <= 0) {
 					handleExternalShellMenuAction(arguments["id"].toString());
 				}
 			} else if (command == "shell_request_button_icon") {
@@ -2306,13 +2433,11 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 				if (name.isString()) {
 					requestExternalShellButtonEmoji(name.toString());
 				}
-			} else if (command == "shell_close_layer") {
-				closeExternalShellLayer();
 			}
 			return;
 		}
 		if (command == "web_app_close") {
-			_delegate->botClose();
+			requestClose();
 		} else if (command == "web_app_data_send") {
 			sendDataMessage(arguments);
 		} else if (command == "web_app_switch_inline_query") {
@@ -2334,18 +2459,22 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 		} else if (command == "web_app_request_content_safe_area") {
 			sendContentSafeArea();
 		} else if (command == "web_app_request_fullscreen") {
-			if (!_fullscreen.current()) {
-				_fullscreen = true;
-			} else {
+			if (_fullscreen.current()) {
 				sendFullScreen();
+			} else if (_externalShell) {
+				applyExternalShellFullscreen(true);
+			} else {
+				_fullscreen = true;
 			}
 		} else if (command == "web_app_request_file_download") {
 			processDownloadRequest(arguments);
 		} else if (command == "web_app_exit_fullscreen") {
-			if (_fullscreen.current()) {
-				_fullscreen = false;
-			} else {
+			if (!_fullscreen.current()) {
 				sendFullScreen();
+			} else if (_externalShell) {
+				applyExternalShellFullscreen(false);
+			} else {
+				_fullscreen = false;
 			}
 		} else if (command == "web_app_check_home_screen") {
 			postEvent("home_screen_checked", QJsonObject{
@@ -2386,7 +2515,7 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 		} else if (command == "web_app_open_scan_qr_popup") {
 			openScanQrPopup(arguments);
 		} else if (command == "web_app_share_to_story") {
-			openShareStory(arguments);
+			processShareToStory(arguments);
 		} else if (command == "web_app_request_write_access") {
 			requestWriteAccess();
 		} else if (command == "web_app_request_phone") {
@@ -2440,15 +2569,16 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 		}
 	});
 
-	raw->setNavigationStartHandler([=](const QString &uri, bool newWindow) {
+	raw->setNavigationPolicyHandler([=](const QString &uri, bool newWindow) {
 		if (_delegate->botHandleLocalUri(uri, false)) {
 			return false;
 		} else if (newWindow) {
 			return true;
 		}
-		_currentOrigin = OriginFromUrl(uri);
-		showWebviewProgress();
 		return true;
+	});
+	raw->setNavigationStartHandler([=] {
+		showWebviewProgress();
 	});
 	raw->setNavigationDoneHandler([=](bool success) {
 		hideWebviewProgress();
@@ -2472,14 +2602,13 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 	if (_externalShell) {
 		raw->setDialogHandler([=](Webview::DialogArgs args) {
 			const auto anchor = externalShellAnchor();
-			args.anchorGeometry = anchor.anchorGeometry;
 			args.transientParent = anchor.transientParent;
 			args.parent = nullptr;
-			setExternalShellBlocked(true);
+			setWebviewBlocked(true);
 			const auto weak = base::make_weak(this);
 			const auto guard = gsl::finally([=] {
 				if (weak) {
-					weak->setExternalShellBlocked(false);
+					weak->setWebviewBlocked(false);
 				}
 			});
 			return Webview::DefaultDialogHandler(std::move(args));
@@ -2488,24 +2617,42 @@ bool Panel::createWebview(const Webview::ThemeParams &params) {
 				Webview::DialogArgs args,
 				std::function<void(Webview::DialogResult)> done) {
 			const auto anchor = externalShellAnchor();
-			args.anchorGeometry = anchor.anchorGeometry;
 			args.transientParent = anchor.transientParent;
 			args.parent = nullptr;
-			setExternalShellBlocked(true);
+			setWebviewBlocked(true);
 			const auto weak = base::make_weak(this);
-			Webview::DefaultDialogHandlerAsync(
+			_closeExternalShellPopup = Webview::DefaultDialogHandlerAsync(
 				std::move(args),
 				[=, done = std::move(done)](
 						Webview::DialogResult result) mutable {
 					if (weak) {
-						weak->setExternalShellBlocked(false);
+						weak->setWebviewBlocked(false);
 					}
 					done(std::move(result));
 				},
-				false);
+				true);
 			return true;
 		});
+	} else {
+		raw->setDialogHandler([=](Webview::DialogArgs args) {
+			if (_closeRequested) {
+				return Webview::DialogResult();
+			}
+			setWebviewBlocked(true);
+			const auto weak = base::make_weak(this);
+			const auto guard = gsl::finally([=] {
+				if (weak) {
+					weak->setWebviewBlocked(false);
+				}
+			});
+			return Webview::DefaultDialogHandler(std::move(args));
+		});
 	}
+	raw->setPermissionHandler([=](
+			Webview::PermissionType type,
+			Fn<void(bool)> done) {
+		requestPermission(type, std::move(done));
+	});
 
 	auto initScript = QByteArray(R"(
 window.TelegramWebviewProxy = {
@@ -2576,11 +2723,12 @@ void Panel::sendContentSafeArea() {
 		: 0;
 	const auto scaled = top * style::DevicePixelRatio();
 	auto report = 0;
-	if (const auto screen = QGuiApplication::primaryScreen()) {
+	if (_externalShell) {
+		report = LinuxShell::Unscaled(top);
+	} else if (const auto screen = QGuiApplication::primaryScreen()) {
 		const auto dpi = screen->logicalDotsPerInch();
 		const auto ratio = screen->devicePixelRatio();
-		const auto basePair = screen->handle()->logicalBaseDpi();
-		const auto base = (basePair.first + basePair.second) * 0.5;
+		const auto base = style::BaseDpi();
 		const auto systemScreenScale = dpi * ratio / base;
 		report = int(base::SafeRound(scaled / systemScreenScale));
 	}
@@ -2599,19 +2747,22 @@ void Panel::setTitle(rpl::producer<QString> title) {
 	}
 	std::move(title) | rpl::on_next([=](const QString &title) {
 		_externalTitle = title;
-		sendExternalShellMethod("setTitle", { { u"title"_q, title } });
+		sendExternalShellMethod("setTitle", {
+			{ u"title"_q, title },
+			{ u"windowTitle"_q, MiniAppWindowTitle(title) },
+		});
 	}, _widget->lifetime());
 }
 
 void Panel::sendDataMessage(const QJsonObject &args) {
 	if (args.isEmpty()) {
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	const auto data = args["data"].toString();
 	if (data.isEmpty()) {
 		LOG(("BotWebView Error: Bad 'data' in sendDataMessage."));
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	_delegate->botSendData(data.toUtf8());
@@ -2619,11 +2770,11 @@ void Panel::sendDataMessage(const QJsonObject &args) {
 
 void Panel::switchInlineQueryMessage(const QJsonObject &args) {
 	if (args.isEmpty()) {
-		_delegate->botClose();
+		requestClose();
 		return;
 	} else if (!args.contains("query")) {
 		LOG(("BotWebView Error: No 'query' in switchInlineQueryMessage."));
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	const auto query = args["query"].toString();
@@ -2651,7 +2802,7 @@ void Panel::switchInlineQueryMessage(const QJsonObject &args) {
 
 void Panel::processSendMessageRequest(const QJsonObject &args) {
 	if (args.isEmpty()) {
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	const auto id = args["id"].toString();
@@ -2672,7 +2823,7 @@ void Panel::processSendMessageRequest(const QJsonObject &args) {
 
 void Panel::processRequestChat(const QJsonObject &args) {
 	if (args.isEmpty()) {
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	const auto requestId = args["req_id"].toString();
@@ -2699,7 +2850,7 @@ void Panel::processRequestChat(const QJsonObject &args) {
 
 void Panel::processEmojiStatusRequest(const QJsonObject &args) {
 	if (args.isEmpty()) {
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	const auto emojiId = args["custom_emoji_id"].toString().toULongLong();
@@ -2801,13 +2952,13 @@ void Panel::secureStorageFailed(const QJsonObject &args) {
 void Panel::openTgLink(const QJsonObject &args) {
 	if (args.isEmpty()) {
 		LOG(("BotWebView Error: Bad arguments in 'web_app_open_tg_link'."));
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	const auto path = args["path_full"].toString();
 	if (path.isEmpty()) {
 		LOG(("BotWebView Error: Bad 'path_full' in 'web_app_open_tg_link'."));
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	_delegate->botHandleLocalUri("https://t.me" + path, true);
@@ -2815,33 +2966,67 @@ void Panel::openTgLink(const QJsonObject &args) {
 
 void Panel::openExternalLink(const QJsonObject &args) {
 	if (args.isEmpty()) {
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	const auto iv = args["try_instant_view"].toBool();
 	const auto url = args["url"].toString();
 	if (!_delegate->botValidateExternalLink(url)) {
-		LOG(("BotWebView Error: Bad url in openExternalLink: %1").arg(url));
-		_delegate->botClose();
+		LOG(("BotWebView Error: Bad url in openExternalLink."));
+		requestClose();
 		return;
-	} else if (!allowOpenLink()) {
-		return;
-	} else if (iv) {
-		_delegate->botOpenIvLink(url);
-	} else {
-		File::OpenUrl(url);
 	}
+	const auto open = [=] {
+		if (iv) {
+			_delegate->botOpenIvLink(url);
+		} else {
+			File::OpenUrl(url);
+		}
+	};
+	requestOpenLink(url, open);
+}
+
+void Panel::requestOpenLink(const QString &url, Fn<void()> open) {
+	if (allowOpenLink()) {
+		open();
+	} else {
+		confirmExternalLink(url, std::move(open));
+	}
+}
+
+void Panel::confirmExternalLink(const QString &url, Fn<void()> open) {
+	if (!_webview) {
+		return;
+	}
+	using Button = Webview::PopupArgs::Button;
+	const auto parsed = QUrl(url);
+	const auto weak = base::make_weak(this);
+	showPopup({
+		.parent = webviewWindowForPopup(),
+		.title = tr::lng_open_this_link(tr::now),
+		.text = (parsed.isValid()
+			? QString::fromUtf8(parsed.toEncoded())
+			: url),
+		.buttons = {
+			{ .id = "open", .text = tr::lng_open_link(tr::now) },
+			{ .id = "cancel", .type = Button::Type::Cancel },
+		},
+	}, [=](Webview::PopupResult result) {
+		if (weak && result.id == "open") {
+			open();
+		}
+	});
 }
 
 void Panel::openInvoice(const QJsonObject &args) {
 	if (args.isEmpty()) {
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	const auto slug = args["slug"].toString();
 	if (slug.isEmpty()) {
 		LOG(("BotWebView Error: Bad 'slug' in openInvoice."));
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	_delegate->botHandleInvoice(slug);
@@ -2849,7 +3034,7 @@ void Panel::openInvoice(const QJsonObject &args) {
 
 void Panel::openPopup(const QJsonObject &args) {
 	if (args.isEmpty()) {
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	using Button = Webview::PopupArgs::Button;
@@ -2869,7 +3054,7 @@ void Panel::openPopup(const QJsonObject &args) {
 		const auto i = types.find(fields["type"].toString());
 		if (i == end(types)) {
 			LOG(("BotWebView Error: Bad 'type' in openPopup buttons."));
-			_delegate->botClose();
+			requestClose();
 			return;
 		}
 		buttons.push_back({
@@ -2880,11 +3065,11 @@ void Panel::openPopup(const QJsonObject &args) {
 	}
 	if (message.isEmpty()) {
 		LOG(("BotWebView Error: Bad 'message' in openPopup."));
-		_delegate->botClose();
+		requestClose();
 		return;
 	} else if (buttons.empty()) {
 		LOG(("BotWebView Error: Bad 'buttons' in openPopup."));
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	const auto weak = base::make_weak(this);
@@ -2896,6 +3081,8 @@ void Panel::openPopup(const QJsonObject &args) {
 	}, [=](Webview::PopupResult result) {
 		if (!weak) {
 			return;
+		} else if (result.id) {
+			_lastUserInteraction = crl::now();
 		}
 		postEvent("popup_closed", result.id
 			? QJsonObject{ { u"button_id"_q, *result.id } }
@@ -2915,16 +3102,27 @@ void Panel::openScanQrPopup(const QJsonObject &args) {
 	}, [](Webview::PopupResult) {});
 }
 
-void Panel::openShareStory(const QJsonObject &args) {
-	showPopup({
-		.parent = webviewWindowForPopup(),
-		.text = tr::lng_bot_no_share_story(tr::now),
-		.buttons = { {
-			.id = "ok",
-			.text = tr::lng_box_ok(tr::now),
-			.type = Webview::PopupArgs::Button::Type::Ok,
-		}},
-	}, [](Webview::PopupResult) {});
+void Panel::processShareToStory(const QJsonObject &args) {
+	const auto mediaUrl = args["media_url"].toString();
+	const auto widget = args["widget_link"];
+	auto widgetLinkUrl = widget.isObject()
+		? widget["url"].toString()
+		: QString();
+	if (!widgetLinkUrl.startsWith(u"https://"_q, Qt::CaseInsensitive)) {
+		widgetLinkUrl = QString();
+	}
+	const auto widgetLinkName = widgetLinkUrl.isEmpty()
+		? QString()
+		: widget["name"].toString();
+	_delegate->botShareToStory({
+		.mediaUrl = mediaUrl,
+		.caption = {
+			args["text"].toString(),
+			TextWithTags::Tags(),
+		},
+		.widgetLinkUrl = std::move(widgetLinkUrl),
+		.widgetLinkName = widgetLinkName,
+	});
 }
 
 void Panel::requestWriteAccess() {
@@ -3025,6 +3223,45 @@ void Panel::replyRequestPhone(bool shared) {
 	});
 }
 
+void Panel::requestPermission(
+		Webview::PermissionType type,
+		Fn<void(bool)> done) {
+	if (_inBlockingRequest) {
+		done(false);
+		return;
+	}
+	_inBlockingRequest = true;
+	using Type = Webview::PermissionType;
+	using Button = Webview::PopupArgs::Button;
+	const auto text = [&] {
+		switch (type) {
+		case Type::Microphone:
+			return tr::lng_bot_allow_microphone(tr::now);
+		case Type::Camera:
+			return tr::lng_bot_allow_camera(tr::now);
+		case Type::CameraAndMicrophone:
+			return tr::lng_bot_allow_camera_microphone(tr::now);
+		case Type::Geolocation:
+			return tr::lng_bot_allow_location(tr::now);
+		}
+		Unexpected("Type in Panel::requestPermission.");
+	}();
+	showPopup({
+		.parent = webviewWindowForPopup(),
+		.text = text,
+		.buttons = {
+			{
+				.id = "allow",
+				.text = tr::lng_bot_allow_permission_confirm(tr::now),
+			},
+			{ .id = "cancel", .type = Button::Type::Cancel },
+		},
+	}, crl::guard(this, [=](Webview::PopupResult result) {
+		_inBlockingRequest = false;
+		done(result.id == "allow");
+	}));
+}
+
 void Panel::invokeCustomMethod(const QJsonObject &args) {
 	const auto requestId = args["req_id"];
 	if (requestId.isUndefined()) {
@@ -3078,13 +3315,13 @@ void Panel::requestClipboardText(const QJsonObject &args) {
 	postEvent(u"clipboard_text_received"_q, result);
 }
 
-bool Panel::allowOpenLink() const {
-	//const auto now = crl::now();
-	//if (_mainButtonLastClick
-	//	&& _mainButtonLastClick + kProcessClickTimeout >= now) {
-	//	_mainButtonLastClick = 0;
-	//	return true;
-	//}
+bool Panel::allowOpenLink() {
+	if (!_lastUserInteraction
+		|| _lastUserInteraction == _openLinkInteraction
+		|| _lastUserInteraction + kOpenLinkTimeout < crl::now()) {
+		return false;
+	}
+	_openLinkInteraction = _lastUserInteraction;
 	return true;
 }
 
@@ -3093,8 +3330,8 @@ bool Panel::allowClipboardQuery() const {
 		return false;
 	}
 	const auto now = crl::now();
-	return _lastWebviewInteraction
-		&& (_lastWebviewInteraction + kClipboardReadTimeout >= now);
+	return _lastUserInteraction
+		&& (_lastUserInteraction + kClipboardReadTimeout >= now);
 }
 
 void Panel::scheduleCloseWithConfirmation() {
@@ -3114,7 +3351,7 @@ void Panel::scheduleCloseWithConfirmation() {
 void Panel::closeWithConfirmation() {
 	if (!_webview) {
 		_closeWithConfirmationScheduled = false;
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	using Button = Webview::PopupArgs::Button;
@@ -3137,7 +3374,7 @@ void Panel::closeWithConfirmation() {
 		if (!weak) {
 			return;
 		} else if (result.id == "close") {
-			_delegate->botClose();
+			requestClose();
 		} else {
 			_closeWithConfirmationScheduled = false;
 		}
@@ -3148,18 +3385,22 @@ void Panel::setupClosingBehaviour(const QJsonObject &args) {
 	_closeNeedConfirmation = args["need_confirmation"].toBool();
 }
 
+void Panel::requestClose() {
+	_closeRequested = true;
+	_delegate->botClose();
+}
+
 void Panel::processButtonMessage(
 		std::unique_ptr<Button> &button,
 		const QJsonObject &args) {
 	if (args.isEmpty()) {
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	if (_externalShell) {
 		sendExternalShellButton(
 			(&button == &_mainButton) ? "main" : "secondary",
 			args);
-		sendViewport();
 		return;
 	}
 
@@ -3263,9 +3504,7 @@ void Panel::processHeaderColor(const QJsonObject &args) {
 
 void Panel::overrideBodyColor(std::optional<QColor> color) {
 	if (_externalShell) {
-		if (_bodyColorReceived) {
-			setExternalShellBodyColor(color);
-		}
+		setExternalShellBodyColor(color);
 		sendExternalShellColors(_delegate->botThemeParams());
 		return;
 	}
@@ -3277,20 +3516,7 @@ void Panel::overrideBodyColor(std::optional<QColor> color) {
 		raw->setTextColorOverride(std::nullopt);
 		return;
 	}
-	const auto contrast = 2.5;
-	const auto luminance = 0.2126 * color->redF()
-		+ 0.7152 * color->greenF()
-		+ 0.0722 * color->blueF();
-	const auto textColor = (luminance > 0.5)
-		? QColor(0, 0, 0)
-		: QColor(255, 255, 255);
-	const auto textLuminance = (luminance > 0.5) ? 0 : 1;
-	const auto adaptiveOpacity = (luminance - textLuminance + contrast)
-		/ contrast;
-	const auto opacity = std::clamp(adaptiveOpacity, 0.5, 0.64);
-	auto buttonColor = textColor;
-	buttonColor.setAlphaF(opacity);
-	raw->setTextColorOverride(buttonColor);
+	raw->setTextColorOverride(ComputeContrastColors(*color).control);
 }
 
 void Panel::processBackgroundColor(const QJsonObject &args) {
@@ -3352,18 +3578,18 @@ void Panel::processBottomBarColor(const QJsonObject &args) {
 
 void Panel::processDownloadRequest(const QJsonObject &args) {
 	if (args.isEmpty()) {
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	const auto url = args["url"].toString();
 	const auto name = args["file_name"].toString();
 	if (url.isEmpty()) {
 		LOG(("BotWebView Error: Bad 'url' in download request."));
-		_delegate->botClose();
+		requestClose();
 		return;
 	} else if (name.isEmpty()) {
 		LOG(("BotWebView Error: Bad 'file_name' in download request."));
-		_delegate->botClose();
+		requestClose();
 		return;
 	}
 	const auto done = crl::guard(this, [=](bool started) {
@@ -3402,6 +3628,7 @@ void Panel::createButton(std::unique_ptr<Button> &button) {
 
 	raw->setClickedCallback([=] {
 		if (!raw->isDisabled()) {
+			_lastUserInteraction = crl::now();
 			if (raw == _mainButton.get()) {
 				postEvent("main_button_pressed");
 			} else if (raw == _secondaryButton.get()) {
@@ -3519,10 +3746,7 @@ void Panel::showBox(
 		anim::type animated) {
 	if (_externalShell) {
 		const auto anchor = externalShellAnchor();
-		_externalLayer->setAnchor(
-			anchor.anchorGeometry,
-			anchor.outerSize,
-			anchor.transientParent);
+		_externalLayer->setAnchor(anchor.outerSize, anchor.transientParent);
 		_externalLayer->showBox(std::move(box), options, animated);
 		return;
 	}
@@ -3593,7 +3817,7 @@ not_null<QWidget*> Panel::toastParent() const {
 }
 
 void Panel::hideLayer(anim::type animated) {
-	if (_externalShell && _externalLayer) {
+	if (_externalLayer) {
 		_externalLayer->hideLayers(animated);
 		return;
 	}
@@ -3659,12 +3883,11 @@ void Panel::updateThemeParams(const Webview::ThemeParams &params) {
 }
 
 void Panel::updateColorOverrides(const Webview::ThemeParams &params) {
+	if (_externalShell) {
+		return;
+	}
 	if (!_headerColorReceived && params.titleBg.alpha() == 255) {
-		if (_externalShell) {
-			sendExternalShellColors(params);
-		} else {
-			_widget->overrideTitleColor(params.titleBg);
-		}
+		_widget->overrideTitleColor(params.titleBg);
 	}
 	if (!_bodyColorReceived && params.bodyBg.alpha() == 255) {
 		overrideBodyColor(params.bodyBg);
@@ -3679,10 +3902,11 @@ void Panel::invoiceClosed(const QString &slug, const QString &status) {
 		{ u"slug"_q, slug },
 		{ u"status"_q, status },
 	});
-	if (_hiddenForPayment) {
+	if (_hiddenForPayment && !_closeRequested) {
 		_hiddenForPayment = false;
 		if (_externalShell) {
-			setExternalShellBlocked(false);
+			_webview->window.setVisible(true);
+			_webview->window.focus();
 		} else {
 			_widget->showAndActivate();
 		}
@@ -3692,7 +3916,9 @@ void Panel::invoiceClosed(const QString &slug, const QString &status) {
 void Panel::hideForPayment() {
 	_hiddenForPayment = true;
 	if (_externalShell) {
-		setExternalShellBlocked(true);
+		if (_webview) {
+			_webview->window.setVisible(false);
+		}
 	} else {
 		_widget->hideGetDuration();
 	}
@@ -3719,16 +3945,15 @@ void Panel::postEvent(const QString &event, EventData data) {
 		}
 		return;
 	}
-	if (_sameOrigin && !OriginsMatch(_currentOrigin, _initialOrigin)) {
-		return;
-	}
+	const auto originCheck = _sameOrigin
+		? OriginCheckScript(_initialOrigin) + " && "
+		: QByteArray();
 	auto written = v::is<QString>(data)
 		? v::get<QString>(data).toUtf8()
 		: QJsonDocument(
 			v::get<QJsonObject>(data)).toJson(QJsonDocument::Compact);
-	_webview->window.eval(R"(
-if (window.TelegramGameProxy) {
-window.TelegramGameProxy.receiveEvent(
+	_webview->window.eval("if (" + originCheck + R"(this.TelegramGameProxy) {
+this.TelegramGameProxy.receiveEvent(
 		")"
 		+ event.toUtf8()
 		+ '"' + (written.isEmpty() ? QByteArray() : ", " + written)

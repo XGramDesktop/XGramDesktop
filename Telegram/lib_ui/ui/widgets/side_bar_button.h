@@ -33,7 +33,10 @@ public:
 	void setIconOverride(
 		const style::icon *iconOverride,
 		const style::icon *iconOverrideActive = nullptr);
+	void setIconPainter(Fn<bool(QPainter &, QRect, QColor)> painter);
 	void setLocked(bool locked);
+	void setShowIcon(bool shown);
+	void setShowText(bool shown);
 
 	int resizeGetHeight(int newWidth) override;
 
@@ -50,6 +53,9 @@ private:
 	void paintEvent(QPaintEvent *e) override;
 
 	[[nodiscard]] const style::icon &computeIcon() const;
+	[[nodiscard]] int iconLeft() const;
+	[[nodiscard]] int iconTop() const;
+	void paintIcon(QPainter &p, QPoint position, int outerWidth) const;
 	void validateIconCache();
 	void validateLockIconCache();
 
@@ -63,8 +69,11 @@ private:
 	int _iconCacheBadgeWidth = 0;
 	bool _active = false;
 	bool _badgeMuted = false;
+	bool _showIcon = true;
+	bool _showText = true;
 
 	Fn<bool()> _paused;
+	Fn<bool(QPainter &, QRect, QColor)> _iconPainter;
 	Text::MarkedContext _context;
 
 	struct {
@@ -109,7 +118,6 @@ private:
 //		int height = 0;
 //	};
 //	void setup();
-//	void paint(Painter &p, QRect clip) const;
 //	[[nodiscard]] int countContentHeight(int width, int outerHeight);
 //
 //	void mouseMove(QPoint position);

@@ -18,11 +18,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #endif // TDESKTOP_ALLOW_CLOSED_ALPHA
 
 // used in Updater.cpp and Setup.iss for Windows
-constexpr auto AppId = "{B7D5D8DC-0362-424D-98C4-E202AE3F0EF5}"_cs;
+constexpr auto AppId = "{53F49750-6209-4FBF-9CA8-7A333C87D666}"_cs;
 constexpr auto AppNameOld = "XGram for Windows"_cs;
 constexpr auto AppName = "XGram Desktop"_cs;
 constexpr auto AppFile = "XGram"_cs;
-constexpr auto AppVersion = 7000000;
-constexpr auto AppVersionStr = "1";
+constexpr auto AppVersion = 7005003;
+constexpr auto AppVersionStr = "7.5.3";
 constexpr auto AppBetaVersion = false;
 constexpr auto AppAlphaVersion = TDESKTOP_ALPHA_VERSION;

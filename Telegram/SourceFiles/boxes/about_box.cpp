@@ -10,21 +10,23 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/base_platform_info.h"
 #include "core/application.h"
 #include "core/file_utilities.h"
+#include "core/update_channel.h"
 #include "core/update_checker.h"
 #include "core/version.h"
 #include "lang/lang_keys.h"
 #include "ui/boxes/confirm_box.h"
-#include "ui/painter.h"
-#include "ui/rect.h"
 #include "ui/text/text_utilities.h"
-#include "ui/vertical_list.h"
 #include "ui/widgets/buttons.h"
 #include "ui/wrap/vertical_layout.h"
-#include "styles/style_layers.h"
+#include "ui/painter.h"
+#include "ui/rect.h"
+#include "ui/vertical_list.h"
+
 #include "styles/style_boxes.h"
 #include "styles/style_channel_earn.h"
 #include "styles/style_chat.h"
 #include "styles/style_dialogs.h"
+#include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_premium.h"
 #include "styles/style_settings.h"
@@ -32,27 +34,24 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QGuiApplication>
 #include <QtGui/QClipboard>
 
-#include "window/window_session_controller.h"
-#include "window/window_session_controller_link_info.h"
-
 namespace {
 
 rpl::producer<TextWithEntities> Text() {
 	return tr::lng_about_text2(
 		lt_gpl_link,
-		rpl::single(Ui::Text::Link(
+		rpl::single(tr::link(
 			"GNU GPL",
-			"https://www.gnu.org/licenses/gpl-3.0.html")),
+			"https://github.com/XGramDesktop/XGramDesktop/blob/main/LICENSE")),
 		lt_github_link,
-		rpl::single(Ui::Text::Link(
+		rpl::single(tr::link(
 			"GitHub",
-			"https://t.me/tomatuvorsov")),
+			"https://github.com/XGramDesktop/XGramDesktop")),
 		tr::marked);
 }
 
 } // namespace
 
-void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController* controller) {
+void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController*) {
 	box->setTitle(rpl::single(u"XGram Desktop"_q));
 
 	auto layout = box->verticalLayout();
@@ -85,37 +84,74 @@ void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController* controll
 	};
 
 	addText(Text());
+	addText(rpl::single(Ui::Text::Link(
+		"Based on AyuGram Desktop",
+		"https://github.com/AyuGram/AyuGramDesktop")));
 
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 	box->addLeftButton(
-		rpl::single(QString("@tomatuvorsov")),
-		[box, controller]
-		{
-			box->closeBox();
-			controller->showPeerByLink(Window::PeerByLinkInfo{
-				.usernameOrId = QString("tomatuvorsov"),
-			});
+		rpl::single(u"XGram Docs"_q),
+		[] {
+			File::OpenUrl(u"https://github.com/XGramDesktop/XGramDocs"_q);
 		});
 
 	box->setWidth(st::aboutWidth);
 }
 
-QString currentVersionText() {
+QString telegramFaqLink() {
+	const auto result = u"https://telegram.org/faq"_q;
+	const auto langpacked = [&](const char *language) {
+		return result + '/' + language;
+	};
+	const auto current = Lang::Id();
+	for (const auto language : { "de", "es", "it", "ko" }) {
+		if (current.startsWith(QLatin1String(language))) {
+			return langpacked(language);
+		}
+	}
+	if (current.startsWith(u"pt-br"_q)) {
+		return langpacked("br");
+	}
+	return result;
+}
+
+namespace {
+
+[[nodiscard]] QString CurrentVersionText(
+		bool withCommit,
+		bool withArchitecture) {
 	auto result = QString::fromLatin1(AppVersionStr);
-	if (cAlphaVersion()) {
+	if (Core::BuildIsCanary) {
+		result += Core::CanaryVersionSuffix();
+	} else if (cAlphaVersion()) {
 		result += u" alpha %1"_q.arg(cAlphaVersion() % 1000);
 	} else if (AppBetaVersion) {
 		result += " beta";
 	}
-	if (Platform::IsWindows64Bit()) {
+	if (withArchitecture && Platform::IsWindows64Bit()) {
 		result += " x64";
-	} else if (Platform::IsWindowsARM64()) {
+	} else if (withArchitecture && Platform::IsWindowsARM64()) {
 		result += " arm64";
 	}
 #ifdef _DEBUG
 	result += " DEBUG";
 #endif
+	if (withCommit
+		&& Core::BuildIsCanary
+		&& Core::CanaryCommitHash[0] != '\0') {
+		result += u" \u00B7 "_q + QLatin1String(Core::CanaryCommitHash);
+	}
 	return result;
+}
+
+} // namespace
+
+QString currentVersionText(bool withArchitecture) {
+	return CurrentVersionText(true, withArchitecture);
+}
+
+QString currentVersionShortText() {
+	return CurrentVersionText(false, true);
 }
 
 void ArchiveHintBox(
@@ -138,7 +174,7 @@ void ArchiveHintBox(
 		const auto widget = box->addRow(std::move(owned), style::al_top);
 		widget->paintRequest(
 		) | rpl::on_next([=] {
-			auto p = Painter(widget);
+			auto p = QPainter(widget);
 			auto hq = PainterHighQualityEnabler(p);
 			p.setPen(Qt::NoPen);
 			p.setBrush(st::activeButtonBg);
@@ -215,7 +251,7 @@ void ArchiveHintBox(
 				box->verticalLayout().get());
 			left->paintRequest(
 			) | rpl::on_next([=] {
-				auto p = Painter(left);
+				auto p = QPainter(left);
 				icon.paint(p, 0, 0, left->width());
 			}, left->lifetime());
 			left->resize(icon.size());
