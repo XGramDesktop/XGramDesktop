@@ -9619,26 +9619,28 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..34a2bf58ce9f8378c743bd53177f76a3
          self.interaction?.itemHighlighting.update(chatLocation: chatLocation, progress: progress)
          
 diff --git a/submodules/ContactListUI/Sources/ContactsController.swift b/submodules/ContactListUI/Sources/ContactsController.swift
-index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..8cefdd538d030356aebe999151d027e5e7fe6024 100644
+index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..a9a80d97a7f129d10cf11008f290edcf78a2f602 100644
 --- a/submodules/ContactListUI/Sources/ContactsController.swift
 +++ b/submodules/ContactListUI/Sources/ContactsController.swift
-@@ -73,6 +73,7 @@ public class ContactsController: ViewController {
+@@ -72,7 +72,7 @@ public class ContactsController: ViewController {
+     private var presentationData: PresentationData
      private var presentationDataDisposable: Disposable?
      private var authorizationDisposable: Disposable?
-     private var selectionDisposable: Disposable?
+-    private var selectionDisposable: Disposable?
 +    private let selectAllDisposable = MetaDisposable()
      private var actionDisposable = MetaDisposable()
      private let sortOrderPromise = Promise<ContactsSortOrder>()
      private let isInVoiceOver = ValuePromise<Bool>(false)
-@@ -191,6 +192,7 @@ public class ContactsController: ViewController {
+@@ -190,7 +190,7 @@ public class ContactsController: ViewController {
+         self.presentationDataDisposable?.dispose()
          self.authorizationDisposable?.dispose()
          self.actionDisposable.dispose()
-         self.selectionDisposable?.dispose()
+-        self.selectionDisposable?.dispose()
 +        self.selectAllDisposable.dispose()
      }
      
      private func updateThemeAndStrings() {
-@@ -301,14 +303,11 @@ public class ContactsController: ViewController {
+@@ -301,14 +301,11 @@ public class ContactsController: ViewController {
              guard let self else {
                  return
              }
@@ -9658,7 +9660,51 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..8cefdd538d030356aebe999151d027e5
              } else {
                  openPeer(peer, false)
              }
-@@ -525,16 +524,54 @@ public class ContactsController: ViewController {
+@@ -405,40 +402,16 @@ public class ContactsController: ViewController {
+             self?.presentSortMenu(sourceView: sourceNode.view, gesture: gesture)
+         }
+         
+-        let previousToolbarValue = Atomic<Toolbar?>(value: nil)
+-        self.selectionDisposable = (self.contactsNode.contactListNode.selectionStateSignal
+-        |> deliverOnMainQueue).start(next: { [weak self] state in
+-            guard let self, let layout = self.validLayout else {
+-                return
+-            }
+-            
+-            let toolbar: Toolbar?
+-            if let state, state.selectedPeerIndices.count > 0 {
+-                toolbar = Toolbar(leftAction: nil, rightAction: nil, middleAction: ToolbarAction(title: self.presentationData.strings.ContactList_DeleteConfirmation(Int32(state.selectedPeerIndices.count)), isEnabled: true, color: .custom(self.presentationData.theme.actionSheet.destructiveActionTextColor)))
+-            } else {
+-                toolbar = nil
+-            }
+-            
+-            let _ = self.contactsNode.updateNavigationBar(layout: layout, transition: .animated(duration: 0.2, curve: .easeInOut))
+-            
+-            var transition: ContainedViewLayoutTransition = .immediate
+-            let previousToolbar = previousToolbarValue.swap(toolbar)
+-            if (previousToolbar == nil) != (toolbar == nil) {
+-                transition = .animated(duration: 0.4, curve: .spring)
+-            }
+-            self.setToolbar(toolbar, transition: transition)
+-        })
+-        
+         self.displayNodeDidLoad()
+     }
+     
+-    override public func toolbarActionSelected(action: ToolbarActionOption) {
+-        guard case .middle = action, let selectionState = self.contactsNode.contactListNode.selectionState else {
++    func deleteSelectedContacts() {
++        guard let selectionState = self.contactsNode.contactListNode.selectionState else {
+             return
+         }
+         var peerIds: [EnginePeer.Id] = []
+         for contactPeerId in selectionState.selectedPeerIndices.keys {
+-            if case let .peer(peerId) = contactPeerId {
++            if case let .peer(peerId) = contactPeerId, peerId != self.context.account.peerId {
+                 peerIds.append(peerId)
+             }
+         }
+@@ -525,16 +498,54 @@ public class ContactsController: ViewController {
              sourceView = value
          }
          
@@ -9718,10 +9764,27 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..8cefdd538d030356aebe999151d027e5
          guard !peerIds.isEmpty else {
              return
 diff --git a/submodules/ContactListUI/Sources/ContactsControllerNode.swift b/submodules/ContactListUI/Sources/ContactsControllerNode.swift
-index 71d0485a6376bac177a9034067f5227605fcac23..12307e4f11dd7dc064a7a2b42b586a4a57132e7c 100644
+index 71d0485a6376bac177a9034067f5227605fcac23..307c65ac6f9e623ba9ab86aa6302ef4b8618f0d1 100644
 --- a/submodules/ContactListUI/Sources/ContactsControllerNode.swift
 +++ b/submodules/ContactListUI/Sources/ContactsControllerNode.swift
-@@ -128,6 +128,7 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -19,6 +19,7 @@ import ComponentFlow
+ import SwiftUI
+ import ContactsUI
+ import EdgeEffect
++import ButtonComponent
+ 
+ private final class ContextControllerContentSourceImpl: ContextControllerContentSource {
+     let controller: ViewController
+@@ -51,6 +52,8 @@ private final class ContextControllerContentSourceImpl: ContextControllerContent
+ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+     let contactListNode: ContactListNode
+     private let edgeEffectView: EdgeEffectView
++    private let deleteButton = ComponentView<Empty>()
++    private var isShowingDeleteButton = false
+     
+     private let context: AccountContext
+     private(set) var searchDisplayController: SearchDisplayController?
+@@ -128,6 +131,7 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
          self.backgroundColor = self.presentationData.theme.chatList.backgroundColor
          
          self.addSubnode(self.contactListNode)
@@ -9729,7 +9792,40 @@ index 71d0485a6376bac177a9034067f5227605fcac23..12307e4f11dd7dc064a7a2b42b586a4a
          self.view.addSubview(self.edgeEffectView)
          
          self.presentationDataDisposable = (context.sharedContext.presentationData
-@@ -338,6 +339,14 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -220,6 +224,22 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+             }*/
+         }
+         
++        self.contactListNode.selectionStateUpdated = { [weak self] selection in
++            guard let self, let (layout, navigationHeight) = self.containerLayout else { return }
++            let count = selection?.selectedPeerIndices.count ?? 0
++            let visibilityChanged = self.isShowingDeleteButton != (count > 0)
++            let transition: ContainedViewLayoutTransition = UIAccessibility.isReduceMotionEnabled ? .immediate : .animated(duration: visibilityChanged ? 0.35 : 0.2, curve: visibilityChanged ? .spring : .easeInOut)
++            if visibilityChanged {
++                self.containerLayoutUpdated(layout, navigationBarHeight: navigationHeight, actualNavigationBarHeight: navigationHeight, transition: transition)
++            } else {
++                // While dragging, only the badge and header change. Do not scroll
++                // the list or reapply its insets under the finger on each row.
++                let _ = self.updateDeleteButton(layout: layout, transition: transition)
++                let _ = self.updateNavigationBar(layout: layout, transition: transition)
++                self.applyNavigationScroll(transition: transition)
++            }
++        }
++
+         self.contactListNode.hasContactsUpdated = { [weak self] isFirstContents in
+             guard let self, let (layout, _) = self.containerLayout else {
+                 return
+@@ -276,6 +296,9 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+     private func updateThemeAndStrings() {
+         self.backgroundColor = self.presentationData.theme.chatList.backgroundColor
+         self.searchDisplayController?.updatePresentationData(self.presentationData)
++        if let (layout, _) = self.containerLayout {
++            let _ = self.updateDeleteButton(layout: layout, transition: .immediate)
++        }
+     }
+     
+     func scrollToTop() {
+@@ -338,6 +361,14 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                          }
                      }
                  )
@@ -9744,26 +9840,117 @@ index 71d0485a6376bac177a9034067f5227605fcac23..12307e4f11dd7dc064a7a2b42b586a4a
              case .sort:
                  return NavigationBarComponent.Button(id: "sort",
                      content: .icon(imageName: "Navigation/Sort"),
-@@ -364,7 +373,18 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
-             }
-         }
-         let leftButton = buttons.left.map(makeButton)
--        let rightButtons = buttons.right.map(makeButton)
-+        var rightButtons = buttons.right.map(makeButton)
-+        // A pushed Contacts screen has no tab bar to host the deletion toolbar.
-+        if self.controller?.mode == .navigation, let selection = self.contactListNode.selectionState, !selection.selectedPeerIndices.isEmpty {
-+            rightButtons.insert(NavigationBarComponent.Button(
-+                id: "deleteSelected",
-+                content: .icon(imageName: "Chat/Context Menu/Delete"),
-+                overflow: NavigationBarComponent.OverflowInfo(title: strings.ContactList_DeleteConfirmation(Int32(selection.selectedPeerIndices.count)), iconName: nil, priority: nil),
-+                action: { [weak self] _ in
-+                    self?.controller?.toolbarActionSelected(action: .middle)
-+                }
-+            ), at: 0)
-+        }
+@@ -367,7 +398,7 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+         let rightButtons = buttons.right.map(makeButton)
          
          var backPressed: (() -> Void)?
-         if self.controller?.mode == .navigation {
+-        if self.controller?.mode == .navigation {
++        if self.controller?.mode == .navigation && self.contactListNode.selectionState == nil {
+             backPressed = { [weak self] in
+                 self?.controller?.navigationController?.popViewController(animated: true)
+             }
+@@ -391,7 +422,7 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+                 leftInset: layout.safeInsets.left,
+                 rightInset: layout.safeInsets.right,
+                 trailingButtonsInset: layout.navigationBarTrailingButtonsInset,
+-                search: ChatListNavigationBar.Search(isEnabled: true),
++                search: ChatListNavigationBar.Search(isEnabled: self.contactListNode.selectionState == nil),
+                 activeSearch: self.isSearchDisplayControllerActive,
+                 primaryContent: primaryContent,
+                 secondaryContent: nil,
+@@ -455,6 +486,61 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+         }
+     }
+     
++    // Both the Contacts tab and a pushed Contacts screen own this button. Their
++    // layouts already include the tab bar, keyboard and home indicator, if present.
++    private func updateDeleteButton(layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) -> CGFloat {
++        let bottom = layout.insets(options: [.input]).bottom
++        let count = self.contactListNode.selectionState?.selectedPeerIndices.count ?? 0
++        self.isShowingDeleteButton = count > 0
++        guard count > 0 else {
++            if let view = self.deleteButton.view, view.isUserInteractionEnabled {
++                view.isUserInteractionEnabled = false
++                view.accessibilityElementsHidden = true
++                let animation = ComponentTransition(transition)
++                animation.setAlpha(view: view, alpha: 0.0)
++                animation.setPosition(view: view, position: CGPoint(x: view.center.x, y: layout.size.height - bottom + view.bounds.height))
++            }
++            return bottom
++        }
++        let button = self.deleteButton
++        let color = self.presentationData.theme.list.itemDestructiveColor
++        let strings = self.presentationData.strings
++        let sides = layout.bottomEdgeSideInsets()
++        let width = min(480.0, max(0.0, layout.size.width - sides.left - sides.right - 32.0))
++        let animation = ComponentTransition(transition)
++        let size = button.update(
++            transition: button.view == nil ? .immediate : animation,
++            component: AnyComponent(ButtonComponent(
++                background: ButtonComponent.Background(style: .glass, color: color, foreground: .white, pressedColor: color.withMultipliedAlpha(0.85)),
++                content: AnyComponentWithIdentity(
++                    id: AnyHashable("delete"),
++                    component: AnyComponent(ButtonTextContentComponent(text: strings.Common_Delete, badge: count, textColor: .white, badgeBackground: .white, badgeForeground: color, combinedAlignment: true))
++                ),
++                isEnabled: true,
++                action: { [weak self] in self?.controller?.deleteSelectedContacts() }
++            )),
++            environment: {},
++            containerSize: CGSize(width: width, height: 50.0)
++        )
++        let inset = max(12.0, bottom + 6.0) + size.height
++        if let view = button.view {
++            let frame = CGRect(x: sides.left + floor((layout.size.width - sides.left - sides.right - size.width) / 2.0), y: layout.size.height - inset, width: size.width, height: size.height)
++            if view.superview == nil {
++                self.view.addSubview(view)
++                view.frame = frame
++                view.alpha = 0.0
++                animation.animatePosition(view: view, from: CGPoint(x: 0.0, y: size.height), to: .zero, additive: true)
++            } else {
++                animation.setFrame(view: view, frame: frame)
++            }
++            view.isUserInteractionEnabled = true
++            view.accessibilityElementsHidden = false
++            animation.setAlpha(view: view, alpha: 1.0)
++            view.accessibilityLabel = strings.ContactList_DeleteConfirmation(Int32(count))
++        }
++        return inset + 8.0
++    }
++
+     func containerLayoutUpdated(_ layout: ContainerViewLayout, navigationBarHeight: CGFloat, actualNavigationBarHeight: CGFloat, transition: ContainedViewLayoutTransition) {
+         self.containerLayout = (layout, navigationBarHeight)
+         
+@@ -463,9 +549,11 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+         
+         var insets = layout.insets(options: [.input])
+         insets.top += navigationBarLayout.navigationHeight
++        insets.bottom = self.updateDeleteButton(layout: layout, transition: transition)
+     
+         var headerInsets = layout.insets(options: [.input])
+         headerInsets.top = navigationBarLayout.navigationHeight - navigationBarLayout.storiesInset - ChatListNavigationBar.searchScrollHeight
++        headerInsets.bottom = insets.bottom
+         
+         let innerLayout = ContainerViewLayout(size: layout.size, metrics: layout.metrics, deviceMetrics: layout.deviceMetrics, intrinsicInsets: insets, safeInsets: layout.safeInsets, reservedCorners: layout.reservedCorners, division: layout.division, additionalInsets: layout.additionalInsets, statusBarHeight: layout.statusBarHeight, inputHeight: layout.inputHeight, inputHeightIsInteractivellyChanging: layout.inputHeightIsInteractivellyChanging, inVoiceOver: layout.inVoiceOver, presentedInFormSheet: layout.presentedInFormSheet)
+         
+@@ -477,13 +565,16 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+         
+         self.contactListNode.frame = CGRect(origin: CGPoint(), size: layout.size)
+         
+-        let edgeEffectHeight: CGFloat = layout.intrinsicInsets.bottom
++        let edgeEffectHeight: CGFloat = insets.bottom
+         let edgeEffectFrame = CGRect(origin: CGPoint(x: 0.0, y: layout.size.height - edgeEffectHeight), size: CGSize(width: layout.size.width, height: edgeEffectHeight))
+         transition.updateFrame(view: self.edgeEffectView, frame: edgeEffectFrame)
+         self.edgeEffectView.update(content: self.presentationData.theme.list.plainBackgroundColor, rect: edgeEffectFrame, edge: .bottom, edgeSize: edgeEffectFrame.height, transition: ComponentTransition(transition))
+         
+         self.updateNavigationScrolling(transition: transition)
+-        
++        self.applyNavigationScroll(transition: transition)
++    }
++
++    private func applyNavigationScroll(transition: ContainedViewLayoutTransition) {
+         if let navigationBarComponentView = self.navigationBarView.view as? ChatListNavigationBar.View {
+             navigationBarComponentView.deferScrollApplication = false
+             navigationBarComponentView.applyCurrentScroll(transition: ComponentTransition(transition))
 diff --git a/submodules/ContactListUI/Sources/ContactsNavigationButtons.swift b/submodules/ContactListUI/Sources/ContactsNavigationButtons.swift
 index 18893567b3cb9620f4184a20593131e3d66994e6..73f25793724f34487fe5c17c85df34a1484d8527 100644
 --- a/submodules/ContactListUI/Sources/ContactsNavigationButtons.swift
@@ -17761,6 +17948,28 @@ index e8c7db4fa4e74d676e0f0ccc7fb68561731b44ac..12ecb4de1f645dcaaf1a89bbc1c06e10
                      headerPanels: component.headerPanels,
                      tabsNode: component.tabsNode,
                      tabsNodeIsSearch: component.tabsNodeIsSearch,
+diff --git a/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftItemComponent.swift b/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftItemComponent.swift
+index 6a4bec263ee529482ad058d825e128a41f7ab245..f62331829c2a94b0d7542943772fba301265f319 100644
+--- a/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftItemComponent.swift
++++ b/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftItemComponent.swift
+@@ -1905,7 +1905,16 @@ public final class GiftItemComponent: Component {
+                 
+                 checkLayer.theme = checkTheme
+                 checkLayer.frame = checkFrame
+-                checkLayer.setSelected(component.isSelected, animated: isAnimated)
++                checkLayer.setSelected(component.isSelected, animated: isAnimated && !UIAccessibility.isReduceMotionEnabled)
++                if !isAnimated && !isFirstTime && !transition.animation.isImmediate && !UIAccessibility.isReduceMotionEnabled {
++                    checkLayer.animateScale(from: 0.1, to: 1.0, duration: 0.2)
++                    checkLayer.animateAlpha(from: 0.0, to: 1.0, duration: 0.15)
++                }
++            } else if let checkLayer = self.checkLayer {
++                // In-place selection reuses the same tile. Its avatar or pin
++                // takes this corner back as soon as the profile mode returns.
++                self.checkLayer = nil
++                checkLayer.removeFromSuperlayer()
+             }
+             
+             if let outline = component.outline {
 diff --git a/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftMessageBubbleBackground.swift b/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftMessageBubbleBackground.swift
 index cec8740485e654f110aa6478cd9a441d595f1689..934b8c03c978b9110fc5ff55d07c60f74eb6888a 100644
 --- a/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftMessageBubbleBackground.swift
@@ -18487,7 +18696,7 @@ index 7dcf0dc078351fe5d565bbcfeb611a12b2f7aead..ea1276b704a8867a790d3992a5810d6b
          var canAddMembers = false
          if case let .legacyGroup(group) = data.peer {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
-index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..752e74e7de58e78ef8d9ecc9da85166c9a6e499f 100644
+index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f3265c9c13eab8ded3d868c4d73241e14444bbe8 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 @@ -165,6 +165,8 @@ enum PeerInfoContextSubject {
@@ -18499,7 +18708,15 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..752e74e7de58e78ef8d9ecc9da85166c
      case avatar
      case edit
      case proxy
-@@ -370,6 +372,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -277,6 +279,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+     var regularSections: [AnyHashable: PeerInfoScreenItemSectionContainerNode] = [:]
+     var editingSections: [AnyHashable: PeerInfoScreenItemSectionContainerNode] = [:]
+     let paneContainerNode: PeerInfoPaneContainerNode
++    private weak var giftSelectionPane: PeerInfoGiftsPaneNode?
+     var ignoreScrolling: Bool = false
+     lazy var hapticFeedback = { HapticFeedback() }()
+ 
+@@ -370,6 +373,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
          }
      }
      private(set) var data: PeerInfoScreenData?
@@ -18507,7 +18724,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..752e74e7de58e78ef8d9ecc9da85166c
      
      var state = PeerInfoState(
          isEditing: false,
-@@ -684,6 +687,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -684,6 +688,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              accountContextMenu: { [weak self] accountId, node, gesture in
                  self?.accountContextMenu(id: accountId, node: node, gesture: gesture)
              },
@@ -18517,7 +18734,22 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..752e74e7de58e78ef8d9ecc9da85166c
              updateBio: { [weak self] bio in
                  self?.updateBio(bio)
              },
-@@ -2881,6 +2887,13 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -2154,6 +2161,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+                 strongSelf.chatInterfaceInteraction.selectionState = strongSelf.state.selectedMessageIds.flatMap { ChatInterfaceSelectionState(selectedIds: $0) }
+                 strongSelf.paneContainerNode.updateSelectedMessageIds(strongSelf.state.selectedMessageIds, animated: true)
+             case .selectionDone:
++                if let pane = strongSelf.giftSelectionPane {
++                    strongSelf.giftSelectionPane = nil
++                    pane.endGiftSelection()
++                    if let (layout, navigationHeight) = strongSelf.validLayout {
++                        strongSelf.containerLayoutUpdated(layout: layout, navigationHeight: navigationHeight, transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .animated(duration: 0.35, curve: .spring), additive: false)
++                    }
++                    return
++                }
+                 strongSelf.state = strongSelf.state.withSelectedMessageIds(nil).withSelectedStoryIds(nil).withPaneIsReordering(false)
+                 if let (layout, navigationHeight) = strongSelf.validLayout {
+                     strongSelf.containerLayoutUpdated(layout: layout, navigationHeight: navigationHeight, transition: .animated(duration: 0.4, curve: .spring), additive: false)
+@@ -2881,6 +2896,13 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              }
          }
          self.data = data
@@ -18531,7 +18763,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..752e74e7de58e78ef8d9ecc9da85166c
          if previousData?.members?.membersContext !== data.members?.membersContext {
              if let peer = data.peer, let _ = data.members {
                  self.groupMembersSearchContext = GroupMembersSearchContext(context: self.context, peerId: peer.id)
-@@ -4703,6 +4716,36 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -4703,6 +4725,36 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
      private func requestLayout(animated: Bool = false) {
          self.headerNode.requestUpdateLayout?(animated)
      }
@@ -18568,7 +18800,16 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..752e74e7de58e78ef8d9ecc9da85166c
      
      private func openDeletePeer() {
          let _ = (self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: self.peerId))
-@@ -5761,7 +5804,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -5704,7 +5756,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+         self.headerNode.customNavigationContentNode = self.paneContainerNode.currentPane?.node.navigationContentNode
+         
+         var isScrollEnabled = !self.isMediaOnly && self.headerNode.customNavigationContentNode == nil
+-        if self.state.selectedStoryIds != nil || self.state.paneIsReordering {
++        if self.state.selectedStoryIds != nil || self.state.paneIsReordering || self.giftSelectionPane != nil {
+             isScrollEnabled = false
+         }
+         if self.scrollNode.view.isScrollEnabled != isScrollEnabled {
+@@ -5761,7 +5813,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              insets.left += sideInsets.sectionLeft
              insets.right += sideInsets.sectionRight
              
@@ -18577,7 +18818,49 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..752e74e7de58e78ef8d9ecc9da85166c
              
              contentHeight += headerHeight
              if !((self.isSettings || self.isMyProfile) && self.state.isEditing) {
-@@ -7302,8 +7345,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -6189,7 +6241,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+             }
+             
+             var disableTabSwitching = false
+-            if self.state.selectedStoryIds != nil || self.state.paneIsReordering {
++            if self.state.selectedStoryIds != nil || self.state.paneIsReordering || self.giftSelectionPane != nil {
+                 disableTabSwitching = true
+             }
+                         
+@@ -6229,7 +6281,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+             navigationFlags.channelCanPostStories = true
+         }
+         navigationFlags.paneKey = self.paneContainerNode.currentPaneKey
+-        navigationFlags.isSelectingOrReordering = self.state.selectedMessageIds != nil || self.state.selectedStoryIds != nil || self.state.paneIsReordering
++        navigationFlags.isSelectingOrReordering = self.state.selectedMessageIds != nil || self.state.selectedStoryIds != nil || self.state.paneIsReordering || self.giftSelectionPane != nil
+         navigationFlags.hasSavedMessageTags = self.data?.hasSavedMessageTags ?? false
+         if let data = self.data, data.hasBotPreviewItems, case let .user(user) = data.peer, let botInfo = user.botInfo, botInfo.flags.contains(.canEdit) {
+             navigationFlags.canEditBotPreviews = true
+@@ -6559,6 +6611,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+         self.paneContainerNode.updateSelectedStoryIds(self.state.selectedStoryIds, animated: true)
+     }
+     
++    func beginGiftSelection(in pane: PeerInfoGiftsPaneNode) {
++        self.expandTabs(animated: !UIAccessibility.isReduceMotionEnabled)
++        self.giftSelectionPane = pane
++        if let (layout, navigationHeight) = self.validLayout {
++            self.containerLayoutUpdated(layout: layout, navigationHeight: navigationHeight, transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .animated(duration: 0.35, curve: .spring), additive: false)
++        }
++    }
++
+     func togglePaneIsReordering(isReordering: Bool) {
+         self.expandTabs(animated: true)
+         
+@@ -6616,7 +6676,7 @@ public enum PeerInfoSwitchToGiftsTarget {
+     case collection(Int64)
+ }
+ 
+-public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortcutResponder {
++public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortcutResponder, PeerInfoGiftSelectionHost {
+     let context: AccountContext
+     let updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)?
+     public let peerId: EnginePeer.Id
+@@ -7302,8 +7362,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          })
      }
      
@@ -18593,7 +18876,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..752e74e7de58e78ef8d9ecc9da85166c
          
          DispatchQueue.main.async { [weak self] in
              self?.didAppear = true
-@@ -7389,6 +7439,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7389,6 +7456,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          let strings = self.presentationData.strings
          
          var items: [ContextMenuItem] = []
@@ -18609,6 +18892,17 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..752e74e7de58e78ef8d9ecc9da85166c
          items.append(.action(ContextMenuActionItem(text: strings.Settings_AddAccount, icon: { theme in
              return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Add"), color: theme.contextMenu.primaryColor)
          }, action: { [weak self] _, f in
+@@ -7503,6 +7579,10 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+     public func togglePaneIsReordering(isReordering: Bool) {
+         self.controllerNode.togglePaneIsReordering(isReordering: isReordering)
+     }
++
++    public func beginGiftSelection(in pane: PeerInfoGiftsPaneNode) {
++        self.controllerNode.beginGiftSelection(in: pane)
++    }
+     
+     public func cancelItemSelection() {
+         self.controllerNode.cancelItemSelection()
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift
 index fc2a50f562900cea4d4ac9125fe6bb09f97110ef..103be0662334a3bceb556aa05b09385d7174a0ca 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreenSettingsActions.swift
@@ -18947,68 +19241,16 @@ index 0000000000000000000000000000000000000000..f51ed4688878c65186902790dcefe61f
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
-index b3733eaa5efcec00d0251cac4110bd9d850ab4a7..d4c8a98e3a64b4538985d507e348830fe6f34f0b 100644
+index b3733eaa5efcec00d0251cac4110bd9d850ab4a7..506c40c8f0e969f742fba9cfaa7407c03be85720 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
-@@ -13,26 +13,41 @@ import ViewControllerComponent
- import BundleIconComponent
- import BottomButtonPanelComponent
- import ContextUI
-+import GlassControls
-+import UndoUI
-+
-+extension ProfileGiftsContext.State.StarGift {
-+    var publicGiftLink: String? {
-+        guard case let .unique(gift) = self.gift, !gift.slug.isEmpty else { return nil }
-+        return "https://t.me/nft/\(gift.slug)"
-+    }
-+}
- 
- final class AddGiftsScreenComponent: Component {
-     typealias EnvironmentType = ViewControllerComponentContainer.Environment
-     
-     let context: AccountContext
-     let peerId: EnginePeer.Id
--    let collectionId: Int32
-+    let collectionId: Int32?
-+    let initialGift: ProfileGiftsContext.State.StarGift?
-+    let canManage: Bool
-     let remainingCount: Int32
-     let profileGifts: ProfileGiftsContext
- 
-     init(
-         context: AccountContext,
-         peerId: EnginePeer.Id,
--        collectionId: Int32,
-+        collectionId: Int32?,
-+        initialGift: ProfileGiftsContext.State.StarGift?,
-+        canManage: Bool,
-         remainingCount: Int32,
-         profileGifts: ProfileGiftsContext
-     ) {
-         self.context = context
-         self.peerId = peerId
-         self.collectionId = collectionId
-+        self.initialGift = initialGift
-+        self.canManage = canManage
-         self.remainingCount = remainingCount
-         self.profileGifts = profileGifts
-     }
-@@ -55,6 +70,7 @@ final class AddGiftsScreenComponent: Component {
-         
-         private let buttonPanel = ComponentView<Empty>()
-         private var bottomPanelHeight: CGFloat = 68.0
-+        private var changingVisibility = false
-         
-         private var isUpdating: Bool = false
-         
-@@ -83,6 +99,28 @@ final class AddGiftsScreenComponent: Component {
+@@ -83,6 +83,28 @@ final class AddGiftsScreenComponent: Component {
              
              self.scrollView.delegate = self
              self.addSubview(self.scrollView)
 +
 +            let gesture = ItemRangeSelectionGesture(prepare: { [weak self] point in
-+                guard let self, !self.changingVisibility, let list = self.giftsListView else { return nil }
++                guard let self, let list = self.giftsListView else { return nil }
 +                return list.prepareSelection(at: self.convert(point, to: list))
 +            }, viewport: { [weak self] in
 +                guard let self, let environment = self.environment else { return .zero }
@@ -19031,307 +19273,238 @@ index b3733eaa5efcec00d0251cac4110bd9d850ab4a7..d4c8a98e3a64b4538985d507e348830f
          }
          
          required init?(coder: NSCoder) {
-@@ -108,9 +146,11 @@ final class AddGiftsScreenComponent: Component {
-             let contentHeight = giftsListView.updateScrolling(topInset: environment.navigationHeight + 10.0, visibleBounds: visibleBounds, transition: transition)
-         
-             var contentSize = CGSize(width: self.scrollView.bounds.width, height: contentHeight)
--            contentSize.height += environment.safeInsets.bottom
--            contentSize.height = max(contentSize.height, self.scrollView.bounds.size.height)
--            contentSize.height += self.bottomPanelHeight
-+            if self.component?.initialGift == nil {
-+                contentSize.height += environment.safeInsets.bottom
-+                contentSize.height = max(contentSize.height, self.scrollView.bounds.size.height)
-+            }
-+            contentSize.height = max(contentSize.height + self.bottomPanelHeight, self.scrollView.bounds.size.height)
-             transition.setFrame(view: giftsListView, frame: CGRect(origin: CGPoint(), size: contentSize))
-             
-             if self.scrollView.contentSize != contentSize {
-@@ -123,6 +163,123 @@ final class AddGiftsScreenComponent: Component {
-             }
-         }
-         
-+        private func updateActions(list: GiftsListView, environment: EnvironmentType, availableSize: CGSize, left: CGFloat, right: CGFloat, transition: ComponentTransition) {
-+            let gifts = list.selectedItems
-+            let strings = environment.strings
-+            if !self.changingVisibility {
-+                let title = gifts.isEmpty ? strings.Conversation_ContextMenuSelect : strings.SharedMedia_GiftCount(Int32(gifts.count))
-+                if let controller = environment.controller(), controller.title != title {
-+                    controller.title = title
-+                }
-+            }
-+            var items: [GlassControlGroupComponent.Item] = []
-+            func add(_ id: String, _ icon: String, _ label: String, enabled: Bool, action: @escaping () -> Void) {
-+                let active = enabled && !self.changingVisibility
-+                items.append(GlassControlGroupComponent.Item(id: id, content: .icon(icon), foregroundColor: active ? nil : environment.theme.list.itemDisabledTextColor, action: active ? action : nil, accessibilityLabel: label))
-+            }
-+            let hasLinks = gifts.contains { $0.publicGiftLink != nil }
-+            add("share", "Chat/Context Menu/Forward", strings.PeerInfo_Gifts_Context_Share, enabled: hasLinks) { [weak self] in
-+                self?.useLinks(share: true)
-+            }
-+            add("copy", "Chat/Context Menu/Link", strings.PeerInfo_Gifts_Context_CopyLink, enabled: hasLinks) { [weak self] in
-+                self?.useLinks(share: false)
-+            }
-+            if self.component?.canManage == true {
-+                add("hide", "Peer Info/HideIcon", strings.PeerInfo_Gifts_Context_Hide, enabled: gifts.contains { $0.savedToProfile && $0.reference != nil }) { [weak self] in
-+                    self?.setVisible(false)
-+                }
-+                add("show", "Peer Info/ShowIcon", strings.PeerInfo_Gifts_Context_Show, enabled: gifts.contains { !$0.savedToProfile && $0.reference != nil }) { [weak self] in
-+                    self?.setVisible(true)
-+                }
-+            }
-+            let width = max(0.0, availableSize.width - left - right)
-+            let height = min(52.0, floor(width / CGFloat(items.count)))
-+            let size = self.buttonPanel.update(
-+                transition: transition,
-+                component: AnyComponent(GlassControlGroupComponent(theme: environment.theme, preferClearGlass: false, background: .panel, items: items, minWidth: 0.0)),
-+                environment: {},
-+                containerSize: CGSize(width: width, height: height)
-+            )
-+            self.bottomPanelHeight = size.height + max(12.0, environment.safeInsets.bottom) + 10.0
-+            if let panel = self.buttonPanel.view {
-+                if panel.superview == nil {
-+                    self.addSubview(panel)
-+                }
-+                let y = gifts.isEmpty && !self.changingVisibility ? availableSize.height : availableSize.height - self.bottomPanelHeight + 10.0
-+                transition.setFrame(view: panel, frame: CGRect(origin: CGPoint(x: left + floor((width - size.width) / 2.0), y: y), size: size))
-+            }
-+        }
-+
-+        private func useLinks(share: Bool) {
-+            guard !self.changingVisibility, let component = self.component, let controller = self.environment?.controller(), let gifts = self.giftsListView?.selectedItems else { return }
-+            let links = gifts.compactMap { $0.publicGiftLink }
-+            guard !links.isEmpty else { return }
-+            let context = component.context
-+            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-+            let strings = presentationData.strings
-+            let russian = strings.baseLanguageCode.hasPrefix("ru")
-+            let text = links.joined(separator: "\n")
-+            let copied: () -> Void = { [weak controller] in
-+                let message = links.count == 1 ? strings.Conversation_LinkCopied : strings.Conversation_LinksCopied
-+                controller?.present(UndoOverlayController(presentationData: presentationData, content: .linkCopied(title: nil, text: message), elevatedLayout: true, animateInAsReplacement: false, action: { _ in false }), in: .current)
-+            }
-+            let action: () -> Void = { [weak controller] in
-+                guard let controller else { return }
-+                if share {
-+                    let params = ShareControllerParams(subject: links.count == 1 ? .url(text) : .text(text), externalShare: false, actionCompleted: copied)
-+                    controller.present(context.sharedContext.makeShareScreen(context: context, params: params), in: .window(.root))
-+                } else {
-+                    UIPasteboard.general.string = text
-+                    copied()
-+                }
-+            }
-+            if share && text.utf16.count > 4096 {
-+                let message = russian ? "Ссылки не помещаются в одно сообщение. Выберите меньше подарков или скопируйте все ссылки." : "These links exceed the message limit. Select fewer gifts or copy all links."
-+                controller.present(textAlertController(context: context, title: nil, text: message, actions: [TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})]), in: .window(.root))
-+            } else if links.count < gifts.count {
-+                let message = russian ? "Ссылки есть только у коллекционных подарков. Доступно \(links.count) из \(gifts.count)." : "Only collectible gifts have links. \(links.count) of \(gifts.count) are available."
-+                controller.present(textAlertController(context: context, title: nil, text: message, actions: [
-+                    TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {}),
-+                    TextAlertAction(type: .defaultAction, title: share ? strings.PeerInfo_Gifts_Context_Share : strings.PeerInfo_Gifts_Context_CopyLink, action: action)
-+                ]), in: .window(.root))
-+            } else {
-+                action()
-+            }
-+        }
-+
-+        private func setVisible(_ visible: Bool) {
-+            guard !self.changingVisibility, let component = self.component, component.canManage, let list = self.giftsListView, let controller = self.environment?.controller() else { return }
-+            let references = list.selectedItems.filter { $0.savedToProfile != visible }.compactMap { $0.reference }
-+            guard !references.isEmpty else { return }
-+            self.changingVisibility = true
-+            self.scrollView.isUserInteractionEnabled = false
-+            self.state?.updated(transition: .immediate)
-+            controller.title = "0 / \(references.count)"
-+            var completed = 0
-+            var failed = Set<StarGiftReference>()
-+            _ = (component.profileGifts.updateStarGiftsAddedToProfile(references: references, added: visible)
-+            |> deliverOnMainQueue).startStandalone(next: { [weak controller] result in
-+                completed += 1
-+                if !result.1 {
-+                    failed.insert(result.0)
-+                }
-+                controller?.title = "\(completed) / \(references.count)"
-+            }, completed: { [weak self, weak controller] in
-+                guard let self, let controller else { return }
-+                self.changingVisibility = false
-+                self.scrollView.isUserInteractionEnabled = true
-+                if failed.isEmpty {
-+                    controller.dismiss(animated: true)
-+                } else {
-+                    self.giftsListView?.keepFailedSelection(failed)
-+                    self.state?.updated(transition: .immediate)
-+                    let strings = component.context.sharedContext.currentPresentationData.with { $0 }.strings
-+                    let message = strings.baseLanguageCode.hasPrefix("ru") ? "Не удалось изменить видимость \(failed.count) из \(references.count). Эти подарки остались выделены." : "Could not update \(failed.count) of \(references.count). These gifts remain selected."
-+                    controller.present(textAlertController(context: component.context, title: nil, text: message, actions: [TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})]), in: .window(.root))
-+                }
-+            })
-+        }
-+
-         func update(component: AddGiftsScreenComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<EnvironmentType>, transition: ComponentTransition) -> CGSize {
-             self.isUpdating = true
-             defer {
-@@ -134,6 +291,10 @@ final class AddGiftsScreenComponent: Component {
-                 giftsListView = current
-             } else {
-                 giftsListView = GiftsListView(context: component.context, peerId: component.peerId, profileGifts: component.profileGifts, giftsCollections: nil, canSelect: true, ignoreCollection: component.collectionId, remainingSelectionCount: component.remainingCount)
-+                if let gift = component.initialGift {
-+                    giftsListView.linksOnly = !component.canManage
-+                    giftsListView.selectInitially(gift)
-+                }
-                 giftsListView.onContentUpdated = { [weak self] in
-                     guard let self else {
-                         return
-@@ -144,7 +305,7 @@ final class AddGiftsScreenComponent: Component {
-                     guard let self else {
-                         return
-                     }
--                    self.state?.updated(transition: .spring(duration: 0.4))
-+                    self.state?.updated(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .spring(duration: 0.4))
-                 }
-                 self.scrollView.addSubview(giftsListView)
-                 self.giftsListView = giftsListView
-@@ -160,6 +321,16 @@ final class AddGiftsScreenComponent: Component {
-             let bottomInsets = environment.bottomEdgeSideInsets()
-             let sideInset: CGFloat = 16.0 + bottomInsets.left
-             let rightSideInset: CGFloat = 16.0 + bottomInsets.right
-+            if component.initialGift != nil {
-+                self.updateActions(list: giftsListView, environment: environment, availableSize: availableSize, left: sideInset, right: rightSideInset, transition: transition)
-+            } else {
-+                self.updateCollectionButton(list: giftsListView, environment: environment, availableSize: availableSize, sideInset: sideInset, rightSideInset: rightSideInset, transition: transition)
-+            }
-+
-+            return self.updateGrid(component: component, list: giftsListView, environment: environment, availableSize: availableSize, transition: transition)
-+        }
-+
-+        private func updateCollectionButton(list giftsListView: GiftsListView, environment: EnvironmentType, availableSize: CGSize, sideInset: CGFloat, rightSideInset: CGFloat, transition: ComponentTransition) {
-             let buttonString = environment.strings.AddGifts_AddGifts(Int32(max(1, giftsListView.selectedItems.count)))
-             let bottomPanelSize = self.buttonPanel.update(
-                 transition: transition,
-@@ -189,6 +360,9 @@ final class AddGiftsScreenComponent: Component {
-                 }
-                 transition.setFrame(view: buttonPanelView, frame: CGRect(origin: CGPoint(x: 0.0, y: availableSize.height - bottomPanelSize.height + bottomPanelOffset), size: bottomPanelSize))
-             }
-+        }
-+
-+        private func updateGrid(component: AddGiftsScreenComponent, list giftsListView: GiftsListView, environment: EnvironmentType, availableSize: CGSize, transition: ComponentTransition) -> CGSize {
-             
-             // iPhone Duo: when the side insets differ (one is the side strip, whose top holds the status corner), the grid
-             // scrolls in the band between them, as PeerInfoStoryGridScreen's does; equal insets keep the full-width grid.
-@@ -197,7 +371,7 @@ final class AddGiftsScreenComponent: Component {
- 
-             let visibleBounds = self.scrollView.bounds.insetBy(dx: 0.0, dy: -10.0)
-             let presentationData = component.context.sharedContext.currentPresentationData.with({ $0 })
--            let _ = giftsListView.update(size: listFrame.size, sideInset: 0.0, bottomInset: max(environment.safeInsets.bottom, bottomPanelSize.height), deviceMetrics: environment.deviceMetrics, visibleHeight: availableSize.height, isScrollingLockedAtTop: false, expandProgress: 0.0, presentationData: presentationData, synchronous: false, visibleBounds: visibleBounds, transition: transition.containedViewLayoutTransition)
-+            let _ = giftsListView.update(size: listFrame.size, sideInset: 0.0, bottomInset: max(environment.safeInsets.bottom, self.bottomPanelHeight), deviceMetrics: environment.deviceMetrics, visibleHeight: availableSize.height, isScrollingLockedAtTop: false, expandProgress: 0.0, presentationData: presentationData, synchronous: false, visibleBounds: visibleBounds, transition: transition.containedViewLayoutTransition)
- 
-             transition.setFrame(view: self.backgroundView, frame: CGRect(origin: .zero, size: availableSize))
-             self.backgroundView.backgroundColor = environment.theme.list.blocksBackgroundColor
-@@ -205,6 +379,13 @@ final class AddGiftsScreenComponent: Component {
-             transition.setFrame(view: self.scrollView, frame: listFrame)
-             
-             self.updateScrolling(transition: transition)
-+            if let frame = giftsListView.takeFocusFrame() {
-+                let visible = self.scrollView.bounds.inset(by: UIEdgeInsets(top: environment.navigationHeight, left: 0.0, bottom: self.bottomPanelHeight, right: 0.0))
-+                if !visible.contains(frame) {
-+                    let y = max(0.0, min(frame.midY - visible.midY, self.scrollView.contentSize.height - availableSize.height))
-+                    self.scrollView.setContentOffset(CGPoint(x: 0.0, y: y), animated: false)
-+                }
-+            }
-             
-             return availableSize
-         }
-@@ -227,26 +408,32 @@ final class AddGiftsScreenComponent: Component {
- public final class AddGiftsScreen: ViewControllerComponentContainer {
-     private let context: AccountContext
-     private let peerId: EnginePeer.Id
--    private let collectionId: Int32
-     fileprivate let completion: ([ProfileGiftsContext.State.StarGift]) -> Void
-     
-     private let profileGifts: ProfileGiftsContext
-     
-     private let filterButton: FilterHeaderButton
-     
--    public init(
-+    public convenience init(
-         context: AccountContext,
-         peerId: EnginePeer.Id,
-         collectionId: Int32,
-         remainingCount: Int32,
-         completion: @escaping ([ProfileGiftsContext.State.StarGift]) -> Void
-     ) {
-+        self.init(context: context, profileGifts: ProfileGiftsContext(account: context.account, peerId: peerId), collectionId: collectionId, remainingCount: remainingCount, initialGift: nil, canManage: false, completion: completion)
-+    }
-+
-+    convenience init(context: AccountContext, profileGifts: ProfileGiftsContext, initialGift: ProfileGiftsContext.State.StarGift, canManage: Bool) {
-+        self.init(context: context, profileGifts: profileGifts, collectionId: nil, remainingCount: .max, initialGift: initialGift, canManage: canManage, completion: { _ in })
-+    }
-+
-+    private init(context: AccountContext, profileGifts: ProfileGiftsContext, collectionId: Int32?, remainingCount: Int32, initialGift: ProfileGiftsContext.State.StarGift?, canManage: Bool, completion: @escaping ([ProfileGiftsContext.State.StarGift]) -> Void) {
-+        let peerId = profileGifts.peerId
-         self.context = context
+@@ -245,7 +267,7 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
          self.peerId = peerId
--        self.collectionId = collectionId
+         self.collectionId = collectionId
          self.completion = completion
 -        
--        self.profileGifts = ProfileGiftsContext(account: context.account, peerId: peerId)
-+        self.profileGifts = profileGifts
++
+         self.profileGifts = ProfileGiftsContext(account: context.account, peerId: peerId)
          
          let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-         self.filterButton = FilterHeaderButton(presentationData: presentationData)
-@@ -255,11 +442,13 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
-             context: context,
-             peerId: peerId,
-             collectionId: collectionId,
-+            initialGift: initialGift,
-+            canManage: canManage,
-             remainingCount: remainingCount,
-             profileGifts: self.profileGifts
-         ), navigationBarAppearance: .default, theme: .default, updatedPresentationData: nil)
-         
--        self.title = presentationData.strings.AddGifts_Title
-+        self.title = initialGift != nil ? presentationData.strings.SharedMedia_GiftCount(1) : presentationData.strings.AddGifts_Title
-         self.navigationPresentation = .modal
-         
-         self.scrollToTop = { [weak self] in
-@@ -275,7 +464,9 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
-         self.filterButton.addTarget(self, action: #selector(self.filterPressed), forControlEvents: .touchUpInside)
-         
-         self.navigationItem.leftBarButtonItem = UIBarButtonItem(title: "___close", style: .plain, target: self, action: #selector(self.cancelPressed))
--        self.navigationItem.rightBarButtonItem = UIBarButtonItem(customDisplayNode: self.filterButton)
-+        if initialGift == nil {
-+            self.navigationItem.rightBarButtonItem = UIBarButtonItem(customDisplayNode: self.filterButton)
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftSelectionPanel.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftSelectionPanel.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..578ca13dfb8f7222ede9265b4b5ba4a35770e8e8
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftSelectionPanel.swift
+@@ -0,0 +1,189 @@
++import UIKit
++import Display
++import AccountContext
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import PresentationDataUtils
++import ComponentFlow
++import GlassControls
++import EdgeEffect
++import UndoUI
++
++/// The profile owns the navigation bar, tab pinning and Done button. The gift
++/// pane keeps its current grid, collection, scroll position and selected ids.
++public protocol PeerInfoGiftSelectionHost: AnyObject {
++    func beginGiftSelection(in pane: PeerInfoGiftsPaneNode)
++    func cancelItemSelection()
++}
++
++extension ProfileGiftsContext.State.StarGift {
++    var publicGiftLink: String? {
++        guard case let .unique(gift) = self.gift, !gift.slug.isEmpty else { return nil }
++        return "https://t.me/nft/\(gift.slug)"
++    }
++}
++
++final class GiftSelectionPanel: UIView {
++    private let context: AccountContext
++    private let list: GiftsListView
++    private let canManage: Bool
++    private let edge = EdgeEffectView()
++    private let controls = ComponentView<Empty>()
++    private let countLabel = UILabel()
++    private(set) var changingVisibility = false
++    var refresh: () -> Void = {}
++
++    init(context: AccountContext, list: GiftsListView, canManage: Bool) {
++        self.context = context
++        self.list = list
++        self.canManage = canManage
++        super.init(frame: .zero)
++        self.edge.isUserInteractionEnabled = false
++        self.addSubview(self.edge)
++        self.countLabel.font = Font.with(size: 17.0, weight: .semibold, traits: .monospacedNumbers)
++        self.countLabel.textAlignment = .center
++        self.countLabel.adjustsFontSizeToFitWidth = true
++        self.countLabel.minimumScaleFactor = 0.6
++        self.addSubview(self.countLabel)
++    }
++
++    required init?(coder: NSCoder) {
++        fatalError("init(coder:) has not been implemented")
++    }
++
++    func update(width: CGFloat, sideInset: CGFloat, bottomInset: CGFloat, presentationData: PresentationData, background: UIColor, transition: ComponentTransition) -> CGFloat {
++        let theme = presentationData.theme
++        let strings = presentationData.strings
++        let side = sideInset + 20.0
++        let barWidth = max(0.0, width - side * 2.0)
++        let height: CGFloat = 8.0 + 44.0 + max(8.0, bottomInset)
++        let edgeFrame = CGRect(x: 0.0, y: -16.0, width: width, height: height + 16.0)
++        transition.setFrame(view: self.edge, frame: edgeFrame)
++        self.edge.update(content: background, blur: true, rect: edgeFrame, edge: .bottom, edgeSize: edgeFrame.height, transition: transition)
++
++        let gifts = self.list.selectedItems
++        let canLink = gifts.contains { $0.publicGiftLink != nil }
++        func button(_ icon: String, _ label: String, enabled: Bool, action: @escaping () -> Void) -> GlassControlGroupComponent.Item {
++            return GlassControlGroupComponent.Item(id: icon, content: .icon(icon), action: enabled && !self.changingVisibility ? action : nil, accessibilityLabel: label)
 +        }
-     }
-     
-     required public init(coder aDecoder: NSCoder) {
++        let share = button("Chat/Context Menu/Forward", strings.PeerInfo_Gifts_Context_Share, enabled: canLink) { [weak self] in
++            self?.useLinks(share: true)
++        }
++        let copy = button("Chat/Context Menu/Link", strings.PeerInfo_Gifts_Context_CopyLink, enabled: canLink) { [weak self] in
++            self?.useLinks(share: false)
++        }
++        var left = [share]
++        var right = [copy]
++        if self.canManage {
++            left.append(copy)
++            right = [
++                button("Peer Info/HideIcon", strings.PeerInfo_Gifts_Context_Hide, enabled: gifts.contains { $0.savedToProfile && $0.reference != nil }) { [weak self] in
++                    self?.setVisible(false)
++                },
++                button("Peer Info/ShowIcon", strings.PeerInfo_Gifts_Context_Show, enabled: gifts.contains { !$0.savedToProfile && $0.reference != nil }) { [weak self] in
++                    self?.setVisible(true)
++                }
++            ]
++        }
++        let barFrame = CGRect(x: side, y: 8.0, width: barWidth, height: 44.0)
++        let _ = self.controls.update(
++            transition: transition,
++            component: AnyComponent(GlassControlPanelComponent(
++                theme: theme,
++                leftItem: GlassControlPanelComponent.Item(items: left, background: .panel),
++                centralItem: nil,
++                rightItem: GlassControlPanelComponent.Item(items: right, background: .panel)
++            )),
++            environment: {},
++            containerSize: barFrame.size
++        )
++        if let view = self.controls.view {
++            if view.superview == nil {
++                self.insertSubview(view, belowSubview: self.countLabel)
++            }
++            transition.setFrame(view: view, frame: barFrame)
++        }
++        let labelWidth = max(0.0, barWidth - CGFloat(left.count + right.count) * 44.0 - 20.0)
++        self.countLabel.textColor = theme.list.itemPrimaryTextColor
++        self.countLabel.isHidden = labelWidth < 32.0
++        if !self.changingVisibility {
++            self.countLabel.text = "\(gifts.count)"
++            self.countLabel.accessibilityLabel = strings.SharedMedia_GiftCount(Int32(gifts.count))
++        }
++        transition.setFrame(view: self.countLabel, frame: CGRect(x: floor((width - labelWidth) * 0.5), y: barFrame.minY, width: labelWidth, height: barFrame.height))
++        return height
++    }
++
++    private func useLinks(share: Bool) {
++        guard !self.changingVisibility, let controller = self.list.parentController else { return }
++        let gifts = self.list.selectedItems
++        let links = gifts.compactMap { $0.publicGiftLink }
++        guard !links.isEmpty else { return }
++        let context = self.context
++        let presentationData = context.sharedContext.currentPresentationData.with { $0 }
++        let strings = presentationData.strings
++        let russian = strings.baseLanguageCode.hasPrefix("ru")
++        let text = links.joined(separator: "\n")
++        let copied: () -> Void = { [weak controller] in
++            let message = links.count == 1 ? strings.Conversation_LinkCopied : strings.Conversation_LinksCopied
++            controller?.present(UndoOverlayController(presentationData: presentationData, content: .linkCopied(title: nil, text: message), elevatedLayout: true, animateInAsReplacement: false, action: { _ in false }), in: .current)
++        }
++        let action: () -> Void = { [weak controller] in
++            guard let controller else { return }
++            if share {
++                let params = ShareControllerParams(subject: links.count == 1 ? .url(text) : .text(text), externalShare: false, actionCompleted: copied)
++                controller.present(context.sharedContext.makeShareScreen(context: context, params: params), in: .window(.root))
++            } else {
++                UIPasteboard.general.string = text
++                copied()
++            }
++        }
++        if share && text.utf16.count > 4096 {
++            let message = russian ? "Ссылки не помещаются в одно сообщение. Выберите меньше подарков или скопируйте все ссылки." : "These links exceed the message limit. Select fewer gifts or copy all links."
++            controller.present(textAlertController(context: context, title: nil, text: message, actions: [TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})]), in: .window(.root))
++        } else if links.count < gifts.count {
++            let message = russian ? "Ссылки есть только у коллекционных подарков. Доступно \(links.count) из \(gifts.count)." : "Only collectible gifts have links. \(links.count) of \(gifts.count) are available."
++            controller.present(textAlertController(context: context, title: nil, text: message, actions: [
++                TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {}),
++                TextAlertAction(type: .defaultAction, title: share ? strings.PeerInfo_Gifts_Context_Share : strings.PeerInfo_Gifts_Context_CopyLink, action: action)
++            ]), in: .window(.root))
++        } else {
++            action()
++        }
++    }
++
++    private func setVisible(_ visible: Bool) {
++        guard !self.changingVisibility, self.canManage, let controller = self.list.parentController else { return }
++        let references = self.list.selectedItems.filter { $0.savedToProfile != visible }.compactMap { $0.reference }
++        guard !references.isEmpty else { return }
++        self.changingVisibility = true
++        self.list.isUserInteractionEnabled = false
++        self.refresh()
++        self.countLabel.accessibilityLabel = nil
++        self.countLabel.text = "0 / \(references.count)"
++        var completed = 0
++        var failed = Set<StarGiftReference>()
++        _ = (self.list.profileGifts.updateStarGiftsAddedToProfile(references: references, added: visible)
++        |> deliverOnMainQueue).startStandalone(next: { [weak self] result in
++            completed += 1
++            if !result.1 {
++                failed.insert(result.0)
++            }
++            self?.countLabel.text = "\(completed) / \(references.count)"
++        }, completed: { [weak self, weak controller] in
++            guard let self, self.isUserInteractionEnabled, self.superview != nil else { return }
++            self.changingVisibility = false
++            self.list.isUserInteractionEnabled = true
++            if failed.isEmpty {
++                (controller as? PeerInfoGiftSelectionHost)?.cancelItemSelection()
++            } else {
++                self.list.keepFailedSelection(failed)
++                self.refresh()
++                let strings = self.context.sharedContext.currentPresentationData.with { $0 }.strings
++                let message = strings.baseLanguageCode.hasPrefix("ru") ? "Не удалось изменить видимость \(failed.count) из \(references.count). Эти подарки остались выделены." : "Could not update \(failed.count) of \(references.count). These gifts remain selected."
++                controller?.present(textAlertController(context: self.context, title: nil, text: message, actions: [TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})]), in: .window(.root))
++            }
++        })
++    }
++}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-index 08011565e1907ea542ed2db9f764b53ac20220a1..d9a169cd57f7fefffee57686ac621e4ab0a5691b 100644
+index 08011565e1907ea542ed2db9f764b53ac20220a1..d6157a460e1d3a93fbdf4810725a3c831c6b8f93 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-@@ -42,8 +42,9 @@ final class GiftsListView: UIView {
+@@ -41,9 +41,10 @@ final class GiftsListView: UIView {
+     let profileGifts: ProfileGiftsContext
      private let giftsCollections: ProfileGiftsCollectionsContext?
      
-     private let canSelect: Bool
-+    var linksOnly = false
+-    private let canSelect: Bool
++    private var canSelect: Bool
++    private var linksOnly = false
      private let ignoreCollection: Int32?
 -    private let remainingSelectionCount: Int32
 +    private let remainingSelectionCount: Int
      
      private var dataDisposable: Disposable?
          
-@@ -88,6 +89,11 @@ final class GiftsListView: UIView {
+@@ -88,6 +89,9 @@ final class GiftsListView: UIView {
      
      private(set) var selectedItemIds = Set<AnyHashable>()
      private var selectedItemsMap: [AnyHashable: ProfileGiftsContext.State.StarGift] = [:]
 +    private var selectionFrames: [AnyHashable: CGRect] = [:]
-+    private var focusId: AnyHashable?
-+    private var focusFrame: CGRect?
 +    private var selectionDrag: ItemRangeSelection<AnyHashable>?
 +    private var lastDragId: AnyHashable?
      var selectionUpdated: () -> Void = { }
      
      var displayUnpinScreen: ((ProfileGiftsContext.State.StarGift, (() -> Void)?) -> Void)?
-@@ -95,13 +101,10 @@ final class GiftsListView: UIView {
+@@ -95,13 +99,10 @@ final class GiftsListView: UIView {
      var selectedItems: [ProfileGiftsContext.State.StarGift] {
          var gifts: [ProfileGiftsContext.State.StarGift] = []
          var existingIds = Set<AnyHashable>()
@@ -19348,7 +19521,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..d9a169cd57f7fefffee57686ac621e4a
                  }
              }
          }
-@@ -112,6 +115,81 @@ final class GiftsListView: UIView {
+@@ -112,6 +113,87 @@ final class GiftsListView: UIView {
          }
          return gifts
      }
@@ -19370,17 +19543,23 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..d9a169cd57f7fefffee57686ac621e4a
 +        return nil
 +    }
 +
-+    func selectInitially(_ gift: ProfileGiftsContext.State.StarGift) {
-+        guard let id = self.selectionId(gift) else { return }
++    func beginProfileSelection(_ gift: ProfileGiftsContext.State.StarGift, canManage: Bool) -> Bool {
++        guard !self.canSelect, !self.isReordering, let id = self.selectionId(gift),
++              self.starsProducts?.contains(where: { self.selectionId($0) == id }) == true else { return false }
++        self.canSelect = true
++        self.linksOnly = !canManage
 +        self.selectedItemIds = [id]
-+        self.focusId = id
++        return true
 +    }
 +
-+    func takeFocusFrame() -> CGRect? {
-+        guard let frame = self.focusFrame else { return nil }
-+        self.focusId = nil
-+        self.focusFrame = nil
-+        return frame
++    func endProfileSelection() {
++        self.finishSelection(cancelled: false)
++        self.canSelect = false
++        self.linksOnly = false
++        self.selectedItemIds.removeAll()
++        self.selectionFrames.removeAll()
++        self.isUserInteractionEnabled = true
++        self.selectionUpdated = {}
 +    }
 +
 +    private func applySelection(_ ids: Set<AnyHashable>) {
@@ -19430,16 +19609,16 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..d9a169cd57f7fefffee57686ac621e4a
      
      private(set) var pinnedReferences: [StarGiftReference] = []
      private var isReordering: Bool = false
-@@ -144,7 +222,7 @@ final class GiftsListView: UIView {
+@@ -144,7 +226,7 @@ final class GiftsListView: UIView {
          self.giftsCollections = giftsCollections
          self.canSelect = canSelect
          self.ignoreCollection = ignoreCollection
 -        self.remainingSelectionCount = remainingSelectionCount
-+        self.remainingSelectionCount = Int(remainingSelectionCount)
++        self.remainingSelectionCount = canSelect ? Int(remainingSelectionCount) : .max
                  
          if let value = context.currentAppConfiguration.with({ $0 }).data?["stargifts_pinned_to_top_limit"] as? Double {
              self.maxPinnedCount = Int(value)
-@@ -522,8 +600,13 @@ final class GiftsListView: UIView {
+@@ -522,8 +604,10 @@ final class GiftsListView: UIView {
          var validIds: [AnyHashable] = []
          var itemFrame = CGRect(origin: CGPoint(x: itemsSideInset, y: topInset), size: starsOptionSize)
          
@@ -19447,13 +19626,10 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..d9a169cd57f7fefffee57686ac621e4a
          var index: Int32 = 0
          for product in starsProducts {
 +            let selectionId = self.canSelect ? self.selectionId(product) : nil
-+            if let selectionId, selectionId == self.focusId {
-+                self.focusFrame = itemFrame
-+            }
              var isVisible = false
              if visibleBounds.intersects(itemFrame) {
                  isVisible = true
-@@ -596,12 +679,10 @@ final class GiftsListView: UIView {
+@@ -596,12 +680,10 @@ final class GiftsListView: UIView {
                      }
                  }
                  
@@ -19469,7 +19645,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..d9a169cd57f7fefffee57686ac621e4a
                  
                  var itemAlpha: CGFloat = 1.0
                  if isAdded {
-@@ -622,7 +703,7 @@ final class GiftsListView: UIView {
+@@ -622,7 +704,7 @@ final class GiftsListView: UIView {
                              resellPrice: resellAmount?.amount.value,
                              resellPriceCurrency: resellAmount?.currency ?? .stars,
                              isHidden: !product.savedToProfile,
@@ -19478,7 +19654,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..d9a169cd57f7fefffee57686ac621e4a
                              isPinned: !self.canSelect && product.pinnedToTop,
                              isEditing: self.isReordering && !self.isCollection,
                              mode: self.canSelect && !isAdded ? .select : .profile,
-@@ -636,16 +717,14 @@ final class GiftsListView: UIView {
+@@ -636,16 +718,14 @@ final class GiftsListView: UIView {
                                      return
                                  }
                                  if self.canSelect {
@@ -19502,11 +19678,165 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..d9a169cd57f7fefffee57686ac621e4a
                                  } else if self.isReordering {
                                      if case .unique = product.gift, !product.pinnedToTop, let reference = product.reference, let items = self.starsProducts {
                                          if self.pinnedReferences.count >= self.maxPinnedCount {
+@@ -1104,7 +1184,7 @@ final class GiftsListView: UIView {
+         
+         fadeTransition.setAlpha(view: self.emptyResultsClippingView, alpha: emptyResultsAreVisible ? 1.0 : 0.0)
+         
+-        if self.peerId == self.context.account.peerId, !self.canSelect && !self.filteredResultsAreEmpty && self.profileGifts.collectionId == nil && self.emptyResultsClippingView.isHidden {
++        if self.peerId == self.context.account.peerId, self.ignoreCollection == nil && !self.filteredResultsAreEmpty && self.profileGifts.collectionId == nil && self.emptyResultsClippingView.isHidden {
+             let footerText: ComponentView<Empty>
+             if let current = self.footerText {
+                 footerText = current
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-index ce92654c81f09ccc1e98c624d61632b92c682590..9b33c11e257d54d0ef792d348c33d057f17e218d 100644
+index ce92654c81f09ccc1e98c624d61632b92c682590..94829fbc5f85327c59a20549c12b80ddb8c1d89f 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-@@ -1211,6 +1211,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -106,6 +106,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+     private var panelContentContainer: UIView?
+     private var panelButton: ComponentView<Empty>?
+     private var panelCheck: ComponentView<Empty>?
++    private var selectionPanel: GiftSelectionPanel?
++    private var selectionGesture: ItemRangeSelectionGesture?
+         
+     private var currentParams: (size: CGSize, topInset: CGFloat, sideInset: CGFloat, bottomInset: CGFloat, deviceMetrics: DeviceMetrics, visibleHeight: CGFloat, isScrollingLockedAtTop: Bool, expandProgress: CGFloat, navigationHeight: CGFloat, presentationData: PresentationData)?
+     
+@@ -239,6 +241,31 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         self.scrollNode.view.contentInsetAdjustmentBehavior = .never
+         self.scrollNode.view.delegate = self
+         self.scrollNode.view.scrollsToTop = false
++
++        let selectionGesture = ItemRangeSelectionGesture(prepare: { [weak self] point in
++            guard let self, let panel = self.selectionPanel, !panel.changingVisibility else { return nil }
++            return self.giftsListView.prepareSelection(at: self.giftsListView.convert(point, from: self.view))
++        }, viewport: { [weak self] in
++            guard let self, let params = self.currentParams, let panel = self.selectionPanel else { return .zero }
++            let inset = params.sideInset + 16.0
++            return CGRect(x: inset, y: params.topInset, width: max(0.0, params.size.width - 2.0 * inset), height: max(0.0, panel.frame.minY - params.topInset))
++        }, update: { [weak self] point in
++            guard let self else { return }
++            self.giftsListView.extendSelection(to: self.giftsListView.convert(point, from: self.view))
++        }, scroll: { [weak self] distance in
++            guard let self, self.selectionPanel != nil else { return }
++            let scroll = self.scrollNode.view
++            let y = max(0.0, min(scroll.contentOffset.y + distance, scroll.contentSize.height - scroll.bounds.height))
++            if y != scroll.contentOffset.y {
++                scroll.contentOffset = CGPoint(x: 0.0, y: y)
++            }
++        }, finish: { [weak self] cancelled in
++            self?.giftsListView.finishSelection(cancelled: cancelled)
++        })
++        selectionGesture.isEnabled = false
++        self.view.addGestureRecognizer(selectionGesture)
++        self.scrollNode.view.panGestureRecognizer.require(toFail: selectionGesture)
++        self.selectionGesture = selectionGesture
+         
+         if let tabSelectorView = self.tabSelector.view {
+             self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
+@@ -247,6 +274,53 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         }
+     }
+     
++    private func beginGiftSelection(_ gift: ProfileGiftsContext.State.StarGift, canManage: Bool) {
++        guard self.selectionPanel == nil, !self.isReordering,
++              let host = self.parentController as? PeerInfoGiftSelectionHost,
++              self.giftsListView.beginProfileSelection(gift, canManage: canManage) else { return }
++        let panel = GiftSelectionPanel(context: self.context, list: self.giftsListView, canManage: canManage)
++        self.selectionPanel = panel
++        self.selectionGesture?.isEnabled = true
++        panel.refresh = { [weak self] in
++            self?.updateSelectionPanel(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .easeInOut(duration: 0.18))
++        }
++        self.giftsListView.selectionUpdated = panel.refresh
++        self.updateScrolling(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .easeInOut(duration: 0.2))
++        host.beginGiftSelection(in: self)
++    }
++
++    public func endGiftSelection() {
++        guard let panel = self.selectionPanel else { return }
++        self.selectionPanel = nil
++        self.selectionGesture?.isEnabled = false
++        self.giftsListView.endProfileSelection()
++        panel.isUserInteractionEnabled = false
++        panel.accessibilityElementsHidden = true
++        let transition: ComponentTransition = UIAccessibility.isReduceMotionEnabled ? .immediate : .easeInOut(duration: 0.2)
++        self.panelContentContainer?.alpha = 0.0
++        transition.setAlpha(view: panel, alpha: 0.0, completion: { [weak self, weak panel] _ in
++            panel?.removeFromSuperview()
++            if let self, self.selectionPanel == nil, let normalPanel = self.panelContentContainer {
++                transition.setAlpha(view: normalPanel, alpha: 1.0)
++            }
++        })
++        self.updateScrolling(transition: transition)
++    }
++
++    private func updateSelectionPanel(transition: ComponentTransition) {
++        guard let panel = self.selectionPanel, let params = self.currentParams else { return }
++        let added = panel.superview == nil
++        let height = panel.update(width: params.size.width, sideInset: params.sideInset, bottomInset: params.bottomInset, presentationData: params.presentationData, background: self.pageColor ?? params.presentationData.theme.list.blocksBackgroundColor, transition: added ? .immediate : transition)
++        let frame = CGRect(x: 0.0, y: params.size.height - height, width: params.size.width, height: height)
++        if added {
++            panel.frame = frame
++            self.view.addSubview(panel)
++            transition.animatePosition(view: panel, from: CGPoint(x: 0.0, y: height), to: .zero, additive: true)
++        } else {
++            transition.setFrame(view: panel, frame: frame)
++        }
++    }
++
+     private func item(at point: CGPoint) -> (AnyHashable, ComponentView<Empty>)? {
+         return self.giftsListView.item(at: self.giftsListView.convert(point, from: self.view))
+     }
+@@ -431,6 +505,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         guard self.currentCollection != collection else {
+             return
+         }
++        if self.selectionPanel != nil {
++            (self.parentController as? PeerInfoGiftSelectionHost)?.cancelItemSelection()
++        }
+         var animateRight = false
+         if case let .collection(currentId) = self.currentCollection {
+             if case let .collection(nextId) = collection {
+@@ -770,7 +847,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+             if !self.canGift || self.resultsAreEmpty {
+                 panelVisibility = 0.0
+             }
+-            self.isBottomPanelVisible = panelVisibility > 0.0
++            self.isBottomPanelVisible = self.selectionPanel != nil || panelVisibility > 0.0
++            self.tabSelector.view?.isUserInteractionEnabled = self.selectionPanel == nil
+             
+             if let current = self.panelContentContainer {
+                 panelContentContainer = current
+@@ -780,6 +858,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+                 self.panelContentContainer = panelContentContainer
+             }
+             
++            panelContentContainer.isHidden = self.selectionPanel != nil
+             let panelTransition: ComponentTransition = .immediate
+             if let current = self.panelEdgeEffectView {
+                 panelEdgeEffectView = current
+@@ -947,9 +1026,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+             
+             ComponentTransition.spring(duration: 0.4).setSublayerTransform(view: panelContentContainer, transform: CATransform3DMakeTranslation(0.0, bottomPanelHeight * (1.0 - panelVisibility), 0.0))
+             
+-            contentHeight += bottomPanelHeight
+-            bottomScrollInset = bottomPanelHeight - 40.0
+-            contentHeight += params.bottomInset
++            if let selectionPanel = self.selectionPanel {
++                if !interactive {
++                    self.updateSelectionPanel(transition: transition)
++                }
++                bottomScrollInset = selectionPanel.bounds.height
++                // Preserve the last row's offset even when the previous Send
++                // Gift panel took more room than the selection controls.
++                contentHeight += max(bottomPanelHeight + params.bottomInset, bottomScrollInset)
++            } else {
++                contentHeight += bottomPanelHeight + params.bottomInset
++                bottomScrollInset = bottomPanelHeight - 40.0
++            }
+             
+             self.scrollNode.view.scrollIndicatorInsets = UIEdgeInsets(top: 50.0, left: 0.0, bottom: bottomScrollInset, right: 0.0)
+             
+@@ -1211,6 +1299,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              }
          }
          
@@ -19516,7 +19846,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9b33c11e257d54d0ef792d348c33d057
 +            }, action: { [weak self] controller, _ in
 +                controller?.dismiss(completion: { [weak self] in
 +                    guard let self else { return }
-+                    self.parentController?.push(AddGiftsScreen(context: self.context, profileGifts: profileGifts, initialGift: gift, canManage: canManage))
++                    self.beginGiftSelection(gift, canManage: canManage)
 +                })
 +            })))
 +        }
@@ -19564,6 +19894,68 @@ index 58fa87d317b910892d6b2bb13dcee38cfa1ec424..d0aed4beeea282fef94be7e5b0b54a18
      case .copyUsername:
          return ProfileMenuItemAppearance(text: strings.MyProfile_UsernameActionCopy, icon: contextIcon("Copy"), actsAfterDismissal: true)
      case .copyBirthday:
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSelection.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSelection.swift
+index 566f1a53f86b07a12f6fb8cd572196a6a77b560c..0be3339df1a1e5fd239bdb8d0ca5ba2afd9e85a4 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSelection.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSelection.swift
+@@ -10,6 +10,7 @@ import PresentationDataUtils
+ import AlertComponent
+ import TooltipUI
+ import PeerInfoPanes
++import PeerInfoVisualMediaPaneNode
+ import ProfileModel
+ 
+ /// The tabs' message selection and its panel (report K §5): today's `PeerInfoState.selectedMessageIds` with its toggle,
+@@ -22,6 +23,7 @@ final class ProfileSelection: ProfileActionHandler {
+     private(set) var selectedIds: Set<EngineMessage.Id>?
+     /// A Stories or previews tab's selection (today's `selectedStoryIds`): nil when not selecting.
+     private(set) var selectedStoryIds: Set<Int32>?
++    private weak var giftSelectionPane: PeerInfoGiftsPaneNode?
+     /// A tab reorders its items (today's `paneIsReordering`).
+     private(set) var isReordering = false
+     /// The page lays out again (the panel and the tabs' bottom inset follow the selection).
+@@ -41,13 +43,13 @@ final class ProfileSelection: ProfileActionHandler {
+ 
+     /// Messages or stories selected: the bar's Done.
+     var isSelectingItems: Bool {
+-        return self.selectedIds != nil || self.selectedStoryIds != nil
++        return self.selectedIds != nil || self.selectedStoryIds != nil || self.giftSelectionPane != nil
+     }
+ 
+     /// Stories selected or a tab reordering hold the page at the tabs: the page does not scroll and the tabs do not
+     /// switch (today's).
+     var holdsTabs: Bool {
+-        return self.selectedStoryIds != nil || self.isReordering
++        return self.selectedStoryIds != nil || self.isReordering || self.giftSelectionPane != nil
+     }
+ 
+     private var context: AccountContext {
+@@ -83,6 +85,12 @@ final class ProfileSelection: ProfileActionHandler {
+ 
+     /// Done: the selection ends, and with it a story selection and a reordering (today's `.selectionDone`).
+     func done() {
++        if let pane = self.giftSelectionPane {
++            self.giftSelectionPane = nil
++            pane.endGiftSelection()
++            self.updated?(UIAccessibility.isReduceMotionEnabled ? .immediate : .animated(duration: 0.35, curve: .spring))
++            return
++        }
+         let endsStories = self.selectedStoryIds != nil || self.isReordering
+         self.selectedStoryIds = nil
+         self.isReordering = false
+@@ -93,6 +101,12 @@ final class ProfileSelection: ProfileActionHandler {
+         }
+     }
+ 
++    func beginGiftSelection(in pane: PeerInfoGiftsPaneNode) {
++        self.pinTabs?()
++        self.giftSelectionPane = pane
++        self.updated?(UIAccessibility.isReduceMotionEnabled ? .immediate : .animated(duration: 0.35, curve: .spring))
++    }
++
+     /// Today's `toggleStorySelection` (`PeerInfoScreen.swift:6525-6544`): the tabs pin, the ids toggle (a first call
+     /// starts the selection, empty when deselecting), the page lays out and the tabs take the ids.
+     func toggleStories(ids: [Int32], isSelected: Bool) {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSharingHandler.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSharingHandler.swift
 index c8fbef892a5544384a51d4cf9742f823abfddeca..67ed9eb5fabc3f57067077acd58950b7ac6a478c 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSharingHandler.swift
@@ -19611,9 +20003,18 @@ index 31a5801d4e5928e2765aba3bc327c675a1aaf2c7..0f3db496adb62f24c7772c7cafd8b417
              }, contextAction: nil, hasTopStripe: false, hasTopGroupInset: false, noInsets: true, noCorners: true, displayDecorations: false)
          } else {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
-index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..7e875ee1176aee813ac3291dd7754f948f5b0a2e 100644
+index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..a745bc6ca2160d0ac34ea6e8f3ac5d78fe9ef241 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
+@@ -40,7 +40,7 @@ private let profileGiftsDebugChangeOnFling: Bool = ProcessInfo.processInfo.envir
+ private var profileGiftsDebugDidChangeOnFling = false
+ #endif
+ 
+-public final class ProfileScreen: ViewControllerComponentContainer, PeerInfoScreen {
++public final class ProfileScreen: ViewControllerComponentContainer, PeerInfoScreen, PeerInfoGiftSelectionHost {
+     private let context: AccountContext
+     public let peerId: EnginePeer.Id
+     public let chatLocation: ChatLocation
 @@ -1333,7 +1333,15 @@ public final class ProfileScreen: ViewControllerComponentContainer, PeerInfoScre
              gesture?.cancel()
              return
@@ -19631,6 +20032,17 @@ index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..7e875ee1176aee813ac3291dd7754f94
          let _ = self.menuPresenter.present(.single(entries), tip: nil, anchor: .barButton(sourceView), gesture: gesture, overlay: .controller, passthroughTouchEvent: nil, dismissed: {})
      }
  
+@@ -1382,6 +1390,10 @@ public final class ProfileScreen: ViewControllerComponentContainer, PeerInfoScre
+         self.selection.toggleStories(ids: ids, isSelected: isSelected)
+     }
+ 
++    public func beginGiftSelection(in pane: PeerInfoGiftsPaneNode) {
++        self.selection.beginGiftSelection(in: pane)
++    }
++
+     /// A tab's reordering (today's: it starts whatever the pane asks; Done ends it).
+     public func togglePaneIsReordering(isReordering: Bool) {
+         self.selection.beginReordering()
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
 index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..509e7378b554a473304f31de2fa680f6005851dd 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
