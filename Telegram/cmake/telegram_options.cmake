@@ -9,23 +9,12 @@ option(TDESKTOP_BUILD_UPDATE_TESTS "Build the focused update verification test."
 set(TDESKTOP_API_ID "0" CACHE STRING "Provide 'api_id' for the Telegram API access.")
 set(TDESKTOP_API_HASH "" CACHE STRING "Provide 'api_hash' for the Telegram API access.")
 
-option(XGRAM_LOCAL_API "Configure XGram API credentials on the device" OFF)
-if (XGRAM_LOCAL_API)
-    if (NOT WIN32 OR TDESKTOP_API_TEST)
-        message(FATAL_ERROR "XGRAM_LOCAL_API requires a Windows build with TDESKTOP_API_TEST off.")
-    endif()
-    target_compile_definitions(Telegram PRIVATE XGRAM_LOCAL_API)
-    target_link_libraries(Telegram PRIVATE crypt32)
-    target_sources(Telegram PRIVATE
-        SourceFiles/platform/win/xgram_api_win.cpp
-        SourceFiles/platform/win/xgram_api_win.h
-    )
-elseif (TDESKTOP_API_TEST)
+if (TDESKTOP_API_TEST)
     set(TDESKTOP_API_ID 17349)
     set(TDESKTOP_API_HASH 344583e45741c457fe1862106095a5eb)
 endif()
 
-if (NOT XGRAM_LOCAL_API AND (TDESKTOP_API_ID STREQUAL "0" OR TDESKTOP_API_HASH STREQUAL ""))
+if (TDESKTOP_API_ID STREQUAL "0" OR TDESKTOP_API_HASH STREQUAL "")
     message(FATAL_ERROR
     " \n"
     " PROVIDE: -D TDESKTOP_API_ID=[API_ID] -D TDESKTOP_API_HASH=[API_HASH]\n"
