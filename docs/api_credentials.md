@@ -1,14 +1,6 @@
 # Telegram API credentials
 
-Register your application at [my.telegram.org/apps](https://my.telegram.org/apps). See [Telegram’s API ID guide](https://core.telegram.org/api/obtaining_api_id).
-
-## Windows portable builds
-
-The portable Windows build uses `-DXGRAM_LOCAL_API=ON`. Enter the numeric API ID and 32-character API hash of your application on first launch. XGram protects this configuration with Windows DPAPI for the current user and saves it in `xgram-api.dat` in the working directory. To change it, close XGram and hold Shift while starting it again. Keep the file private and enter the values again when moving to another computer.
-
-## Build-time configuration
-
-For a personal build you can also pass your credentials as local CMake options with `XGRAM_LOCAL_API` disabled.
+Register your own application at [my.telegram.org](https://core.telegram.org/api/obtaining_api_id). Pass the application's numeric ID and hash as local CMake options when configuring XGram.
 
 ~~~text
 -DTDESKTOP_API_ID=YOUR_API_ID -DTDESKTOP_API_HASH=YOUR_API_HASH

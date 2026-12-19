@@ -483,11 +483,6 @@ void Sandbox::singleInstanceChecked() {
 		new NotStartedWindow();
 		return;
 	}
-#ifdef XGRAM_LOCAL_API
-	if (!XGram::ConfigureLocalApi(cWorkingDir())) {
-		return Quit();
-	}
-#endif
 	const auto result = CrashReports::Start();
 	v::match(result, [&](CrashReports::Status status) {
 		if (status == CrashReports::CantOpen) {
