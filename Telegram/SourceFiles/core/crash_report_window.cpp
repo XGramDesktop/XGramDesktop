@@ -623,7 +623,7 @@ void LastCrashedWindow::checkingFinished() {
 	if (!version.isEmpty()) {
 		addFormPart(
 			u"sentry[release]"_q,
-			u"ayugram-desktop@%1"_q.arg(version));
+			u"xgram-desktop@%1"_q.arg(version));
 	}
 	auto dumpFile = minidumpFileName();
 	if (!dumpFile.isEmpty()) {

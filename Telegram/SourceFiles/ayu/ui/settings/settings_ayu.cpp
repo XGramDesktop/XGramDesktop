@@ -453,7 +453,8 @@ void BuildGhostEssentials(SectionBuilder &builder) {
 			};
 
 			auto collapsible = AddCollapsibleToggle(
-				container,
+				wctx,
+				u"ayu/ghostModeToggle"_q,
 				tr::ayu_GhostModeToggle(),
 				std::move(checkboxes),
 				true,
@@ -637,8 +638,22 @@ void BuildGhostEssentials(SectionBuilder &builder) {
 			sctx.entries->push_back({
 				.id = u"ayu/ghostModeToggle"_q,
 				.title = tr::ayu_GhostModeToggle(tr::now),
+				.keywords = { u"невидимка"_q, u"ghost"_q },
 				.section = sctx.sectionId,
 			});
+			for (const auto &label : {
+					tr::ayu_DontReadMessages(tr::now),
+					tr::ayu_DontReadStories(tr::now),
+					tr::ayu_DontSendOnlinePackets(tr::now),
+					tr::ayu_DontSendUploadProgress(tr::now),
+					tr::ayu_SendOfflinePacketAfterOnline(tr::now) }) {
+				sctx.entries->push_back({
+					.id = u"ayu/ghostModeToggle/"_q + label,
+					.title = label,
+					.keywords = { tr::ayu_GhostModeToggle(tr::now) },
+					.section = sctx.sectionId,
+				});
+			}
 			sctx.entries->push_back({
 				.id = u"ayu/markReadAfterAction"_q,
 				.title = tr::ayu_MarkReadAfterAction(tr::now),

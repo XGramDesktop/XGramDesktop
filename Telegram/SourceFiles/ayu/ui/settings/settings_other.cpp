@@ -142,7 +142,13 @@ void BuildDonations(SectionBuilder &builder) {
 		v::match(ctx, [&](const WidgetContext &wctx) {
 			const auto container = wctx.container;
 
-			AddSubsectionTitle(container, tr::ayu_SupportHeader());
+			const auto title = AddSubsectionTitle(container, tr::ayu_SupportHeader());
+			if (wctx.highlights) {
+				wctx.highlights->push_back({
+					u"ayu/donate"_q,
+					{ title.get(), SubsectionTitleHighlight() },
+				});
+			}
 			AddDonate(
 				AddButtonWithIcon(
 					container,
@@ -200,6 +206,7 @@ void BuildReduceNetworkActivity(
 		.getter = &AyuSettings::reduceNetworkActivity,
 		.setter = &AyuSettings::setReduceNetworkActivity,
 		.icon = { &st::menuIconNetwork },
+		.keywords = { u"сеть трафик экономия"_q, u"network traffic"_q },
 	});
 	builder.addSkip();
 	builder.add([](const BuildContext &ctx) {
@@ -212,7 +219,7 @@ void BuildReduceNetworkActivity(
 						u"tg://settings/advanced?highlight=advanced/auto_update"_q)),
 					lt_translator,
 					tr::ayu_ReduceNetworkActivityTranslator(tr::url(
-						u"tg://ayusettings?s=translationProvider"_q)),
+						u"tg://xgramsettings?s=translationProvider"_q)),
 					tr::marked));
 		}, [](const SearchContext &) {
 		});

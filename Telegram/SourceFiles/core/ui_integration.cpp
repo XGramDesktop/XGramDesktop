@@ -532,7 +532,7 @@ bool UiIntegration::handleUrlClick(
 	}
 
 	if (AyuUrlHandlers::IsUnsafeExternalUrl(url)) {
-		LOG(("AyuGram: Blocked opening unsafe url: %1").arg(url));
+		LOG(("XGram: Blocked opening unsafe url: %1").arg(url));
 		return true;
 	}
 

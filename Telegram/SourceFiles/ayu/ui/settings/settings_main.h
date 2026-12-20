@@ -21,9 +21,19 @@ public:
 	AyuMain(QWidget *parent, not_null<Window::SessionController*> controller);
 
 	[[nodiscard]] rpl::producer<QString> title() override;
+	[[nodiscard]] base::weak_qptr<Ui::RpWidget> createPinnedToTop(
+		not_null<QWidget*> parent) override;
+	void setInnerFocus() override;
+	void sectionSaveState(std::any &state) override;
+	void sectionRestoreState(const std::any &state) override;
 
 private:
 	void setupContent();
+
+	QPointer<Ui::InputField> _search;
+	Ui::VerticalLayout *_results = nullptr;
+	QPointer<Ui::SettingsButton> _firstResult;
+	rpl::variable<QString> _query;
 
 };
 

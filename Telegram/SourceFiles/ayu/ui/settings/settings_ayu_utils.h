@@ -18,6 +18,10 @@ class SessionController;
 
 namespace Settings {
 
+namespace Builder {
+struct WidgetContext;
+} // namespace Builder
+
 using BoolGetter = bool (AyuSettings::*)() const;
 using BoolSetter = void (AyuSettings::*)(bool);
 
@@ -56,7 +60,8 @@ struct CollapsibleToggleResult {
 };
 
 CollapsibleToggleResult AddCollapsibleToggle(
-	not_null<Ui::VerticalLayout*> container,
+	const Builder::WidgetContext &context,
+	const QString &id,
 	rpl::producer<QString> title,
 	std::vector<NestedEntry> checkboxes,
 	bool toggledWhenAll,

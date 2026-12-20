@@ -182,6 +182,9 @@ void BuildMarks(
 	});
 
 	builder.scope([&] {
+		if (!controller && settings->replaceBottomInfoWithIcons()) {
+			return;
+		}
 		builder.addButton({
 			.id = u"ayu/deletedMark"_q,
 			.title = tr::ayu_DeletedMarkText(),

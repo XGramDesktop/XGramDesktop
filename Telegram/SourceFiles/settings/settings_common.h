@@ -376,6 +376,10 @@ struct SectionSearchRow {
 	not_null<QWidget*> parent,
 	const QString &query = QString());
 
+[[nodiscard]] not_null<Ui::InputField*> AddRoundedSearchField(
+	not_null<Ui::VerticalLayout*> container,
+	rpl::producer<QString> placeholder);
+
 [[nodiscard]] QStringList SearchWords(const QString &text);
 
 [[nodiscard]] bool MatchesWords(

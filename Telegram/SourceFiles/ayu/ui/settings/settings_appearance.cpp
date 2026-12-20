@@ -42,9 +42,9 @@ using namespace AyuBuilder;
 
 namespace {
 
-bool HasDrawerBots(not_null<Window::SessionController*> controller) {
+bool HasDrawerBots(not_null<Main::Session*> session) {
 	// todo: maybe iterate through all accounts
-	const auto bots = &controller->session().attachWebView();
+	const auto bots = &session->attachWebView();
 	for (const auto &bot : bots->attachBots()) {
 		if (!bot.inMainMenu || !bot.media) {
 			continue;
@@ -291,8 +291,8 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.icon = { &st::menuIconProfile },
 	});
 
-	const auto controller = builder.controller();
-	if (controller && HasDrawerBots(controller)) {
+	const auto session = builder.session();
+	if (HasDrawerBots(session)) {
 		ayu.addSettingToggle({
 			.id = u"ayu/showBotsInDrawer"_q,
 			.title = tr::lng_filters_type_bots(),
@@ -351,7 +351,7 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.setter = &AyuSettings::setShowSReadToggleInDrawer,
 		.icon = { &st::ayuSReadMenuIcon },
 	});
-	if (controller && controller->session().appConfig().walletAvailable()) {
+	if (session->appConfig().walletAvailable()) {
 		ayu.addSettingToggle({
 			.id = u"ayu/showMoneyInDrawer"_q,
 			.title = tr::lng_wallet_menu(),
@@ -360,7 +360,7 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 			.icon = { &st::walletMenuIcon },
 		});
 	}
-	if (controller && Api::NewsAvailable(&controller->session())) {
+	if (Api::NewsAvailable(session)) {
 		ayu.addSettingToggle({
 			.id = u"ayu/showNewsInDrawer"_q,
 			.title = tr::lng_menu_news(),

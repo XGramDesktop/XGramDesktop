@@ -20,7 +20,7 @@ namespace AyuUi {
 
 bool needToShowItem(ContextMenuVisibility state);
 
-void AddAyuGramActions(
+void AddXGramActions(
 	PeerData *peerData,
 	Data::Thread *thread,
 	not_null<Window::SessionController*> sessionController,

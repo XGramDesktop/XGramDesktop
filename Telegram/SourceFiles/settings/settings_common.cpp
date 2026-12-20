@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_common.h"
 
 #include "base/timer.h"
+#include "lang/lang_keys.h"
 #include "lottie/lottie_icon.h"
 #include "menu/menu_send_details.h"
 #include "settings/settings_key_navigation.h"
@@ -27,6 +28,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rect.h"
 #include "ui/search_field_controller.h"
 
+#include "styles/style_dialogs.h"
+#include "styles/style_dialogs_widget.h"
 #include "styles/style_edit_peer_members.h"
 #include "styles/style_info.h"
 #include "styles/style_menu_icons.h"
@@ -896,6 +899,51 @@ SectionSearchRow CreateSectionSearchRow(
 		.row = row,
 		.field = field,
 	};
+}
+
+not_null<Ui::InputField*> AddRoundedSearchField(
+		not_null<Ui::VerticalLayout*> container,
+		rpl::producer<QString> placeholder) {
+	const auto field = container->insert(
+		0,
+		object_ptr<Ui::InputField>(
+			container,
+			st::dialogsFilter,
+			std::move(placeholder)),
+		st::settingsStickerPackSearchMargins);
+	const auto buttonWidth = st::dialogsCancelSearch.width;
+	const auto margins = st::dialogsFilter.textMargins;
+	field->setAdditionalMargins({
+		buttonWidth - margins.left(),
+		0,
+		buttonWidth - margins.right(),
+		0,
+	});
+	const auto icon = Ui::CreateChild<Ui::RpWidget>(field);
+	icon->setAttribute(Qt::WA_TransparentForMouseEvents);
+	icon->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(icon);
+		st::dialogsSearchForNarrowFilters.icon.paintInCenter(p, icon->rect());
+	}, icon->lifetime());
+
+	const auto clear = Ui::CreateChild<Ui::CrossButton>(
+		field,
+		st::dialogsCancelSearch);
+	clear->setAccessibleName(tr::lng_sr_clear_search(tr::now));
+	clear->hide(anim::type::instant);
+	clear->setClickedCallback([=] {
+		field->setText(QString());
+		field->setFocus();
+	});
+	field->sizeValue() | rpl::on_next([=](QSize size) {
+		icon->resize(clear->width(), size.height());
+		icon->moveToLeft(0, 0);
+		clear->moveToRight(0, (size.height() - clear->height()) / 2);
+	}, field->lifetime());
+	field->changes() | rpl::on_next([=] {
+		clear->toggle(!field->getLastText().isEmpty(), anim::type::normal);
+	}, field->lifetime());
+	return field;
 }
 
 QStringList SearchWords(const QString &text) {

@@ -185,7 +185,7 @@ void SendKeySequence(
 		objectForInfoDictionaryKey:@"CFBundleName"];
 	return [name isKindOfClass:[NSString class]]
 		? QString::fromNSString(name)
-		: u"AyuGram"_q;
+		: u"XGram"_q;
 }
 
 void ForceDisabled(QAction *action, bool disabled) {

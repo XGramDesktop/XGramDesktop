@@ -63,7 +63,7 @@ template <typename Type>
 	const auto bytes = file.readAll();
 	auto result = json::parse(bytes.cbegin(), bytes.cend(), nullptr, false);
 	if (!result.is_object()) {
-		LOG(("AyuGramSettings: failed to read settings file (not json-like)"));
+		LOG(("XGramSettings: failed to read settings file (not json-like)"));
 		return json();
 	}
 	return result;
@@ -427,13 +427,13 @@ void AyuSettings::load() {
 			});
 			p["useGlobalGhostMode"] = true;
 
-			LOG(("AyuGramSettings: migrated ghost mode settings to per-account format"));
+			LOG(("XGramSettings: migrated ghost mode settings to per-account format"));
 		}
 
 		try {
 			from_json(p, settings);
 		} catch (...) {
-			LOG(("AyuGramSettings: failed to parse settings file"));
+			LOG(("XGramSettings: failed to parse settings file"));
 		}
 	}
 
@@ -458,12 +458,12 @@ void AyuSettings::save() {
 
 	auto file = QSaveFile(SettingsPath());
 	if (!file.open(QIODevice::WriteOnly)) {
-		LOG(("AyuGramSettings: failed to open settings file for writing"));
+		LOG(("XGramSettings: failed to open settings file for writing"));
 		return;
 	}
 	file.write(data.data(), qint64(data.size()));
 	if (!file.commit()) {
-		LOG(("AyuGramSettings: failed to write settings file"));
+		LOG(("XGramSettings: failed to write settings file"));
 	}
 }
 

@@ -84,9 +84,6 @@ void AboutBox(not_null<Ui::GenericBox*> box, Window::SessionController*) {
 	};
 
 	addText(Text());
-	addText(rpl::single(Ui::Text::Link(
-		"Based on AyuGram Desktop",
-		"https://github.com/AyuGram/AyuGramDesktop")));
 
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 	box->addLeftButton(

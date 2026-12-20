@@ -11,6 +11,7 @@
 #include "core/application.h"
 #include "core/deep_links/deep_links_settings.h"
 #include "lang/lang_text_entity.h"
+#include "settings/settings_builder.h"
 #include "settings/settings_common.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/boxes/single_choice_box.h"
@@ -368,7 +369,8 @@ not_null<Ui::RpWidget*> AddInnerToggle(
 }
 
 CollapsibleToggleResult AddCollapsibleToggle(
-		not_null<Ui::VerticalLayout*> container,
+		const Builder::WidgetContext &context,
+		const QString &id,
 		rpl::producer<QString> title,
 		std::vector<NestedEntry> checkboxes,
 		bool toggledWhenAll,
@@ -384,6 +386,8 @@ CollapsibleToggleResult AddCollapsibleToggle(
 		std::vector<NestedEntry> checkboxes;
 		rpl::event_stream<> lockChanges;
 	};
+	const auto container = context.container;
+	const auto highlight = context.controller->highlightControlId();
 	const auto cState = container->lifetime().make_state<CollapsibleState>();
 	cState->checkboxes = std::move(checkboxes);
 
@@ -391,6 +395,7 @@ CollapsibleToggleResult AddCollapsibleToggle(
 		container,
 		object_ptr<Ui::VerticalLayout>(container));
 	const auto verticalLayout = wrap->entity();
+	auto expanded = false;
 	auto innerChecks = std::vector<not_null<Ui::AbstractCheckView*>>();
 	auto lockChecks = std::vector<Fn<bool()>>();
 
@@ -407,6 +412,11 @@ CollapsibleToggleResult AddCollapsibleToggle(
 				entry.getter(),
 				st::settingsCheckbox),
 			st::powerSavingButton.padding);
+		const auto childId = id + u"/"_q + entry.checkboxLabel;
+		if (context.highlights && childId == highlight) {
+			expanded = true;
+			context.highlights->push_back({ childId, { checkbox, {} } });
+		}
 		const auto button = Ui::CreateChild<Ui::RippleButton>(
 			verticalLayout,
 			st::defaultRippleAnimation);
@@ -484,7 +494,7 @@ CollapsibleToggleResult AddCollapsibleToggle(
 	}
 
 	const auto raw = wrap.data();
-	raw->hide(anim::type::instant);
+	raw->toggle(expanded, anim::type::instant);
 	const auto toggleWidget = AddInnerToggle(
 		container,
 		st::powerSavingButtonNoIcon,

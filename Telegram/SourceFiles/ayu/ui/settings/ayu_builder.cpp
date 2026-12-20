@@ -104,7 +104,8 @@ Fn<void()> AyuSectionBuilder::addCollapsibleToggle(
 	_builder.add([&](const Builder::BuildContext &ctx) {
 		v::match(ctx, [&](const Builder::WidgetContext &wctx) {
 			auto toggle = AddCollapsibleToggle(
-				wctx.container,
+				wctx,
+				id,
 				std::move(args.title),
 				std::move(checkboxes),
 				toggledWhenAll);
@@ -129,7 +130,7 @@ Fn<void()> AyuSectionBuilder::addCollapsibleToggle(
 				if (!cb.checkboxLabel.isEmpty()) {
 					sctx.entries->push_back({
 						.id = id + u"/"_q + cb.checkboxLabel,
-						.title = cb.checkboxLabel,
+						.title = resolvedTitle + u" · "_q + cb.checkboxLabel,
 						.section = sctx.sectionId,
 						.checkIcon = cb.getter()
 							? Builder::SearchEntryCheckIcon::Checked

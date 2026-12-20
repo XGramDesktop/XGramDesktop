@@ -53,8 +53,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_boxes.h"
 #include "styles/style_chat_helpers.h"
-#include "styles/style_dialogs.h"
-#include "styles/style_dialogs_widget.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
@@ -939,47 +937,11 @@ void PackList::updateFooter(int count) {
 }
 
 void PackList::setupSearch(not_null<Ui::VerticalLayout*> container) {
-	const auto field = container->insert(
-		0,
-		object_ptr<Ui::InputField>(
-			container,
-			st::dialogsFilter,
-			tr::lng_dlg_filter()),
-		st::settingsStickerPackSearchMargins);
-	const auto buttonWidth = st::dialogsCancelSearch.width;
-	const auto margins = st::dialogsFilter.textMargins;
-	field->setAdditionalMargins({
-		buttonWidth - margins.left(),
-		0,
-		buttonWidth - margins.right(),
-		0,
-	});
-	const auto icon = Ui::CreateChild<Ui::RpWidget>(field);
-	icon->setAttribute(Qt::WA_TransparentForMouseEvents);
-	icon->paintRequest() | rpl::on_next([=] {
-		auto p = QPainter(icon);
-		st::dialogsSearchForNarrowFilters.icon.paintInCenter(p, icon->rect());
-	}, icon->lifetime());
-
-	const auto clear = Ui::CreateChild<Ui::CrossButton>(
-		field,
-		st::dialogsCancelSearch);
-	clear->setAccessibleName(tr::lng_sr_clear_search(tr::now));
-	clear->hide(anim::type::instant);
-	clear->setClickedCallback([=] {
-		field->setText(QString());
-		field->setFocus();
-	});
-	field->sizeValue() | rpl::on_next([=](QSize size) {
-		icon->resize(clear->width(), size.height());
-		icon->moveToLeft(0, 0);
-		clear->moveToRight(0, (size.height() - clear->height()) / 2);
-	}, field->lifetime());
+	const auto field = AddRoundedSearchField(container, tr::lng_dlg_filter());
 
 	_searchDelay.setCallback([=] { loadTrending(); });
 	field->changes() | rpl::on_next([=] {
 		const auto text = field->getLastText();
-		clear->toggle(!text.isEmpty(), anim::type::normal);
 		const auto query = text.trimmed();
 		if (_query == query) {
 			return;
