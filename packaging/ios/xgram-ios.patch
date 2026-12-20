@@ -7444,6 +7444,99 @@ index 0000000000000000000000000000000000000000..a98599e496b593ab738fa2a0fff22edc
 +                "submodules/Display/Source/ItemRangeSelection.swift", main, "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
+diff --git a/build-system/xgram/test_streamer_shield.py b/build-system/xgram/test_streamer_shield.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8912e770e87a2e6bc680c833a78aef655ae6d35f
+--- /dev/null
++++ b/build-system/xgram/test_streamer_shield.py
+@@ -0,0 +1,87 @@
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2]
++SOURCES = ROOT / "submodules/TelegramUI/Sources"
++
++
++class StreamerShieldTests(unittest.TestCase):
++    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS Foundation")
++    def test_capture_lifecycle(self):
++        with tempfile.TemporaryDirectory() as output:
++            main = Path(output) / "main.swift"
++            main.write_text("""
++import Foundation
++
++final class Surface: NSObject {
++    var protected = false
++    var supported = true
++    var writes: [Bool] = []
++}
++
++func makeSession() -> XGramStreamerSession<Surface> {
++    return XGramStreamerSession(isProtected: { $0.protected }, setProtected: { layer, value in
++        layer.writes.append(value)
++        if layer.supported { layer.protected = value }
++    })
++}
++
++let session = makeSession()
++let root = Surface()
++let prior = Surface()
++prior.protected = true
++precondition(!session.update(enabled: false, screenCaptured: true, sceneCaptured: true))
++precondition(!session.update(enabled: true, screenCaptured: false, sceneCaptured: false))
++precondition(!session.protect(root) && root.writes.isEmpty)
++
++// Scene and legacy screen callbacks may arrive in either order.
++for sceneFirst in [false, true] {
++    root.writes.removeAll()
++    precondition(session.update(enabled: true, screenCaptured: !sceneFirst, sceneCaptured: sceneFirst))
++    precondition(session.protect(root))
++    precondition(session.protect(prior))
++    precondition(!session.update(enabled: true, screenCaptured: true, sceneCaptured: true))
++    precondition(session.protect(root) && root.writes == [true])
++    let overlay = Surface()
++    precondition(session.protect(overlay))
++    precondition(!session.update(enabled: true, screenCaptured: sceneFirst, sceneCaptured: !sceneFirst))
++    precondition(root.protected && overlay.protected)
++    precondition(session.update(enabled: true, screenCaptured: false, sceneCaptured: false))
++    precondition(root.writes == [true, false] && overlay.writes == [true, false])
++    precondition(prior.protected && prior.writes.isEmpty)
++}
++
++// A removed sheet must not live until the end of a long stream.
++precondition(session.update(enabled: true, screenCaptured: true, sceneCaptured: false))
++weak var removed: Surface?
++autoreleasepool {
++    let sheet = Surface()
++    precondition(session.protect(sheet))
++    removed = sheet
++}
++precondition(removed == nil)
++let unsupported = Surface()
++unsupported.supported = false
++precondition(!session.protect(unsupported))
++precondition(session.protect(root))
++precondition(session.update(enabled: false, screenCaptured: true, sceneCaptured: true))
++precondition(!root.protected && unsupported.writes == [true])
++
++// Disposing the shield while the screen is being shared restores its layers.
++autoreleasepool {
++    let temporary = makeSession()
++    precondition(temporary.update(enabled: true, screenCaptured: false, sceneCaptured: true))
++    precondition(temporary.protect(root))
++}
++precondition(!root.protected)
++""", encoding="utf-8")
++            executable = Path(output) / "StreamerSessionChecks"
++            subprocess.run([
++                "xcrun", "swiftc", "-swift-version", "5", "-warnings-as-errors",
++                SOURCES / "XGramStreamerSession.swift", main, "-o", executable
++            ], cwd=ROOT, check=True, timeout=120)
++            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
 diff --git a/build-system/xgram/verify_ipa.py b/build-system/xgram/verify_ipa.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..a7ab5128c3729961dd4ee6bc1c518d39d782a8d3
@@ -10553,6 +10646,81 @@ index e53d8ae64da88e4b48b7c430496cd3d74d279ee0..86a404f5a6ef3bafb33c693d757c3408
      }
      
      public static func italic(_ size: CGFloat) -> UIFont {
+diff --git a/submodules/Display/Source/GlobalOverlayPresentationContext.swift b/submodules/Display/Source/GlobalOverlayPresentationContext.swift
+index d3c41dba84b610827230a20b9aef4c5ffc0efaeb..0c83096b9be8cdcd3ed8d796417525d389b26979 100644
+--- a/submodules/Display/Source/GlobalOverlayPresentationContext.swift
++++ b/submodules/Display/Source/GlobalOverlayPresentationContext.swift
+@@ -54,6 +54,30 @@ final class GlobalOverlayPresentationContext {
+     private(set) var controllers: [ContainableController] = []
+     
+     private var globalPortalViews: [GlobalPortalView] = []
++
++    // The app owns the overlay, but the keyboard window hosting it belongs to UIKit.
++    var captureSurfaceAdded: ((UIView) -> Void)? {
++        didSet {
++            guard let handler = self.captureSurfaceAdded else { return }
++            for controller in self.controllers {
++                if let host = controller.view.superview, host !== self.parentView {
++                    handler(controller.view)
++                }
++            }
++            for portal in self.globalPortalViews {
++                if let host = portal.view.superview, host !== self.parentView {
++                    handler(portal.view)
++                }
++            }
++        }
++    }
++
++    private func attach(_ view: UIView, to host: UIView) {
++        if host !== self.parentView {
++            self.captureSurfaceAdded?(view)
++        }
++        host.addSubview(view)
++    }
+     
+     private var presentationDisposables = DisposableSet()
+     private var layout: ContainerViewLayout?
+@@ -146,10 +170,10 @@ final class GlobalOverlayPresentationContext {
+                             } else {
+                                 controller.view.frame = CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: layout.size)
+                             }
+-                            view.addSubview(controller.view)
++                            strongSelf.attach(controller.view, to: view)
+                             controller.containerLayoutUpdated(layout, transition: .immediate)
+                         } else {
+-                            view.addSubview(controller.view)
++                            strongSelf.attach(controller.view, to: view)
+                         }
+                         (controller as? UIViewController)?.setIgnoreAppearanceMethodInvocations(false)
+                         controller.viewWillAppear(false)
+@@ -212,7 +236,7 @@ final class GlobalOverlayPresentationContext {
+         sourceView.setGlobalPortal(view: globalPortalView)
+         
+         if let presentationView = self.currentPresentationView(underStatusBar: true), let initialLayout = self.layout {
+-            presentationView.addSubview(globalPortalView.view)
++            self.attach(globalPortalView.view, to: presentationView)
+             globalPortalView.view.frame = CGRect(origin: CGPoint(), size: initialLayout.size)
+         }
+     }
+@@ -238,7 +262,7 @@ final class GlobalOverlayPresentationContext {
+                     if !justMove {
+                         controller.viewWillAppear(false)
+                     }
+-                    view.addSubview(controller.view)
++                    self.attach(controller.view, to: view)
+                     if !justMove {
+                         if layout.metrics.widthClass == .regular {
+                             controller.view.frame = CGRect(origin: CGPoint(x: view.bounds.width - layout.size.width, y: 0.0), size: layout.size)
+@@ -253,7 +277,7 @@ final class GlobalOverlayPresentationContext {
+             
+             if !self.globalPortalViews.isEmpty, let view = self.currentPresentationView(underStatusBar: true) {
+                 for globalPortalView in self.globalPortalViews {
+-                    view.addSubview(globalPortalView.view)
++                    self.attach(globalPortalView.view, to: view)
+                     
+                     globalPortalView.view.frame = CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: layout.size)
+                 }
 diff --git a/submodules/Display/Source/ItemRangeSelection.swift b/submodules/Display/Source/ItemRangeSelection.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..890c099fbdd72c0c76ff54c7570d797b4e4faa0d
@@ -10766,6 +10934,66 @@ index 0000000000000000000000000000000000000000..c48ff2edf4842fb0ea92e736a761eca7
 +        super.reset()
 +    }
 +}
+diff --git a/submodules/Display/Source/NativeWindowHostView.swift b/submodules/Display/Source/NativeWindowHostView.swift
+index d6a4b25421bea9fc8114178b0f527a0d56dfdd2b..ef868556ecf58065f4ceeb293e7cadb42a9ce986 100644
+--- a/submodules/Display/Source/NativeWindowHostView.swift
++++ b/submodules/Display/Source/NativeWindowHostView.swift
+@@ -241,7 +241,20 @@ private final class WindowRootViewController: UIViewController {
+     }
+ }
+ 
++extension WindowHostView {
++    func setNativeCaptureSurfaceHandler(_ handler: ((UIView) -> Void)?) {
++        (self.eventView as? NativeWindow)?.captureSurfaceAdded = handler
++    }
++}
++
+ private final class NativeWindow: UIWindow, WindowHost {
++    var captureSurfaceAdded: ((UIView) -> Void)?
++
++    override func didAddSubview(_ subview: UIView) {
++        super.didAddSubview(subview)
++        self.captureSurfaceAdded?(subview)
++    }
++
+     var updateSize: ((CGSize) -> Void)?
+     var layoutSubviewsEvent: (() -> Void)?
+     var updateIsUpdatingOrientationLayout: ((Bool) -> Void)?
+diff --git a/submodules/Display/Source/WindowContent.swift b/submodules/Display/Source/WindowContent.swift
+index 5a57b411884ee8246fb749357cf6a044a4157ac4..12703602826ce1509dcb6a460f4a85cdaea17e9d 100644
+--- a/submodules/Display/Source/WindowContent.swift
++++ b/submodules/Display/Source/WindowContent.swift
+@@ -533,6 +533,20 @@ public final class WindowKeyboardGestureRecognizerDelegate: NSObject, UIGestureR
+ public class Window1 {
+     public let hostView: WindowHostView
+     public let badgeView: UIImageView
++    public weak var captureFallbackView: UIView?
++
++    /// UIKit can present a sheet alongside the root controller, and Telegram
++    /// sometimes hosts a global overlay outside the main window.
++    public func setCaptureSurfaceHandler(_ handler: ((UIView) -> Void)?) {
++        let window = self.hostView.eventView
++        self.hostView.setNativeCaptureSurfaceHandler(handler)
++        self.overlayPresentationContext.captureSurfaceAdded = handler
++        if let handler {
++            for view in window.subviews {
++                handler(view)
++            }
++        }
++    }
+     
+     private var deviceMetrics: DeviceMetrics
+     
+@@ -1221,6 +1235,9 @@ public class Window1 {
+         if self.isInteractionBlocked {
+             return nil
+         }
++        if let fallback = self.captureFallbackView, fallback.superview != nil {
++            return fallback.hitTest(point, with: event)
++        }
+                 
+         if let result = self.topPresentationContext.hitTest(view: self.hostView.containerView, point: point, with: event) {
+             return result
 diff --git a/submodules/Display/Tests/XGramMonospaceFontTests.swift b/submodules/Display/Tests/XGramMonospaceFontTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..46b8e9d555f0b2a943ec43d35b72f49e0a75b64b
@@ -21454,7 +21682,7 @@ index fcb2d3abe7b877e59eea014aa1a09c967bf89385..75014d84e91ba18db4a09fedcc77b3f9
              return
          }
 diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
-index 6444271d57e366de89bc3974befc5873eccec2cc..94bb87739efa1108d11aa6dbafb870384bdaeeee 100644
+index 6444271d57e366de89bc3974befc5873eccec2cc..8f25c167714cd8e5ab3c1c4a6e307a312b31e12b 100644
 --- a/submodules/TelegramUI/Sources/AppDelegate.swift
 +++ b/submodules/TelegramUI/Sources/AppDelegate.swift
 @@ -275,6 +275,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
@@ -21469,7 +21697,7 @@ index 6444271d57e366de89bc3974befc5873eccec2cc..94bb87739efa1108d11aa6dbafb87038
          let statusBarHost = ApplicationStatusBarHost(scene: window.windowScene)
          self.statusBarHost = statusBarHost
          self.mainWindow = Window1(hostView: hostView, statusBarHost: statusBarHost)
-+        self.xgramStreamerShield = XGramStreamerShield(contentView: hostView.containerView)
++        self.xgramStreamerShield = XGramStreamerShield(window: self.mainWindow)
          if let traitCollection = window.rootViewController?.traitCollection {
              if #available(iOS 13.0, *) {
                  switch traitCollection.userInterfaceStyle {
@@ -24940,31 +25168,96 @@ index 66e74ffebe12e295a3f297687ff5eff0853a9bf4..05a3d2ce1a299b74addb4149de69b908
              controllers.append(newsController)
          }
          controllers.append(self.chatListController!)
+diff --git a/submodules/TelegramUI/Sources/XGramStreamerSession.swift b/submodules/TelegramUI/Sources/XGramStreamerSession.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..d45e099b4e5866791640f84731d4ba97f18c0945
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/XGramStreamerSession.swift
+@@ -0,0 +1,46 @@
++import Foundation
++
++/// Only undo protection this session applied. A secret chat or a protected
++/// preview may already have opted out of capture on its own.
++final class XGramStreamerSession<Layer: AnyObject> {
++    private let isProtected: (Layer) -> Bool
++    private let setProtected: (Layer, Bool) -> Void
++    private let owned = NSHashTable<Layer>.weakObjects()
++    private(set) var active = false
++
++    init(isProtected: @escaping (Layer) -> Bool, setProtected: @escaping (Layer, Bool) -> Void) {
++        self.isProtected = isProtected
++        self.setProtected = setProtected
++    }
++
++    /// Return true only at the two edges of an actual capture session.
++    func update(enabled: Bool, screenCaptured: Bool, sceneCaptured: Bool) -> Bool {
++        let active = enabled && (screenCaptured || sceneCaptured)
++        guard active != self.active else { return false }
++        self.active = active
++        if !active {
++            self.restore()
++        }
++        return true
++    }
++
++    func protect(_ layer: Layer) -> Bool {
++        guard self.active else { return false }
++        if self.isProtected(layer) { return true }
++        self.setProtected(layer, true)
++        guard self.isProtected(layer) else { return false }
++        self.owned.add(layer)
++        return true
++    }
++
++    private func restore() {
++        for layer in self.owned.allObjects where self.isProtected(layer) {
++            self.setProtected(layer, false)
++        }
++        self.owned.removeAllObjects()
++    }
++
++    deinit {
++        self.restore()
++    }
++}
 diff --git a/submodules/TelegramUI/Sources/XGramStreamerShield.swift b/submodules/TelegramUI/Sources/XGramStreamerShield.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd75cf38e6e2ec41c0e91cf8d3a047e51e5df2a9
+index 0000000000000000000000000000000000000000..c2adffa8f33270a39cd9ac5dc6e786a54f1b0af1
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramStreamerShield.swift
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,121 @@
 +import Foundation
 +import UIKit
++import Display
 +import ScreenCaptureDetection
 +import SwiftSignalKit
 +import TelegramUIPreferences
++import UIKitRuntimeUtils
 +
 +final class XGramStreamerShield {
-+    private weak var contentView: UIView?
-+    private var cover: UIView?
++    private weak var window: Window1?
++    private let session = XGramStreamerSession<CALayer>(
++        isProtected: getLayerDisableScreenshots,
++        setProtected: setLayerDisableScreenshots
++    )
++    private var backdrop: UILabel?
 +    private var captureObserver: Disposable?
 +    private var preferenceObserver: NSObjectProtocol?
-+    private var isCaptured = false
++    private var screenCaptured = false
 +
-+    init(contentView: UIView) {
-+        self.contentView = contentView
++    init(window: Window1) {
++        self.window = window
 +        self.preferenceObserver = NotificationCenter.default.addObserver(
 +            forName: XGramAppearancePreferences.streamerModeDidChange, object: nil, queue: .main
 +        ) { [weak self] _ in
-+            self?.setPreference()
++            self.setPreference()
++        }
++        // The native window is created before its scene is attached. Watch its
++        // traits as well as the screen, including launches during a broadcast.
++        if #available(iOS 17.0, *) {
++            window.hostView.eventView.registerForTraitChanges([UITraitSceneCaptureState.self]) { [weak self] (_: UIView, _: UITraitCollection) in
++                self?.updateShield()
++            }
 +        }
 +        self.setPreference()
 +    }
@@ -24974,50 +25267,84 @@ index 0000000000000000000000000000000000000000..fd75cf38e6e2ec41c0e91cf8d3a047e5
 +        if let preferenceObserver {
 +            NotificationCenter.default.removeObserver(preferenceObserver)
 +        }
++        if self.session.active {
++            self.window?.setCaptureSurfaceHandler(nil)
++            self.window?.captureFallbackView = nil
++            self.backdrop?.removeFromSuperview()
++        }
 +    }
 +
 +    private func setPreference() {
 +        if XGramAppearancePreferences.streamerMode {
 +            if self.captureObserver == nil {
 +                self.captureObserver = (screenRecordingActive() |> deliverOnMainQueue).startStrict(next: { [weak self] isCaptured in
-+                    self?.isCaptured = isCaptured
-+                    self?.updateCover()
++                    guard let self, XGramAppearancePreferences.streamerMode else { return }
++                    self.screenCaptured = isCaptured
++                    self.updateShield()
 +                })
 +            }
 +        } else {
 +            self.captureObserver?.dispose()
 +            self.captureObserver = nil
-+            self.isCaptured = false
-+            self.updateCover()
++            self.screenCaptured = false
 +        }
++        self.updateShield()
 +    }
 +
-+    private func updateCover() {
-+        guard XGramAppearancePreferences.streamerMode, self.isCaptured, let contentView = self.contentView else {
-+            self.cover?.removeFromSuperview()
-+            self.cover = nil
++    private func updateShield() {
++        guard let window = self.window else { return }
++        let host = window.hostView.eventView
++        let sceneCaptured: Bool
++        if #available(iOS 17.0, *) {
++            sceneCaptured = host.traitCollection.sceneCaptureState == .active
++        } else {
++            sceneCaptured = false
++        }
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        defer { CATransaction.commit() }
++        guard self.session.update(
++            enabled: XGramAppearancePreferences.streamerMode,
++            screenCaptured: self.screenCaptured,
++            sceneCaptured: sceneCaptured
++        ) else { return }
++
++        if !self.session.active {
++            window.setCaptureSurfaceHandler(nil)
++            window.captureFallbackView = nil
++            self.backdrop?.removeFromSuperview()
++            self.backdrop = nil
 +            return
 +        }
-+        guard self.cover == nil else { return }
 +
-+        let cover = UIView(frame: contentView.bounds)
-+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-+        cover.backgroundColor = UIColor(red: 0.11, green: 0.04, blue: 0.08, alpha: 1.0)
-+        cover.accessibilityViewIsModal = true
-+        cover.layer.zPosition = 2000
-+        let label = UILabel()
-+        label.text = "XGram"
-+        label.textColor = .white
-+        label.font = .preferredFont(forTextStyle: .title1)
-+        label.adjustsFontForContentSizeCategory = true
-+        label.translatesAutoresizingMaskIntoConstraints = false
-+        cover.addSubview(label)
-+        NSLayoutConstraint.activate([
-+            label.centerXAnchor.constraint(equalTo: cover.centerXAnchor),
-+            label.centerYAnchor.constraint(equalTo: cover.centerYAnchor)
-+        ])
-+        contentView.addSubview(cover)
-+        self.cover = cover
++        // A sibling of the protected surfaces, outside their layer trees. The
++        // local display keeps the original hierarchy, focus and gesture routing.
++        let backdrop = UILabel(frame: host.bounds)
++        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        backdrop.backgroundColor = UIColor(red: 0.11, green: 0.04, blue: 0.08, alpha: 1.0)
++        backdrop.text = "XGram"
++        backdrop.textAlignment = .center
++        backdrop.textColor = .white
++        backdrop.font = .preferredFont(forTextStyle: .title1)
++        backdrop.adjustsFontForContentSizeCategory = true
++        backdrop.isUserInteractionEnabled = false
++        backdrop.isAccessibilityElement = false
++        backdrop.layer.zPosition = -1.0
++        self.backdrop = backdrop
++        host.insertSubview(backdrop, at: 0)
++        window.setCaptureSurfaceHandler { [weak self] view in
++            guard let self, let backdrop = self.backdrop, view !== backdrop else { return }
++            if !self.session.protect(view.layer) {
++                // Telegram's protection helper can be unavailable on some iOS
++                // versions. In that case keep the old visible privacy cover.
++                backdrop.layer.zPosition = 2000.0
++                backdrop.isUserInteractionEnabled = true
++                backdrop.isAccessibilityElement = true
++                backdrop.accessibilityViewIsModal = true
++                self.window?.captureFallbackView = backdrop
++                backdrop.superview?.bringSubviewToFront(backdrop)
++            }
++        }
 +    }
 +}
 diff --git a/submodules/TelegramUIPreferences/Sources/XGramAppearancePreferences.swift b/submodules/TelegramUIPreferences/Sources/XGramAppearancePreferences.swift
