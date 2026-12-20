@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "base/qt/qt_key_modifiers.h"
 #include "boxes/peer_list_controllers.h"
+#include "data/data_changes.h"
+#include "data/data_session.h"
 #include "data/data_user.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
@@ -33,6 +35,32 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 
 namespace {
+
+enum class ContactIndicator {
+	None,
+	Mutual,
+	Incoming,
+};
+
+[[nodiscard]] ContactIndicator IndicatorFor(not_null<PeerData*> peer) {
+	const auto user = peer->asUser();
+	if (!user || user->isSelf() || user->isBot()
+		|| user->isInaccessible() || user->isServiceUser()) {
+		return ContactIndicator::None;
+	} else if (user->flags() & UserDataFlag::MutualContact) {
+		return ContactIndicator::Mutual;
+	}
+	using Flag = PeerBarSetting;
+	const auto settings = user->barSettings();
+	const auto conflicts = Flag::AddContact
+		| Flag::BlockContact
+		| Flag::ReportSpam
+		| Flag::Spam;
+	return (settings && (*settings & Flag::ShareContact)
+		&& !(*settings & conflicts))
+		? ContactIndicator::Incoming
+		: ContactIndicator::None;
+}
 
 class SelectableContactRow final : public PeerListRow {
 public:
@@ -62,10 +90,9 @@ public:
 		bool actionSelected) override;
 
 private:
-	[[nodiscard]] bool isMutualContact() const;
-
 	const Fn<bool()> _selecting;
 	Ui::RoundCheckbox _check;
+	rpl::lifetime _indicatorLifetime;
 
 };
 
@@ -77,6 +104,12 @@ SelectableContactRow::SelectableContactRow(
 , _selecting(std::move(selecting))
 , _check(st::defaultPeerListCheck, [=] { repaint(this); }) {
 	_check.setDisplayInactive(true);
+	user->flagsValue(
+	) | rpl::skip(1) | rpl::on_next([=](const auto &change) {
+		if (change.diff & (UserDataFlag::MutualContact | UserDataFlag::Deleted)) {
+			repaint(this);
+		}
+	}, _indicatorLifetime);
 }
 
 void SelectableContactRow::setSelected(
@@ -91,7 +124,7 @@ void SelectableContactRow::paintUserpicOverlay(
 		int x,
 		int y,
 		int outerWidth) {
-	if (!_selecting()) {
+	if (!_selecting() || !peer()->asUser()->isContact()) {
 		return;
 	}
 	const auto shift = st.photoSize
@@ -101,7 +134,7 @@ void SelectableContactRow::paintUserpicOverlay(
 }
 
 QSize SelectableContactRow::rightActionSize() const {
-	return isMutualContact()
+	return (IndicatorFor(peer()) != ContactIndicator::None)
 		? st::ayuContactsMutualIcon.size()
 		: QSize();
 }
@@ -130,17 +163,16 @@ void SelectableContactRow::rightActionPaint(
 		int outerWidth,
 		bool selected,
 		bool actionSelected) {
-	if (!isMutualContact()) {
+	const auto indicator = IndicatorFor(peer());
+	if (indicator == ContactIndicator::None) {
 		return;
 	}
+	const auto color = (indicator == ContactIndicator::Mutual)
+		? st::boxTextFgGood
+		: st::statisticsChartLineBlue;
 	(selected || actionSelected
 		? st::ayuContactsMutualIconOver
-		: st::ayuContactsMutualIcon).paint(p, x, y, outerWidth);
-}
-
-bool SelectableContactRow::isMutualContact() const {
-	const auto user = peer()->asUser();
-	return user && (user->flags() & UserDataFlag::MutualContact);
+		: st::ayuContactsMutualIcon).paint(p, x, y, outerWidth, color->c);
 }
 
 class ContactsListController final
@@ -156,6 +188,7 @@ public:
 	void rowClicked(not_null<PeerListRow*> row) override;
 	void rowMiddleClicked(not_null<PeerListRow*> row) override;
 	void rowRightActionClicked(not_null<PeerListRow*> row) override;
+	void peerListSearchRefreshRows() override;
 	base::unique_qptr<Ui::PopupMenu> rowContextMenu(
 		QWidget *parent,
 		not_null<PeerListRow*> row) override;
@@ -168,6 +201,7 @@ public:
 	void deleteSelected();
 
 protected:
+	void prepareViewHook() override;
 	std::unique_ptr<PeerListRow> createRow(
 		not_null<UserData*> user) override;
 
@@ -187,6 +221,7 @@ private:
 	void removeRows(const std::vector<not_null<UserData*>> &users);
 
 	const not_null<Window::SessionController*> _window;
+	base::flat_set<PeerListRowId> _incoming;
 	base::flat_set<PeerListRowId> _selected;
 	std::optional<Press> _press;
 	rpl::variable<int> _selectedCount = 0;
@@ -198,6 +233,58 @@ ContactsListController::ContactsListController(
 	not_null<Window::SessionController*> window)
 : ContactsBoxController(&window->session())
 , _window(window) {
+}
+
+void ContactsListController::prepareViewHook() {
+	session().data().enumerateUsers([=](not_null<UserData*> user) {
+		if (!user->isContact() && IndicatorFor(user) == ContactIndicator::Incoming) {
+			_incoming.emplace(user->id.value);
+			delegate()->peerListAppendRow(createRow(user));
+		}
+	});
+
+	using Flag = Data::PeerUpdate::Flag;
+	session().changes().peerUpdates(
+		Flag::BarSettings | Flag::IsContact
+	) | rpl::on_next([=](const Data::PeerUpdate &update) {
+		const auto user = update.peer->asUser();
+		if (!user || user->isSelf()) {
+			return;
+		}
+		const auto id = user->id.value;
+		const auto row = delegate()->peerListFindRow(id);
+		if (!user->isContact() && IndicatorFor(user) == ContactIndicator::Incoming) {
+			_incoming.emplace(id);
+			if (!row) {
+				delegate()->peerListAppendRow(createRow(user));
+			} else if (row->isSearchResult()) {
+				delegate()->peerListPrependRowFromSearchResult(row);
+			} else {
+				delegate()->peerListUpdateRow(row);
+				return;
+			}
+		} else if (_incoming.remove(id) && row && !user->isContact()) {
+			delegate()->peerListConvertRowToSearchResult(row);
+		} else {
+			if (row) {
+				delegate()->peerListUpdateRow(row);
+			}
+			return;
+		}
+		refreshContactRows();
+	}, lifetime());
+}
+
+void ContactsListController::peerListSearchRefreshRows() {
+	ContactsBoxController::peerListSearchRefreshRows();
+	if (delegate()->peerListSearchRowsCount() == 1) {
+		const auto user = delegate()->peerListSearchRowAt(0)->peer()->asUser();
+		if (user && !user->isSelf() && !user->isBot()
+			&& !user->isInaccessible() && !user->isServiceUser()
+			&& !user->barSettings()) {
+			session().api().requestPeerSettings(user);
+		}
+	}
 }
 
 rpl::producer<not_null<PeerData*>> ContactsListController::wheelClicks(
@@ -252,10 +339,11 @@ void ContactsListController::rowMiddleClicked(not_null<PeerListRow*> row) {
 
 void ContactsListController::rowRightActionClicked(
 		not_null<PeerListRow*> row) {
-	const auto user = row->peer()->asUser();
-	if (user && (user->flags() & UserDataFlag::MutualContact)) {
-		delegate()->peerListUiShow()->showToast(
-			tr::ayu_MutualContactInfo(tr::now));
+	const auto indicator = IndicatorFor(row->peer());
+	if (indicator != ContactIndicator::None) {
+		delegate()->peerListUiShow()->showToast(indicator == ContactIndicator::Mutual
+			? tr::ayu_MutualContactInfo(tr::now)
+			: tr::ayu_IncomingContactInfo(tr::now));
 	}
 }
 

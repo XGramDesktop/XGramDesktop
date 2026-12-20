@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_premium.h"
 #include "apiwrap.h"
 #include "ayu/ui/xgram_feature_text.h"
+#include "base/event_filter.h"
+#include "base/timer.h"
 #include "boxes/share_box.h"
 #include "boxes/star_gift_box.h"
 #include "core/ui_integration.h"
@@ -29,6 +31,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "mtproto/sender.h"
+#include "settings/settings_common.h"
 #include "settings/settings_credits_graphics.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/controls/sub_tabs.h"
@@ -40,10 +43,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
+#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/wrap/slide_wrap.h"
+#include "ui/wrap/vertical_layout.h"
 #include "ui/ui_utility.h"
 #include "window/window_session_controller.h"
 
@@ -53,7 +58,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_media_player.h" // mediaPlayerMenuCheck
 #include "styles/style_menu_icons.h"
 
+#include <QtCore/QRegularExpression>
 #include <QtGui/QClipboard>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QShortcut>
 #include <QtWidgets/QApplication>
 
@@ -62,10 +69,115 @@ namespace {
 
 constexpr auto kPreloadPages = 2;
 constexpr auto kPerPage = 50;
+constexpr auto kSearchPageSize = 100;
+constexpr auto kSearchDelay = crl::time(320);
+constexpr auto kSearchPageDelay = crl::time(150);
 constexpr auto kScrollFactor = 0.05;
 constexpr auto kPreloadButtonRows = 2;
 
 using GiftKey = std::pair<Data::SavedStarGiftId, QString>;
+
+enum class GiftField {
+	All,
+	Title,
+	Model,
+	Backdrop,
+	Pattern,
+};
+
+struct GiftQuery {
+	QStringList words;
+	QString number;
+	GiftField field = GiftField::All;
+
+	[[nodiscard]] bool active() const {
+		return !words.isEmpty() || !number.isEmpty();
+	}
+};
+
+[[nodiscard]] QString GiftSearchText(const QString &value) {
+	auto result = QString();
+	result.reserve(value.size());
+	for (const auto ch : value) {
+		if (ch.isLetterOrNumber()) {
+			result += ch.toCaseFolded();
+		}
+	}
+	return result;
+}
+
+[[nodiscard]] GiftQuery ParseGiftQuery(QString text, GiftField field) {
+	static const auto link = QRegularExpression(
+		u"^(?:https?://)?(?:www\\.)?(?:t\\.me|telegram\\.me)/nft/"_q,
+		QRegularExpression::CaseInsensitiveOption);
+	static const auto serial = QRegularExpression(
+		u"(?:[#№]\\s*|(?:^|[-\\s])(?=\\d+\\s*$))(\\d+)\\b"_q);
+	static const auto split = QRegularExpression(u"\\s+"_q);
+	text = text.trimmed();
+	if (text.contains(link)) {
+		text = text.remove(link).section('?', 0, 0).section('#', 0, 0);
+		if (text.endsWith('/')) {
+			text.chop(1);
+		}
+	}
+	auto result = GiftQuery{ .field = field };
+	const auto match = serial.match(text);
+	if (match.hasMatch()) {
+		result.number = match.captured(1);
+		text.remove(match.capturedStart(), match.capturedLength());
+	}
+	for (const auto &part : text.split(split, Qt::SkipEmptyParts)) {
+		if (auto word = GiftSearchText(part); !word.isEmpty()) {
+			result.words.push_back(std::move(word));
+		}
+	}
+	return result;
+}
+
+[[nodiscard]] bool MatchesGift(
+		const Data::SavedStarGift &gift,
+		const GiftQuery &query) {
+	const auto &info = gift.info;
+	const auto &unique = info.unique;
+	if (!query.number.isEmpty()) {
+		const auto number = unique ? unique->number : gift.giftNum;
+		if (number <= 0 || QString::number(number) != query.number) {
+			return false;
+		}
+	}
+	if (query.words.isEmpty()) {
+		return true;
+	}
+	const auto field = query.field;
+	auto text = QString();
+	const auto add = [&](const QString &value) {
+		if (!value.isEmpty()) {
+			text += GiftSearchText(value) + ' ';
+		}
+	};
+	if (field == GiftField::All || field == GiftField::Title) {
+		add(info.resellTitle);
+		add(info.auctionSlug);
+		if (unique) {
+			add(unique->title);
+			add(unique->slug.section('-', 0, 0));
+		}
+	}
+	if (unique) {
+		if (field == GiftField::All || field == GiftField::Model) {
+			add(unique->model.name);
+		}
+		if (field == GiftField::All || field == GiftField::Backdrop) {
+			add(unique->backdrop.name);
+		}
+		if (field == GiftField::All || field == GiftField::Pattern) {
+			add(unique->pattern.name);
+		}
+	}
+	return ranges::all_of(query.words, [&](const QString &word) {
+		return text.contains(word);
+	});
+}
 
 [[nodiscard]] GiftKey KeyForGift(const Data::SavedStarGift &gift) {
 	return { gift.manageId, gift.info.unique ? gift.info.unique->slug : QString() };
@@ -234,6 +346,7 @@ private:
 		std::optional<Filter> filter;
 		QString offset;
 		int total = 0;
+		int checked = 0;
 		bool allLoaded = false;
 	};
 	struct View {
@@ -278,6 +391,15 @@ private:
 	void subscribeToUpdates();
 	void applyUpdateTo(Entries &entries, const Data::GiftUpdate &update);
 	void switchTo(int collectionId);
+	void setupSearch();
+	void showFilters();
+	void setSearchField(GiftField field);
+	void applySearch();
+	void refreshMatches(size_t from = 0);
+	void refreshSearchStatus();
+	void scheduleSearch(crl::time delay);
+	void stopSearchPage();
+	void fillGiftTypes(const Ui::Menu::MenuCallback &addAction);
 	void loadCollections();
 	void loadMore();
 	void loaded(const MTPpayments_SavedStarGifts &result);
@@ -351,6 +473,17 @@ private:
 	std::map<int, Entries> _perCollection;
 	not_null<Entries*> _entries;
 	not_null<std::vector<Entry>*> _list;
+	std::vector<Entry> _matches;
+	GiftQuery _query;
+	Ui::VerticalLayout *_searchBar = nullptr;
+	Ui::InputField *_searchField = nullptr;
+	Ui::IconButton *_filters = nullptr;
+	Ui::FlatLabel *_searchStatus = nullptr;
+	int _gridTop = 0;
+	bool _searchPaused = false;
+	bool _searchFailed = false;
+	bool _searchPage = false;
+	base::Timer _searchTimer;
 	rpl::variable<Data::GiftsUpdate> _collectionChanges;
 	base::flat_set<Data::SavedStarGiftId> _inCollection;
 
@@ -449,6 +582,7 @@ InnerWidget::InnerWidget(
 	_singleMin = _delegate.buttonSize();
 
 	if (!_addingToCollectionId) {
+		setupSearch();
 		setupGiftSelection();
 	}
 	if (peer->canManageGifts()) {
@@ -490,6 +624,9 @@ InnerWidget::InnerWidget(
 			process(entries);
 		}
 		process(_all);
+		if (_query.active()) {
+			refreshMatches();
+		}
 	}, lifetime());
 
 	_descriptor.value(
@@ -506,13 +643,228 @@ void InnerWidget::switchTo(int collectionId) {
 		cancelDragging();
 	}
 	cancelGiftSelection();
+	_searchTimer.cancel();
+	_searchPaused = _searchFailed = false;
 	_collectionsLoadedCallback = nullptr;
 	_api.request(base::take(_loadMoreRequestId)).cancel();
+	_searchPage = false;
 	_entries = entries;
-	_list = &_entries->list;
+	refreshMatches();
 	refreshButtons();
 	refreshAbout();
 	loadMore();
+}
+
+[[nodiscard]] QString GiftFieldName(GiftField field) {
+	switch (field) {
+	case GiftField::All: return tr::ayu_GiftSearchAll(tr::now);
+	case GiftField::Title: return tr::ayu_GiftSearchTitle(tr::now);
+	case GiftField::Model: return tr::lng_gift_unique_model(tr::now);
+	case GiftField::Backdrop: return tr::lng_gift_unique_backdrop(tr::now);
+	case GiftField::Pattern: return tr::lng_gift_unique_symbol(tr::now);
+	}
+	Unexpected("Gift search field.");
+}
+
+void InnerWidget::setupSearch() {
+	_searchBar = Ui::CreateChild<Ui::VerticalLayout>(this);
+	_searchField = ::Settings::AddRoundedSearchField(
+		_searchBar,
+		tr::ayu_GiftSearch()).get();
+	_searchField->setMaxLength(160);
+	_searchField->setAccessibleName(tr::ayu_GiftSearch(tr::now));
+	_searchField->setToolTip(tr::ayu_GiftSearchHint(tr::now));
+	_searchBar->show();
+	_filters = Ui::CreateChild<Ui::IconButton>(this, st::infoTopBarForward);
+	_filters->setIconOverride(&st::menuIconTagFilter, &st::menuIconTagFilter);
+	_filters->setAccessibleName(tr::ayu_GiftFilter(tr::now));
+	_filters->setToolTip(tr::ayu_GiftFilter(tr::now));
+	_filters->setClickedCallback([=] { showFilters(); });
+	_filters->show();
+	_searchStatus = Ui::CreateChild<Ui::FlatLabel>(
+		this,
+		QString(),
+		st::giftListAbout);
+	_searchStatus->hide();
+	_searchStatus->setClickHandlerFilter([=](const auto &...) {
+		if (_searchFailed || _searchPaused) {
+			_searchFailed = _searchPaused = false;
+			loadMore();
+		} else {
+			_searchPaused = true;
+			stopSearchPage();
+		}
+		refreshSearchStatus();
+		refreshButtons();
+		return false;
+	});
+	_searchTimer.setCallback([=] {
+		if (_query.active() && isVisible()) {
+			loadMore();
+		}
+	});
+	_searchField->changes() | rpl::on_next([=] {
+		applySearch();
+	}, lifetime());
+	base::install_event_filter(_searchField, [=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::KeyPress
+			&& static_cast<QKeyEvent*>(e.get())->key() == Qt::Key_Escape
+			&& !_searchField->getLastText().isEmpty()) {
+			_searchField->setText(QString());
+			return base::EventFilterResult::Cancel;
+		}
+		return base::EventFilterResult::Continue;
+	});
+}
+
+void InnerWidget::showFilters() {
+	if (_menu) {
+		return;
+	}
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto addAction = Ui::Menu::CreateAddActionCallback(_menu);
+	for (const auto field : { GiftField::All, GiftField::Title,
+			GiftField::Model, GiftField::Backdrop, GiftField::Pattern }) {
+		addAction(GiftFieldName(field), [=] {
+			setSearchField(field);
+		}, (_query.field == field) ? &st::mediaPlayerMenuCheck : nullptr);
+	}
+	addAction({ .isSeparator = true });
+	fillGiftTypes(addAction);
+	if (_query.field != GiftField::All
+		|| !_searchField->getLastText().isEmpty()
+		|| _descriptor.current().filter != Filter()) {
+		addAction({ .isSeparator = true });
+		addAction(tr::ayu_GiftSearchReset(tr::now), [=] {
+			_searchField->setText(QString());
+			setSearchField(GiftField::All);
+			auto now = _descriptor.current();
+			if (now.filter != Filter()) {
+				now.filter = Filter();
+				_descriptorChanges.fire(std::move(now));
+			}
+		}, &st::menuIconCancel);
+	}
+	_menu->popup(_filters->mapToGlobal(QPoint(0, _filters->height())));
+}
+
+void InnerWidget::setSearchField(GiftField field) {
+	_query.field = field;
+	_searchField->setPlaceholder((field == GiftField::All)
+		? tr::ayu_GiftSearch()
+		: rpl::single(GiftFieldName(field)));
+	applySearch();
+	_searchField->setFocus();
+}
+
+void InnerWidget::applySearch() {
+	if (_pressedIndex >= 0 || _dragging.index >= 0 || _stroke) {
+		cancelDragging();
+	}
+	cancelGiftSelection();
+	_query = ParseGiftQuery(_searchField->getLastText(), _query.field);
+	_searchPaused = _searchFailed = false;
+	if (!_query.active()) {
+		stopSearchPage();
+	}
+	refreshMatches();
+	refreshButtons();
+	refreshAbout();
+	if (_query.active()) {
+		scheduleSearch(kSearchDelay);
+	} else if (_entries->filter != _descriptor.current().filter
+			|| _entries->list.empty()) {
+		loadMore();
+	}
+}
+
+void InnerWidget::refreshMatches(size_t from) {
+	if (!_query.active()) {
+		_matches.clear();
+		_list = &_entries->list;
+	} else {
+		_list = &_matches;
+		if (!from) {
+			_matches.clear();
+		}
+		if (_entries->filter == _descriptor.current().filter) {
+			for (auto i = from; i < _entries->list.size(); ++i) {
+				const auto &entry = _entries->list[i];
+				if (MatchesGift(entry.gift, _query)) {
+					_matches.push_back(entry);
+				}
+			}
+		}
+	}
+	refreshSearchStatus();
+}
+
+void InnerWidget::refreshSearchStatus() {
+	if (!_searchStatus) {
+		return;
+	}
+	const auto filtered = _query.field != GiftField::All
+		|| _descriptor.current().filter != Filter();
+	_filters->setIconColorOverride(filtered
+		? std::make_optional(st::windowActiveTextFg->c)
+		: std::nullopt);
+	if (!_query.active() && !_searchFailed) {
+		_searchStatus->hide();
+		return;
+	}
+	const auto same = (_entries->filter == _descriptor.current().filter);
+	const auto found = same ? int(_list->size()) : 0;
+	const auto checked = same ? _entries->checked : 0;
+	const auto total = same ? _entries->total : 0;
+	auto message = QString();
+	auto action = QString();
+	if (_searchFailed) {
+		message = _query.active()
+			? tr::ayu_GiftSearchFailed(tr::now).arg(found)
+			: tr::ayu_GiftLoadFailed(tr::now);
+		action = tr::ayu_GiftSearchRetry(tr::now);
+	} else if (same && _entries->allLoaded) {
+		message = found
+			? tr::ayu_GiftSearchFinished(tr::now).arg(found)
+			: tr::lng_search_tab_no_results(tr::now);
+	} else if (_searchPaused) {
+		message = tr::ayu_GiftSearchPaused(tr::now).arg(found);
+		action = tr::ayu_GiftSearchContinue(tr::now);
+	} else {
+		message = (total > checked)
+			? tr::ayu_GiftSearchTotal(tr::now).arg(found).arg(checked).arg(total)
+			: tr::ayu_GiftSearchCount(tr::now).arg(found).arg(checked);
+		action = tr::ayu_GiftSearchPause(tr::now);
+	}
+	if (_query.field != GiftField::All) {
+		message = GiftFieldName(_query.field) + u" · "_q + message;
+	}
+	auto text = TextWithEntities{ message };
+	if (!action.isEmpty()) {
+		text.append("  ").append(tr::link(action));
+	}
+	_searchStatus->setMarkedText(text);
+	_searchStatus->show();
+}
+
+void InnerWidget::scheduleSearch(crl::time delay) {
+	if (_query.active()
+		&& !_searchPaused
+		&& !_searchFailed
+		&& !_loadMoreRequestId
+		&& (!_entries->allLoaded
+			|| _entries->filter != _descriptor.current().filter)) {
+		_searchTimer.callOnce(delay);
+	}
+}
+
+void InnerWidget::stopSearchPage() {
+	_searchTimer.cancel();
+	if (_searchPage) {
+		_searchPage = false;
+		_api.request(base::take(_loadMoreRequestId)).cancel();
+		_collectionsLoadedCallback = nullptr;
+	}
 }
 
 void InnerWidget::loadCollections() {
@@ -650,8 +1002,9 @@ void InnerWidget::applyUpdateTo(
 		return;
 	}
 	endGiftStroke();
+	refreshMatches();
 	refreshButtons();
-	if (list.empty()) {
+	if (_list->empty()) {
 		refreshAbout();
 	}
 	if (!_batch) {
@@ -707,7 +1060,8 @@ void InnerWidget::visibleTopBottomUpdated(
 		int visibleTop,
 		int visibleBottom) {
 	const auto page = (visibleBottom - visibleTop);
-	if (visibleBottom + page * kPreloadPages >= height()) {
+	if (!_query.active()
+		&& visibleBottom + page * kPreloadPages >= height()) {
 		loadMore();
 	}
 	_visibleFrom = visibleTop;
@@ -747,9 +1101,11 @@ void InnerWidget::loadMore() {
 	const auto filter = descriptor.filter;
 	const auto filterChanged = (_entries->filter != filter);
 	const auto allLoaded = !filterChanged && _entries->allLoaded;
-	if (allLoaded || _loadMoreRequestId) {
+	if (allLoaded || _loadMoreRequestId || _searchPaused || _searchFailed) {
 		return;
 	}
+	_searchTimer.cancel();
+	_searchPage = _query.active();
 	using Flag = MTPpayments_GetSavedStarGifts::Flag;
 	const auto collectionId = descriptor.collectionId;
 	_loadMoreRequestId = _api.request(MTPpayments_GetSavedStarGifts(
@@ -764,7 +1120,7 @@ void InnerWidget::loadMore() {
 		_peer->input(),
 		MTP_int(collectionId),
 		MTP_string(filterChanged ? QString() : _entries->offset),
-		MTP_int(kPerPage)
+		MTP_int(_searchPage ? kSearchPageSize : kPerPage)
 	)).done([=](const MTPpayments_SavedStarGifts &result) {
 		const auto &data = result.data();
 
@@ -781,8 +1137,14 @@ void InnerWidget::loadMore() {
 		}
 	}).fail([=] {
 		_loadMoreRequestId = 0;
+		_searchPage = false;
 		_collectionsLoadedCallback = nullptr;
-		if (_entries->filter == _descriptor.current().filter) {
+		if (_searchStatus) {
+			_searchFailed = true;
+			refreshSearchStatus();
+			refreshAbout();
+			refreshButtons();
+		} else if (_entries->filter == _descriptor.current().filter) {
 			_entries->allLoaded = true;
 		}
 	}).send();
@@ -791,26 +1153,35 @@ void InnerWidget::loadMore() {
 void InnerWidget::loaded(const MTPpayments_SavedStarGifts &result) {
 	const auto &data = result.data();
 
-	_loadMoreRequestId = 0;
+	_searchPage = _searchFailed = false;
 	_collectionsLoadedCallback = nullptr;
 	if (const auto enabled = data.vchat_notifications_enabled()) {
 		_notifyEnabled.fire(mtpIsTrue(*enabled));
 	}
 	const auto next = data.vnext_offset();
-	_entries->allLoaded = !next;
-	_entries->offset = next ? qs(*next) : QString();
+	const auto offset = next ? qs(*next) : QString();
 	const auto descriptor = _descriptor.current();
 	const auto filter = descriptor.filter;
-	if (!filter.skipsSomething()) {
-		_entries->total = data.vcount().v;
+	if (_entries->filter == filter && !offset.isEmpty()
+			&& offset == _entries->offset && _searchStatus) {
+		_loadMoreRequestId = 0;
+		_searchFailed = true;
+		refreshSearchStatus();
+		refreshButtons();
+		return;
 	}
+	_entries->total = data.vcount().v;
+	_entries->allLoaded = offset.isEmpty();
+	_entries->offset = offset;
 	if (_entries->filter != filter) {
 		_entries->filter = filter;
 		cancelDragging();
 		cancelGiftSelection();
-		_list->clear();
+		_entries->list.clear();
+		_entries->checked = 0;
 	}
-	_list->reserve(_list->size() + data.vgifts().v.size());
+	const auto was = _entries->list.size();
+	_entries->checked += data.vgifts().v.size();
 
 	const auto i = ranges::find(
 		_collections,
@@ -827,18 +1198,21 @@ void InnerWidget::loaded(const MTPpayments_SavedStarGifts &result) {
 			}
 			markInCollection(*parsed);
 			auto descriptor = DescriptorForGift(_peer, *parsed);
-			_list->push_back({
+			_entries->list.push_back({
 				.gift = std::move(*parsed),
 				.descriptor = std::move(descriptor),
 			});
-			hasUnique |= (_list->back().gift.info.unique != nullptr);
+			hasUnique |= (_entries->list.back().gift.info.unique != nullptr);
 		}
 	}
 	if (_entries->allLoaded) {
 		_entries->total = _entries->list.size();
 	}
+	_loadMoreRequestId = 0;
+	refreshMatches(was);
 	refreshButtons();
 	refreshAbout();
+	scheduleSearch(kSearchPageDelay);
 
 	if (hasUnique) {
 		Ui::PreloadUniqueGiftResellPrices(&_peer->session());
@@ -902,9 +1276,7 @@ void InnerWidget::validateButtons() {
 		return;
 	}
 	const auto padding = st::giftBoxPadding;
-	const auto vskip = (_collectionsTabs && !_collectionsTabs->isHidden())
-		? (padding.top() + _collectionsTabs->height() + padding.top())
-		: padding.bottom();
+	const auto vskip = _gridTop;
 	const auto row = _single.height() + st::giftBoxGiftSkip.y();
 	const auto totalRows = (int(_list->size()) + _perRow - 1) / _perRow;
 	const auto fromRow = std::clamp(
@@ -1081,7 +1453,7 @@ auto InnerWidget::pinnedSavedGifts()
 		std::shared_ptr<Data::UniqueGift> unique;
 	};
 	auto entries = std::vector<Entry>();
-	for (const auto &entry : *_list) {
+	for (const auto &entry : _entries->list) {
 		if (entry.gift.pinned) {
 			Assert(entry.gift.info.unique != nullptr);
 			entries.push_back({
@@ -1628,7 +2000,7 @@ void InnerWidget::showMenuFor(not_null<GiftButton*> button, QPoint point) {
 			.text = tr::lng_gift_collection_add_to(tr::now),
 			.handler = nullptr,
 			.icon = &st::menuIconAddToFolder,
-			.fillSubmenu = [&](not_null<Ui::PopupMenu*> menu) {
+			.fillSubmenu = [=](not_null<Ui::PopupMenu*> menu) {
 				fillCollectionsMenu(menu, gift);
 			},
 		});
@@ -1704,6 +2076,12 @@ void InnerWidget::showGift(int index) {
 }
 
 void InnerWidget::refreshAbout() {
+	if (_query.active() || _searchFailed) {
+		_collectionEmpty = false;
+		_about = nullptr;
+		resizeToWidth(width());
+		return;
+	}
 	const auto descriptor = _descriptor.current();
 	const auto filter = descriptor.filter;
 	const auto collectionId = descriptor.collectionId;
@@ -1804,6 +2182,8 @@ void InnerWidget::reloadCollection(int id) {
 
 	_api.request(base::take(_loadMoreRequestId)).cancel();
 	_collectionsLoadedCallback = nullptr;
+	_searchPage = _searchFailed = _searchPaused = false;
+	refreshMatches();
 	refreshButtons();
 	refreshAbout();
 	loadMore();
@@ -2088,9 +2468,7 @@ void InnerWidget::removeGiftFromCollection(
 					_selectedGifts.remove(KeyForGift(it->gift));
 					_list->erase(it);
 					updateSelectionBar();
-					if (_entries->total > 0) {
-						--_entries->total;
-					}
+					refreshSearchStatus();
 					if (_dragging.index >= 0) {
 						cancelDragging();
 					}
@@ -2160,14 +2538,28 @@ int InnerWidget::resizeGetHeight(int width) {
 		return 0;
 	}
 	auto result = 0;
+	if (_searchBar) {
+		_searchBar->resizeToWidth(std::max(width - _filters->width(), 1));
+		_searchBar->moveToLeft(0, 0);
+		result += _searchBar->height();
+		_filters->moveToRight(
+			padding.right(),
+			(result - _filters->height()) / 2);
+		if (!_searchStatus->isHidden()) {
+			_searchStatus->resizeToWidth(available);
+			_searchStatus->moveToLeft(padding.left(), result);
+			result += _searchStatus->height() + padding.top();
+		}
+	}
 	if (_collectionsTabs && !_collectionsTabs->isHidden()) {
 		result += padding.top();
 		_collectionsTabs->resizeToWidth(width);
 		_collectionsTabs->move(0, result);
-		result += _collectionsTabs->height();
+		result += _collectionsTabs->height() + padding.top();
 	} else {
-		result += padding.bottom();
+		result += _searchBar ? padding.top() : padding.bottom();
 	}
+	_gridTop = result;
 
 	const auto singlew = std::min(
 		((available + skipw) / _perRow) - skipw,
@@ -2177,7 +2569,7 @@ int InnerWidget::resizeGetHeight(int width) {
 
 	_single = QSize(singlew, singleh);
 	const auto rows = (count + _perRow - 1) / _perRow;
-	const auto rowsPerCount = rows
+	const auto rowsPerCount = (rows || _query.active() || _searchFailed)
 		? rows
 		: ((std::min(_entries->total, kPerPage) + _perRow - 1) / _perRow);
 	const auto skiph = st::giftBoxGiftSkip.y();
@@ -2280,11 +2672,22 @@ void InnerWidget::fillMenu(const Ui::Menu::MenuCallback &addAction) {
 	if (canManage || !collectionId) {
 		addAction({ .isSeparator = true });
 	}
+	fillGiftTypes(addAction);
+}
 
+void InnerWidget::fillGiftTypes(const Ui::Menu::MenuCallback &addAction) {
+	const auto canManage = _peer->canManageGifts();
+	const auto filter = _descriptor.current().filter;
+	const auto change = [=](Fn<void(Filter&)> update) {
+		auto now = _descriptor.current();
+		update(now.filter);
+		_descriptorChanges.fire(std::move(now));
+	};
 	addAction(tr::lng_peer_gifts_filter_unlimited(tr::now), [=] {
 		change([](Filter &filter) {
 			filter.skipUnlimited = !filter.skipUnlimited;
 			if (filter.skipUnlimited
+				&& filter.skipUpgradable
 				&& filter.skipLimited
 				&& filter.skipUnique) {
 				filter.skipLimited = false;
@@ -2413,6 +2816,7 @@ void InnerWidget::mousePressEvent(QMouseEvent *e) {
 	const auto collectionId = _descriptor.current().collectionId;
 	const auto &gift = (*_list)[index].gift;
 	const auto canDrag = !_addingToCollectionId
+		&& !_query.active()
 		&& !selectingGifts()
 		&& (e->modifiers() & Qt::AltModifier)
 		&& _peer->canManageGifts()
@@ -2749,9 +3153,7 @@ int InnerWidget::giftFromGlobalPos(const QPoint &p) const {
 		return -1;
 	}
 	const auto padding = st::giftBoxPadding;
-	const auto vskip = (_collectionsTabs && !_collectionsTabs->isHidden())
-		? (padding.top() + _collectionsTabs->height() + padding.top())
-		: padding.bottom();
+	const auto vskip = _gridTop;
 	const auto rowHeight = _single.height() + st::giftBoxGiftSkip.y();
 	const auto row = (l.y() >= vskip)
 		? ((l.y() - vskip) / rowHeight)
@@ -2780,9 +3182,7 @@ QPoint InnerWidget::posFromIndex(int index) const {
 		return {};
 	}
 	const auto padding = st::giftBoxPadding;
-	const auto vskip = (_collectionsTabs && !_collectionsTabs->isHidden())
-		? (padding.top() + _collectionsTabs->height() + padding.top())
-		: padding.bottom();
+	const auto vskip = _gridTop;
 	const auto available = width() - padding.left() - padding.right();
 	const auto skipw = st::giftBoxGiftSkip.x();
 	const auto skiph = st::giftBoxGiftSkip.y();
@@ -2857,6 +3257,13 @@ void InnerWidget::reorderCollections(
 }
 
 bool InnerWidget::eventHook(QEvent *e) {
+	if (_query.active()) {
+		if (e->type() == QEvent::Hide) {
+			stopSearchPage();
+		} else if (e->type() == QEvent::Show) {
+			scheduleSearch(kSearchPageDelay);
+		}
+	}
 	if (_stroke && (e->type() == QEvent::UngrabMouse
 			|| e->type() == QEvent::Hide
 			|| e->type() == QEvent::WindowDeactivate)) {

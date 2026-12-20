@@ -289,6 +289,7 @@ public:
 	void setStoriesShown(bool shown);
 
 protected:
+	void refreshContactRows();
 	virtual std::unique_ptr<PeerListRow> createRow(not_null<UserData*> user);
 	virtual void prepareViewHook() {
 	}
