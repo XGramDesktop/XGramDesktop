@@ -6966,6 +6966,89 @@ index 0000000000000000000000000000000000000000..24b63f46df43f7a5dd5a58490af0dbe4
 +        print("Account rows passed for 0...1000 other accounts in 18 cases. Text tools passed.")
 +    }
 +}
+diff --git a/build-system/xgram/HubArchiveChecks.swift b/build-system/xgram/HubArchiveChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..a4c7d3d7256a78dddabc476c34f2947c47fc45f1
+--- /dev/null
++++ b/build-system/xgram/HubArchiveChecks.swift
+@@ -0,0 +1,77 @@
++import CryptoKit
++import Foundation
++import Security
++
++@main
++struct HubArchiveChecks {
++    struct Entry: Codable, Equatable {
++        let id: Int64
++        let text: String
++    }
++
++    static func main() throws {
++        var live = Set<Int>()
++        var starts = 0
++        var usage: XGramHubAccountUsage<Int>? = XGramHubAccountUsage { id in
++            precondition(live.insert(id).inserted)
++            starts += 1
++            return { precondition(live.remove(id) != nil) }
++        }
++        usage?.accounts = [1, 2, 3]
++        usage?.showHub()
++        precondition(live.isEmpty)
++        usage?.foreground = true
++        precondition(live == [1, 2, 3])
++        usage?.openChat(2)
++        usage?.hideHub()
++        precondition(live == [2] && starts == 3)
++        usage?.foreground = false
++        precondition(live.isEmpty)
++        usage?.foreground = true
++        precondition(live == [2])
++        usage?.accounts = [1, 3]
++        precondition(live.isEmpty)
++        usage?.showHub()
++        precondition(live == [1, 3])
++        usage?.hideHub()
++        precondition(live.isEmpty)
++        usage?.showHub()
++        usage = nil
++        precondition(live.isEmpty)
++
++        let key = SymmetricKey(size: .bits256)
++        let original = Data(#"[{"id":1,"text":"до"},{"id":"unknown","data":[1,2]},{"id":9007199254740993,"text":"после"}]"#.utf8)
++        let sealed = try AES.GCM.seal(original, using: key).combined!
++        let rows = try XGramArchiveRows<Entry>.open(sealed, key: key)
++        precondition(rows.entries.map(\.id) == [1, 9007199254740993] && rows.unreadableCount == 1)
++        let updated = [rows.entries[1], Entry(id: 3, text: "новое")]
++        let next = try rows.seal(updated, key: key)
++        let reopened = try XGramArchiveRows<Entry>.open(next, key: key)
++        precondition(reopened.entries == updated && reopened.unreadableCount == 1)
++        let plain = try AES.GCM.open(AES.GCM.SealedBox(combined: next), using: key)
++        let json = try JSONSerialization.jsonObject(with: plain) as! [[String: Any]]
++        precondition(json.contains { $0["id"] as? String == "unknown" && $0["data"] as? [Int] == [1, 2] })
++        let normal = try XGramArchiveRows<Entry>().seal(updated, key: key)
++        let legacy = try JSONDecoder().decode([Entry].self, from: AES.GCM.open(AES.GCM.SealedBox(combined: normal), using: key))
++        precondition(legacy == updated)
++        var damaged = sealed
++        damaged[0] ^= 1
++        for data in [damaged, Data()] {
++            do {
++                _ = try XGramArchiveRows<Entry>.open(data, key: key)
++                preconditionFailure("Accepted unauthenticated data")
++            } catch XGramArchiveIssue.authentication {}
++        }
++        let invalid = try AES.GCM.seal(Data("unrecognized".utf8), using: key).combined!
++        do {
++            _ = try XGramArchiveRows<Entry>.open(invalid, key: key)
++            preconditionFailure("Accepted malformed archive")
++        } catch XGramArchiveIssue.format {}
++        precondition(XGramArchiveIssue.keychain(errSecItemNotFound).canContinueSeparately)
++        precondition(!XGramArchiveIssue.keychain(errSecInteractionNotAllowed).canContinueSeparately)
++        precondition(!XGramArchiveIssue.keychain(errSecNotAvailable).canContinueSeparately)
++        precondition(!XGramArchiveIssue.keychain(errSecMissingEntitlement).canContinueSeparately)
++        precondition(XGramArchiveIssue.authentication.canContinueSeparately)
++        precondition(XGramArchiveIssue.format.canContinueSeparately)
++    }
++}
 diff --git a/build-system/xgram/altstore.bazelrc b/build-system/xgram/altstore.bazelrc
 new file mode 100644
 index 0000000000000000000000000000000000000000..f79d0fa96b169329beecc9e3ee1d7c8d5099a347
@@ -7369,6 +7452,36 @@ index 0000000000000000000000000000000000000000..76417abf6faa02796aece323c6c026b3
 +                ROOT / "build-system/xgram/ChatToolChecks.swift", "-o", exe
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
+diff --git a/build-system/xgram/test_hub_archive.py b/build-system/xgram/test_hub_archive.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..633e7e52a1d2f7dceb95ed688cd6625fa35d05a0
+--- /dev/null
++++ b/build-system/xgram/test_hub_archive.py
+@@ -0,0 +1,24 @@
++from pathlib import Path
++import platform
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++@unittest.skipUnless(sys.platform == "darwin", "Requires macOS CryptoKit and Security")
++class HubArchiveTests(unittest.TestCase):
++    def test_account_lifetime_and_encrypted_archive_recovery(self):
++        with tempfile.TemporaryDirectory() as output:
++            executable = Path(output) / "HubArchiveChecks"
++            subprocess.run([
++                "xcrun", "swiftc", "-swift-version", "5", "-target", f"{platform.machine()}-apple-macosx13.0",
++                "-warnings-as-errors",
++                "submodules/ChatListUI/Sources/XGramHubAccountUsage.swift",
++                "submodules/TelegramCore/Sources/Settings/XGramArchiveStorage.swift",
++                "build-system/xgram/HubArchiveChecks.swift", "-o", executable
++            ], cwd=ROOT, check=True, timeout=120)
++            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
 diff --git a/build-system/xgram/test_range_selection.py b/build-system/xgram/test_range_selection.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..a98599e496b593ab738fa2a0fff22edc5fa1f0e7
@@ -8115,10 +8228,10 @@ index ab60a3b2be1443a836aa864ec0ac8539e939a530..82f759bf415ddd21b53fe7611cdd91cc
      // The rows' unread counters are on screen while the list is in a window: a screen pushed over it, another tab or a
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..1007b4e084b4feeb7d6a0ec7860a499860fbfe89
+index 0000000000000000000000000000000000000000..b43882cf8c19e955eaf3a8ec942fd750e4e69785
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1095 @@
+@@ -0,0 +1,1111 @@
 +import AccountContext
 +import AsyncDisplayKit
 +import ChatListFilterTabContainerNode
@@ -8349,6 +8462,8 @@ index 0000000000000000000000000000000000000000..1007b4e084b4feeb7d6a0ec7860a4998
 +    private var isLoading = true
 +    private var pagesDisposable: Disposable?
 +    private var themeDisposable: Disposable?
++    private var foregroundDisposable: Disposable?
++    private let accountUsage: XGramHubAccountUsage<AccountRecordId>
 +    private var accounts: [AccountRecordId: AccountContext] = [:]
 +    private var interactions: [AccountRecordId: ChatListNodeInteraction] = [:]
 +    private var visibleKeys: [XGramAccountHubChatKey] = []
@@ -8369,6 +8484,10 @@ index 0000000000000000000000000000000000000000..1007b4e084b4feeb7d6a0ec7860a4998
 +
 +    init(context: AccountContext) {
 +        self.accountContext = context
++        self.accountUsage = XGramHubAccountUsage { [sharedContext = context.sharedContext] id in
++            let token = sharedContext.setAccountUserInterfaceInUse(id)
++            return { token.dispose() }
++        }
 +        self.folders = ChatListFilterTabContainerNode(context: context)
 +        let presentationData = context.sharedContext.currentPresentationData.with { $0 }
 +        super.init(context: context, navigationBarPresentationData: NavigationBarPresentationData(presentationData: presentationData))
@@ -8381,6 +8500,7 @@ index 0000000000000000000000000000000000000000..1007b4e084b4feeb7d6a0ec7860a4998
 +    deinit {
 +        self.pagesDisposable?.dispose()
 +        self.themeDisposable?.dispose()
++        self.foregroundDisposable?.dispose()
 +        if let quoteObserver {
 +            NotificationCenter.default.removeObserver(quoteObserver)
 +            XGramCryptoQuotes.shared.setVisible(self, visible: false, inHub: true)
@@ -8389,6 +8509,7 @@ index 0000000000000000000000000000000000000000..1007b4e084b4feeb7d6a0ec7860a4998
 +
 +    override func viewDidAppear(_ animated: Bool) {
 +        super.viewDidAppear(animated)
++        self.accountUsage.showHub()
 +        if self.quoteObserver == nil {
 +            self.quoteObserver = NotificationCenter.default.addObserver(forName: XGramCryptoQuotes.didChange, object: nil, queue: .main) { [weak self] _ in
 +                guard let self else { return }
@@ -8404,6 +8525,7 @@ index 0000000000000000000000000000000000000000..1007b4e084b4feeb7d6a0ec7860a4998
 +
 +    override func viewDidDisappear(_ animated: Bool) {
 +        super.viewDidDisappear(animated)
++        self.accountUsage.hideHub()
 +        if let quoteObserver {
 +            NotificationCenter.default.removeObserver(quoteObserver)
 +            self.quoteObserver = nil
@@ -8490,6 +8612,11 @@ index 0000000000000000000000000000000000000000..1007b4e084b4feeb7d6a0ec7860a4998
 +            self.updateSnapshot()
 +        })
 +
++        self.foregroundDisposable = (self.accountContext.sharedContext.applicationBindings.applicationInForeground
++        |> distinctUntilChanged
++        |> deliverOnMainQueue).start(next: { [weak self] foreground in
++            self?.accountUsage.foreground = foreground
++        })
 +        let pages = combineLatest(self.accountContext.sharedContext.activeAccountContexts, self.pageSize.get())
 +        |> deliverOnMainQueue
 +        |> mapToSignal { [weak self] state, count -> Signal<(Int, [XGramAccountHubPage]), NoError> in
@@ -8585,6 +8712,7 @@ index 0000000000000000000000000000000000000000..1007b4e084b4feeb7d6a0ec7860a4998
 +        self.interactions.removeAll()
 +        self.pendingPages = nil
 +        self.accounts = Dictionary(uniqueKeysWithValues: active.map { ($0.0, $0.1) })
++        self.accountUsage.accounts = Set(self.accounts.keys)
 +        if !previous.isSubset(of: self.accounts.keys) {
 +            self.accountOptions.removeAll { self.accounts[$0.id] == nil }
 +            if let filteredAccount = self.filteredAccount, self.accounts[filteredAccount] == nil {
@@ -9131,6 +9259,7 @@ index 0000000000000000000000000000000000000000..1007b4e084b4feeb7d6a0ec7860a4998
 +            self.updateSelection(self.selection.symmetricDifference([key]))
 +        } else if let peer = row.item.renderedPeer.peer, let navigationController = self.navigationController as? NavigationController {
 +            self.searchBar.resignFirstResponder()
++            self.accountUsage.openChat(key.accountId)
 +            owner.sharedContext.navigateToChatController(NavigateToChatControllerParams(
 +                navigationController: navigationController,
 +                context: owner,
@@ -9821,6 +9950,70 @@ index 0000000000000000000000000000000000000000..836e17e8dd441b088b845ea5f03d7efb
 +    private func scheduleRefresh(after delay: TimeInterval) {
 +        self.timer = Timer.scheduledTimer(withTimeInterval: max(delay, 1), repeats: false) { [weak self] _ in
 +            self?.refresh()
++        }
++    }
++}
+diff --git a/submodules/ChatListUI/Sources/XGramHubAccountUsage.swift b/submodules/ChatListUI/Sources/XGramHubAccountUsage.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..a445866583efe0c5c29778ef395ead6798d19140
+--- /dev/null
++++ b/submodules/ChatListUI/Sources/XGramHubAccountUsage.swift
+@@ -0,0 +1,58 @@
++/// Keep the visible Hub accounts connected. When a chat covers the Hub, the
++/// selected account still has UI on screen until the user navigates back.
++final class XGramHubAccountUsage<Id: Hashable> {
++    private let acquire: (Id) -> (() -> Void)
++    private var release: [Id: () -> Void] = [:]
++    private var visible = false
++    private var chat: Id?
++    var foreground = false { didSet { self.update() } }
++    var accounts: Set<Id> = [] {
++        didSet {
++            if let chat = self.chat, !self.accounts.contains(chat) {
++                self.chat = nil
++            }
++            self.update()
++        }
++    }
++
++    init(acquire: @escaping (Id) -> (() -> Void)) {
++        self.acquire = acquire
++    }
++
++    deinit {
++        for end in self.release.values { end() }
++    }
++
++    func showHub() {
++        self.visible = true
++        self.chat = nil
++        self.update()
++    }
++
++    func openChat(_ id: Id) {
++        self.chat = id
++        self.update()
++    }
++
++    func hideHub() {
++        self.visible = false
++        self.update()
++    }
++
++    private func update() {
++        var needed = Set<Id>()
++        if self.foreground {
++            if self.visible {
++                needed = self.accounts
++            } else if let chat = self.chat, self.accounts.contains(chat) {
++                needed.insert(chat)
++            }
++        }
++        for id in Set(self.release.keys).subtracting(needed) {
++            self.release.removeValue(forKey: id)?()
++        }
++        for id in needed where self.release[id] == nil {
++            self.release[id] = self.acquire(id)
 +        }
 +    }
 +}
@@ -12535,16 +12728,17 @@ index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..58518394807deb13449031e339a41c4b9d3f05eb
+index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e9d1bd664
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,386 @@
 +import AccountContext
 +import AlertUI
 +import Display
 +import Foundation
 +import ItemListUI
 +import PresentationDataUtils
++import Security
 +import SwiftSignalKit
 +import TelegramCore
 +import TelegramPresentationData
@@ -12747,9 +12941,33 @@ index 0000000000000000000000000000000000000000..58518394807deb13449031e339a41c4b
 +    return controller
 +}
 +
++private func xgramArchiveIssueText(_ issue: XGramArchiveIssue, ru: Bool) -> String {
++    switch issue {
++    case .keychain(errSecInteractionNotAllowed):
++        return ru ? "iOS временно ограничила доступ к ключу. Разблокируйте устройство и повторите попытку." : "iOS restricted access to the key. Unlock the device and try again."
++    case .keychain(errSecItemNotFound):
++        return ru ? "Ключ прежнего архива не найден. Данные сохранены. Новые сообщения будут записываться отдельно." : "The previous archive key was not found. Its data is preserved. New messages will be saved separately."
++    case let .keychain(code):
++        return ru ? "Не удалось получить ключ из связки ключей iOS (код \(code))." : "Could not read the archive key from Keychain (code \(code))."
++    case .invalidKey:
++        return ru ? "Ключ одной из частей архива имеет неверный формат. Данные сохранены." : "An archive key has an invalid format. The data is preserved."
++    case .authentication:
++        return ru ? "Не удалось проверить целостность части архива. Зашифрованные данные сохранены." : "Part of the archive could not be authenticated. The encrypted data is preserved."
++    case .format:
++        return ru ? "Часть архива имеет неизвестный формат. Данные сохранены." : "Part of the archive has an unrecognized format. Its data is preserved."
++    case let .unsupportedEntries(count):
++        return ru ? "Не удалось прочитать некоторые записи (\(count)). Они сохранены." : "Some entries (\(count)) are unreadable and have been preserved."
++    case let .writeKeychain(code):
++        return ru ? "При последней записи связка ключей iOS вернула ошибку (код \(code))." : "The last save failed with a Keychain error (code \(code))."
++    case .write:
++        return ru ? "Не удалось сохранить последние сообщения. Предыдущие записи сохранены." : "Could not save the latest messages. Earlier entries are preserved."
++    }
++}
++
 +private enum XGramArchiveBrowserAction {
 +    case search(String)
 +    case finishSearch
++    case retry
 +    case clear
 +    case open(XGramArchivedMessage)
 +}
@@ -12789,6 +13007,8 @@ index 0000000000000000000000000000000000000000..58518394807deb13449031e339a41c4b
 +            )
 +        } else if self.stableId == "archiveHeader" {
 +            return ItemListSectionHeaderItem(presentationData: presentationData, text: self.title, multiline: true, sectionId: self.section)
++        } else if self.stableId == "retry" {
++            return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: self.title, kind: .generic, alignment: .natural, sectionId: self.section, style: .blocks, action: { run(.retry) })
 +        } else if self.stableId == "clear" {
 +            return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: self.title, kind: .destructive, alignment: .natural, sectionId: self.section, style: .blocks, action: { run(.clear) })
 +        } else if self.stableId == "query" {
@@ -12808,6 +13028,7 @@ index 0000000000000000000000000000000000000000..58518394807deb13449031e339a41c4b
 +    weak var owner: ItemListController?
 +    let query = ValuePromise<String>("", ignoreRepeated: true)
 +    let tab = ValuePromise<Int>(peerId == nil ? 0 : 1, ignoreRepeated: true)
++    let refresh = ValuePromise<Bool>(true, ignoreRepeated: false)
 +    var clearVisible: (() -> Void)?
 +    let run: (XGramArchiveBrowserAction) -> Void = { action in
 +        switch action {
@@ -12815,6 +13036,8 @@ index 0000000000000000000000000000000000000000..58518394807deb13449031e339a41c4b
 +            query.set(value)
 +        case .finishSearch:
 +            owner?.view.endEditing(true)
++        case .retry:
++            refresh.set(true)
 +        case .clear:
 +            clearVisible?()
 +        case let .open(message):
@@ -12822,7 +13045,9 @@ index 0000000000000000000000000000000000000000..58518394807deb13449031e339a41c4b
 +            owner?.push(xgramArchiveMessageController(context: context, message: message))
 +        }
 +    }
-+    let signal = combineLatest(context.sharedContext.presentationData, context.account.xgramMessageArchive, tab.get(), query.get())
++    let archiveSignal = refresh.get()
++    |> mapToSignal { _ in context.account.xgramMessageArchive }
++    let signal = combineLatest(context.sharedContext.presentationData, archiveSignal, tab.get(), query.get())
 +    |> deliverOnMainQueue
 +    |> map { presentation, archive, index, search -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let data = ItemListPresentationData(presentation)
@@ -12845,8 +13070,10 @@ index 0000000000000000000000000000000000000000..58518394807deb13449031e339a41c4b
 +            XGramArchiveBrowserEntry(section: 0, position: 0, stableId: "query", title: ru ? "Текст, чат, автор или файл" : "Text, chat, author or file", subtitle: search)
 +        ]
 +        let summary: String
-+        if archive.entries == nil {
-+            summary = ru ? "Ключ архива недоступен. Разблокируйте устройство и откройте архив снова." : "The archive key is unavailable. Unlock the device and reopen the archive."
++        if let issue = archive.issue {
++            let warning = xgramArchiveIssueText(issue, ru: ru)
++            summary = matches.isEmpty ? warning : (ru ? "Записей — \(matches.count)  ·  Вложения — \(size)\n" : "Records — \(matches.count)  ·  Attachments — \(size)\n") + warning
++            entries.append(XGramArchiveBrowserEntry(section: 0, position: 1, stableId: "retry", title: ru ? "Обновить архив" : "Refresh archive"))
 +        } else if matches.isEmpty {
 +            if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 +                summary = ru ? "Здесь пока нет сохранённых сообщений." : "No messages saved here yet."
@@ -12857,9 +13084,9 @@ index 0000000000000000000000000000000000000000..58518394807deb13449031e339a41c4b
 +            summary = ru ? "Записей — \(matches.count)  ·  Вложения — \(size)" : "Records — \(matches.count)  ·  Attachments — \(size)"
 +        }
 +        if !matches.isEmpty {
-+            entries.append(XGramArchiveBrowserEntry(section: 0, position: 1, stableId: "clear", title: ru ? "Очистить (\(matches.count))" : "Clear (\(matches.count))"))
++            entries.append(XGramArchiveBrowserEntry(section: 0, position: 2, stableId: "clear", title: ru ? "Очистить (\(matches.count))" : "Clear (\(matches.count))"))
 +        }
-+        entries.append(XGramArchiveBrowserEntry(section: 0, position: 2, stableId: "summary", title: summary))
++        entries.append(XGramArchiveBrowserEntry(section: 0, position: 3, stableId: "summary", title: summary))
 +        let formatter = DateFormatter()
 +        formatter.locale = Locale(identifier: presentation.strings.baseLanguageCode)
 +        formatter.dateStyle = .short
@@ -14243,6 +14470,91 @@ index 0000000000000000000000000000000000000000..e1a1d7bd875c0b5b104c99eb7affe30e
 +            || author?.localizedStandardContains(term) == true || fileName?.localizedStandardContains(term) == true
 +    }
 +}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramArchiveStorage.swift b/submodules/TelegramCore/Sources/Settings/XGramArchiveStorage.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..7775d106b94f86c18d4d3f07ae9d6d68d459df1a
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramArchiveStorage.swift
+@@ -0,0 +1,79 @@
++import CryptoKit
++import Foundation
++import Security
++
++public enum XGramArchiveIssue: Error, Equatable {
++    case keychain(Int32)
++    case invalidKey
++    case authentication
++    case format
++    case unsupportedEntries(Int)
++    case write
++    case writeKeychain(Int32)
++
++    // A temporary Keychain failure must never rotate a key or create an empty archive.
++    var canContinueSeparately: Bool {
++        switch self {
++        case let .keychain(status):
++            return status == errSecItemNotFound
++        case .invalidKey, .authentication, .format:
++            return true
++        case .unsupportedEntries, .write, .writeKeychain:
++            return false
++        }
++    }
++}
++
++/// Keep the v1 JSON array inside AES-GCM. Only attempt row recovery after the
++/// whole ciphertext authenticates. Preserve unknown rows when editing known ones.
++struct XGramArchiveRows<Entry: Codable> {
++    private(set) var entries: [Entry] = []
++    private var unknown: [Data] = []
++
++    var unreadableCount: Int { self.unknown.count }
++
++    static func open(_ ciphertext: Data, key: SymmetricKey) throws -> Self {
++        guard let box = try? AES.GCM.SealedBox(combined: ciphertext),
++              let data = try? AES.GCM.open(box, using: key) else {
++            throw XGramArchiveIssue.authentication
++        }
++        let decoder = JSONDecoder()
++        var result = Self()
++        if let entries = try? decoder.decode([Entry].self, from: data) {
++            result.entries = entries
++            return result
++        }
++        guard let rows = try? JSONSerialization.jsonObject(with: data) as? [Any] else {
++            throw XGramArchiveIssue.format
++        }
++        for row in rows {
++            guard let raw = try? JSONSerialization.data(withJSONObject: row, options: [.fragmentsAllowed]) else {
++                throw XGramArchiveIssue.format
++            }
++            if let entry = try? decoder.decode(Entry.self, from: raw) {
++                result.entries.append(entry)
++            } else {
++                result.unknown.append(raw)
++            }
++        }
++        guard !result.entries.isEmpty else { throw XGramArchiveIssue.format }
++        return result
++    }
++
++    func seal(_ entries: [Entry], key: SymmetricKey) throws -> Data {
++        var data = try JSONEncoder().encode(entries)
++        if !self.unknown.isEmpty {
++            // Append opaque elements without converting any known Int64 ids via Double.
++            data.removeLast()
++            for row in self.unknown {
++                if data.count > 1 { data.append(0x2c) }
++                data.append(row)
++            }
++            data.append(0x5d)
++        }
++        guard let ciphertext = try AES.GCM.seal(data, using: key).combined else {
++            throw XGramArchiveIssue.write
++        }
++        return ciphertext
++    }
++}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift b/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8e9729269
@@ -14439,10 +14751,10 @@ index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..caf03077edb21f1bce4c09288752dcd9d03c0750
+index 0000000000000000000000000000000000000000..4b648e4ed79fc4bdc1f6a05803eb1380fe5074d7
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
-@@ -0,0 +1,914 @@
+@@ -0,0 +1,1046 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -14451,6 +14763,8 @@ index 0000000000000000000000000000000000000000..caf03077edb21f1bce4c09288752dcd9
 +
 +private let xgramArchiveSettingsKey = ValueBoxKey("xgram.messageArchive.settings")
 +private let xgramArchivePayloadKey = ValueBoxKey("xgram.messageArchive.payload.v1")
++private let xgramArchiveIndexKey = ValueBoxKey("xgram.messageArchive.continuations.v1")
++private let xgramArchiveWriteIssueKey = ValueBoxKey("xgram.messageArchive.writeIssue.v1")
 +private let xgramArchiveKeychainService = "XGram.LocalMessageArchive.v1"
 +
 +/// A local copy of content available at deletion, edit or view-once expiry.
@@ -14559,10 +14873,17 @@ index 0000000000000000000000000000000000000000..caf03077edb21f1bce4c09288752dcd9
 +    }
 +}
 +
-+/// Settings and archive contents from the account's own Postbox. A missing `entries` means its key is unavailable.
++/// A damaged or inaccessible part must not hide the rest of the account's archive.
 +public struct XGramMessageArchiveView {
 +    public let settings: XGramMessageArchiveSettings
 +    public let entries: [XGramArchivedMessage]?
++    public let issue: XGramArchiveIssue?
++
++    init(settings: XGramMessageArchiveSettings, entries: [XGramArchivedMessage]?, issue: XGramArchiveIssue? = nil) {
++        self.settings = settings
++        self.entries = entries
++        self.issue = issue
++    }
 +
 +    public func deletedMessages(peerId: EnginePeer.Id, threadId: Int64?) -> [XGramArchivedMessage] {
 +        guard self.settings.archiveDeleted, let entries = self.entries else { return [] }
@@ -14959,55 +15280,123 @@ index 0000000000000000000000000000000000000000..caf03077edb21f1bce4c09288752dcd9
 +    return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: xgramArchiveKeychainService, kSecAttrAccount as String: id]
 +}
 +
-+private func xgramArchiveKey(_ id: String) -> SymmetricKey? {
++private func xgramArchiveKey(_ id: String) throws -> SymmetricKey {
 +    var query = xgramArchiveKeychainQuery(id)
 +    query[kSecReturnData as String] = true
 +    query[kSecMatchLimit as String] = kSecMatchLimitOne
 +    var result: CFTypeRef?
-+    guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-+          let data = result as? Data, data.count == 32 else {
-+        return nil
-+    }
++    let status = SecItemCopyMatching(query as CFDictionary, &result)
++    guard status == errSecSuccess else { throw XGramArchiveIssue.keychain(status) }
++    guard let data = result as? Data, data.count == 32 else { throw XGramArchiveIssue.invalidKey }
 +    return SymmetricKey(data: data)
 +}
 +
-+private func decodeXGramArchive(_ payload: XGramArchivePayload, key: SymmetricKey) -> [XGramArchivedMessage]? {
-+    guard let box = try? AES.GCM.SealedBox(combined: payload.ciphertext),
-+          let plaintext = try? AES.GCM.open(box, using: key) else {
++// The original v1 slot remains in place. Only a successful capture after a
++// persistent failure adds another independently encrypted slot to this account.
++private struct XGramArchiveIndex {
++    var ids: [UUID] = []
++
++    init?(_ record: PreferencesEntry?) {
++        if let record {
++            guard let ids = try? JSONDecoder().decode([UUID].self, from: record.data),
++                  Set(ids).count == ids.count else { return nil }
++            self.ids = ids
++        }
++    }
++
++    var slots: [ValueBoxKey] {
++        return [xgramArchivePayloadKey] + self.ids.map { ValueBoxKey("xgram.messageArchive.payload.v1.\($0.uuidString)") }
++    }
++}
++
++private struct XGramArchivePart {
++    let slot: ValueBoxKey
++    let keyId: String
++    let key: SymmetricKey
++    let rows: XGramArchiveRows<XGramArchivedMessage>
++    let legacyIds: [String]
++
++    init(slot: ValueBoxKey, record: PreferencesEntry) throws {
++        guard let payload = record.get(XGramArchivePayload.self), UUID(uuidString: payload.keyId) != nil else {
++            throw XGramArchiveIssue.format
++        }
++        let key = try xgramArchiveKey(payload.keyId)
++        self.slot = slot
++        self.keyId = payload.keyId
++        self.key = key
++        self.rows = try XGramArchiveRows.open(payload.ciphertext, key: key)
++        self.legacyIds = payload.attachmentIds ?? []
++    }
++
++    init(newSlot slot: ValueBoxKey) throws {
++        let id = UUID().uuidString
++        let key = SymmetricKey(size: .bits256)
++        var attributes = xgramArchiveKeychainQuery(id)
++        attributes[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
++        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
++        let status = SecItemAdd(attributes as CFDictionary, nil)
++        guard status == errSecSuccess else { throw XGramArchiveIssue.keychain(status) }
++        self.slot = slot
++        self.keyId = id
++        self.key = key
++        self.rows = XGramArchiveRows()
++        self.legacyIds = []
++    }
++
++    static func containing(_ id: UUID, transaction: Transaction) -> XGramArchivePart? {
++        guard let index = XGramArchiveIndex(transaction.getPreferencesEntry(key: xgramArchiveIndexKey)) else { return nil }
++        for slot in index.slots.reversed() {
++            if let record = transaction.getPreferencesEntry(key: slot),
++               let part = try? XGramArchivePart(slot: slot, record: record),
++               part.rows.entries.contains(where: { $0.id == id }) {
++                return part
++            }
++        }
 +        return nil
 +    }
-+    return try? JSONDecoder().decode([XGramArchivedMessage].self, from: plaintext)
++}
++
++private func xgramArchiveWriteFailed(_ error: Error, transaction: Transaction) {
++    // Store only the status, never a message, key, or decrypted payload.
++    let code: Int32
++    if let issue = error as? XGramArchiveIssue, case let .keychain(status) = issue {
++        code = status
++    } else {
++        code = 0
++    }
++    transaction.setPreferencesEntry(key: xgramArchiveWriteIssueKey, value: PreferencesEntry(data: Data(String(code).utf8)))
 +}
 +
 +func storeXGramArchiveEntries(_ captures: [XGramArchiveCapture], transaction: Transaction) {
-+    guard !captures.isEmpty else {
++    guard !captures.isEmpty, var index = XGramArchiveIndex(transaction.getPreferencesEntry(key: xgramArchiveIndexKey)),
++          let slot = index.slots.last else { return }
++
++    let part: XGramArchivePart
++    var continuation: PreferencesEntry?
++    var created = false
++    do {
++        if let existing = transaction.getPreferencesEntry(key: slot) {
++            do {
++                part = try XGramArchivePart(slot: slot, record: existing)
++            } catch let issue as XGramArchiveIssue where issue.canContinueSeparately {
++                index.ids.append(UUID())
++                continuation = PreferencesEntry(data: try JSONEncoder().encode(index.ids))
++                guard let next = index.slots.last, transaction.getPreferencesEntry(key: next) == nil else { return }
++                part = try XGramArchivePart(newSlot: next)
++                created = true
++            }
++        } else {
++            part = try XGramArchivePart(newSlot: slot)
++            created = true
++        }
++    } catch {
++        xgramArchiveWriteFailed(error, transaction: transaction)
 +        return
 +    }
 +
-+    let existing = transaction.getPreferencesEntry(key: xgramArchivePayloadKey)
-+    let keyId: String
-+    let key: SymmetricKey
-+    let previous: [XGramArchivedMessage]
-+    if let existing {
-+        guard let payload = existing.get(XGramArchivePayload.self), let storedKey = xgramArchiveKey(payload.keyId),
-+              let decoded = decodeXGramArchive(payload, key: storedKey) else {
-+            return
-+        }
-+        keyId = payload.keyId
-+        key = storedKey
-+        previous = decoded
-+    } else {
-+        keyId = UUID().uuidString
-+        key = SymmetricKey(size: .bits256)
-+        var attributes = xgramArchiveKeychainQuery(keyId)
-+        attributes[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
-+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-+        guard SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess else {
-+            return
-+        }
-+        previous = []
-+    }
-+
++    let keyId = part.keyId
++    let key = part.key
++    let previous = part.rows.entries
 +    var entries = previous
 +    var deleted = [EngineMessage.Id: Int]()
 +    var edited = [EngineMessage.Id: Int]()
@@ -15059,8 +15448,21 @@ index 0000000000000000000000000000000000000000..caf03077edb21f1bce4c09288752dcd9
 +            entries.append(message)
 +        }
 +    }
-+    guard entries != previous else { return }
-+    writeXGramArchiveEntries(entries, previous: previous, files: files, directory: directory, keyId: keyId, key: key, transaction: transaction)
++    guard entries != previous,
++          let commit = prepareXGramArchiveWrite(entries, part: part, files: files, directory: directory) else {
++        if created {
++            let _ = SecItemDelete(xgramArchiveKeychainQuery(keyId) as CFDictionary)
++        }
++        if entries != previous { xgramArchiveWriteFailed(XGramArchiveIssue.write, transaction: transaction) }
++        return
++    }
++    commit(transaction)
++    if let continuation {
++        transaction.setPreferencesEntry(key: xgramArchiveIndexKey, value: continuation)
++    }
++    if transaction.getPreferencesEntry(key: xgramArchiveWriteIssueKey) != nil {
++        transaction.setPreferencesEntry(key: xgramArchiveWriteIssueKey, value: nil)
++    }
 +}
 +
 +private func xgramArchiveCanComplete(_ download: XGramArchiveAttachmentDownload, entry: XGramArchivedMessage, settings: XGramMessageArchiveSettings) -> Bool {
@@ -15075,23 +15477,21 @@ index 0000000000000000000000000000000000000000..caf03077edb21f1bce4c09288752dcd9
 +
 +func xgramArchiveBeginTransfer(_ download: XGramArchiveAttachmentDownload, transaction: Transaction) -> XGramArchiveBlob? {
 +    let settings = activeXGramMessageArchiveSettings(transaction: transaction)
-+    guard let payload = transaction.getPreferencesEntry(key: xgramArchivePayloadKey)?.get(XGramArchivePayload.self),
-+          let key = xgramArchiveKey(payload.keyId), let entries = decodeXGramArchive(payload, key: key),
-+          entries.contains(where: { xgramArchiveCanComplete(download, entry: $0, settings: settings) }) else { return nil }
-+    let directory = XGramArchiveBlob.directory(mediaPath: download.mediaPath, keyId: payload.keyId)
-+    return try? XGramArchiveBlob(directory: directory, messageId: download.archiveId, size: download.attachment.byteCount, key: key)
++    guard let part = XGramArchivePart.containing(download.archiveId, transaction: transaction),
++          part.rows.entries.contains(where: { xgramArchiveCanComplete(download, entry: $0, settings: settings) }) else { return nil }
++    let directory = XGramArchiveBlob.directory(mediaPath: download.mediaPath, keyId: part.keyId)
++    return try? XGramArchiveBlob(directory: directory, messageId: download.archiveId, size: download.attachment.byteCount, key: part.key)
 +}
 +
 +func storeXGramArchiveDownloadedAttachment(_ download: XGramArchiveAttachmentDownload, file: XGramArchiveBlob, transaction: Transaction) {
 +    let settings = activeXGramMessageArchiveSettings(transaction: transaction)
 +    guard file.finished, file.messageId == download.archiveId, file.size == download.attachment.byteCount,
-+          let payload = transaction.getPreferencesEntry(key: xgramArchivePayloadKey)?.get(XGramArchivePayload.self),
-+          file.directory == XGramArchiveBlob.directory(mediaPath: download.mediaPath, keyId: payload.keyId),
-+          let key = xgramArchiveKey(payload.keyId),
-+          let oldEntries = decodeXGramArchive(payload, key: key),
-+          let index = oldEntries.firstIndex(where: { xgramArchiveCanComplete(download, entry: $0, settings: settings) }) else {
++          let part = XGramArchivePart.containing(download.archiveId, transaction: transaction),
++          file.directory == XGramArchiveBlob.directory(mediaPath: download.mediaPath, keyId: part.keyId),
++          let index = part.rows.entries.firstIndex(where: { xgramArchiveCanComplete(download, entry: $0, settings: settings) }) else {
 +        return
 +    }
++    let oldEntries = part.rows.entries
 +    var entries = oldEntries
 +    var attachment = download.attachment
 +    attachment.blobId = file.fileId
@@ -15100,102 +15500,142 @@ index 0000000000000000000000000000000000000000..caf03077edb21f1bce4c09288752dcd9
 +        attachment.poster = XGramArchivedMessage.Attachment.Poster(id: id, size: preview.byteCount, stripped: preview.mimeType == "image/x-telegram-stripped")
 +    }
 +    entries[index] = entries[index].withAttachment(attachment)
-+    writeXGramArchiveEntries(entries, previous: oldEntries, files: [file], directory: file.directory, keyId: payload.keyId, key: key, transaction: transaction)
++    prepareXGramArchiveWrite(entries, part: part, files: [file], directory: file.directory)?(transaction)
 +}
 +
-+@discardableResult
-+private func writeXGramArchiveEntries(
-+    _ entries: [XGramArchivedMessage], previous: [XGramArchivedMessage], files: [XGramArchiveBlob], directory: URL?,
-+    keyId: String, key: SymmetricKey, transaction: Transaction
-+) -> Bool {
++// Prepare all encrypted replacements before applying a multi-part removal.
++private func prepareXGramArchiveWrite(
++    _ entries: [XGramArchivedMessage], part: XGramArchivePart, files: [XGramArchiveBlob], directory: URL?
++) -> ((Transaction) -> Void)? {
 +    var retained = Set(entries.compactMap { $0.attachment?.blobId })
 +    retained.formUnion(entries.compactMap { $0.attachment?.poster?.id })
-+    let legacy = Set(entries.filter { $0.attachment?.blobId == nil && ($0.attachment?.byteCount ?? 0) > 0 }.map(\.id.uuidString))
-+    guard let plaintext = try? JSONEncoder().encode(entries), let sealed = try? AES.GCM.seal(plaintext, using: key),
-+          let ciphertext = sealed.combined,
-+          let record = PreferencesEntry(XGramArchivePayload(keyId: keyId, ciphertext: ciphertext, attachmentIds: legacy.sorted())) else {
-+        return false
++    var legacy = Set(entries.filter { $0.attachment?.blobId == nil && ($0.attachment?.byteCount ?? 0) > 0 }.map(\.id.uuidString))
++    if part.rows.unreadableCount != 0 {
++        legacy.formUnion(Set(part.legacyIds).subtracting(part.rows.entries.map(\.id.uuidString)))
 +    }
-+    for entry in previous {
-+        guard let attachment = entry.attachment, attachment.byteCount > 0 else { continue }
-+        if let directory, let poster = attachment.poster, !retained.contains(poster.id) {
-+            let url = XGramArchiveBlob.url(in: directory, fileId: poster.id)
-+            transaction.afterCommit { try? FileManager.default.removeItem(at: url) }
-+        }
-+        if let fileId = attachment.blobId {
-+            if let directory, !retained.contains(fileId) {
-+                let url = XGramArchiveBlob.url(in: directory, fileId: fileId)
++    guard let ciphertext = try? part.rows.seal(entries, key: part.key),
++          let record = PreferencesEntry(XGramArchivePayload(keyId: part.keyId, ciphertext: ciphertext, attachmentIds: legacy.sorted())) else {
++        return nil
++    }
++    return { transaction in
++        for entry in part.rows.entries {
++            guard let attachment = entry.attachment, attachment.byteCount > 0 else { continue }
++            if let directory, let poster = attachment.poster, !retained.contains(poster.id) {
++                let url = XGramArchiveBlob.url(in: directory, fileId: poster.id)
 +                transaction.afterCommit { try? FileManager.default.removeItem(at: url) }
 +            }
-+        } else if !legacy.contains(entry.id.uuidString) {
-+            transaction.setPreferencesEntry(key: xgramArchiveAttachmentKey(entry.id.uuidString), value: nil)
++            if let fileId = attachment.blobId {
++                if let directory, !retained.contains(fileId) {
++                    let url = XGramArchiveBlob.url(in: directory, fileId: fileId)
++                    transaction.afterCommit { try? FileManager.default.removeItem(at: url) }
++                }
++            } else if !legacy.contains(entry.id.uuidString) {
++                transaction.setPreferencesEntry(key: xgramArchiveAttachmentKey(entry.id.uuidString), value: nil)
++            }
++        }
++        transaction.setPreferencesEntry(key: part.slot, value: record)
++        for file in files where retained.contains(file.fileId) {
++            transaction.afterCommit { file.persist() }
 +        }
 +    }
-+    transaction.setPreferencesEntry(key: xgramArchivePayloadKey, value: record)
-+    for file in files where retained.contains(file.fileId) {
-+        transaction.afterCommit { file.persist() }
-+    }
-+    return true
 +}
 +
 +func observeXGramMessageArchive(postbox: Postbox) -> Signal<XGramMessageArchiveView, NoError> {
-+    return postbox.preferencesView(keys: [xgramArchiveSettingsKey, xgramArchivePayloadKey])
-+    |> map { view in
-+        let settings = view.values[xgramArchiveSettingsKey]?.get(XGramMessageArchiveSettings.self) ?? XGramMessageArchiveSettings()
-+        if let stored = view.values[xgramArchivePayloadKey] {
-+            let entries = stored.get(XGramArchivePayload.self).flatMap { payload in
-+                return xgramArchiveKey(payload.keyId).flatMap { decodeXGramArchive(payload, key: $0) }
++    return postbox.preferencesView(keys: [xgramArchiveIndexKey])
++    |> mapToSignal { indexView -> Signal<XGramMessageArchiveView, NoError> in
++        let index = XGramArchiveIndex(indexView.values[xgramArchiveIndexKey])
++        let slots = index?.slots ?? [xgramArchivePayloadKey]
++        return postbox.preferencesView(keys: slots + [xgramArchiveSettingsKey, xgramArchiveWriteIssueKey])
++        |> map { view -> XGramMessageArchiveView in
++            let settings = view.values[xgramArchiveSettingsKey]?.get(XGramMessageArchiveSettings.self) ?? XGramMessageArchiveSettings()
++            var entries: [XGramArchivedMessage] = []
++            var issue: XGramArchiveIssue? = index == nil ? .format : nil
++            var unreadable = 0
++            for slot in slots {
++                guard let record = view.values[slot] else { continue }
++                do {
++                    let part = try XGramArchivePart(slot: slot, record: record)
++                    entries.append(contentsOf: part.rows.entries)
++                    unreadable += part.rows.unreadableCount
++                } catch {
++                    issue = (error as? XGramArchiveIssue) ?? .format
++                }
 +            }
-+            return XGramMessageArchiveView(settings: settings, entries: entries)
++            if issue == nil && unreadable > 0 {
++                issue = .unsupportedEntries(unreadable)
++            }
++            if let record = view.values[xgramArchiveWriteIssueKey],
++               let code = Int32(String(decoding: record.data, as: UTF8.self)) {
++                if code == 0 {
++                    issue = .write
++                } else if issue != .keychain(code) {
++                    issue = .writeKeychain(code)
++                }
++            }
++            return XGramMessageArchiveView(settings: settings, entries: entries.isEmpty && issue != nil ? nil : entries, issue: issue)
 +        }
-+        return XGramMessageArchiveView(settings: settings, entries: [])
 +    }
 +}
 +
-+/// Remove the exact selection the user confirmed, without clearing newer arrivals or other topics.
-+func removeXGramArchiveSelection(postbox: Postbox, ids: Set<UUID>) -> Signal<Bool, NoError> {
-+    return postbox.transaction { transaction -> (Bool, String?) in
-+        guard !ids.isEmpty, let stored = transaction.getPreferencesEntry(key: xgramArchivePayloadKey) else { return (true, nil) }
-+        guard let payload = stored.get(XGramArchivePayload.self), let key = xgramArchiveKey(payload.keyId),
-+              let previous = decodeXGramArchive(payload, key: key) else { return (false, nil) }
-+        let kept = previous.filter { !ids.contains($0.id) }
-+        guard kept.count != previous.count else { return (true, nil) }
-+        let directory = XGramArchiveBlob.directory(mediaPath: postbox.mediaBox.basePath, keyId: payload.keyId)
-+        if kept.isEmpty {
-+            transaction.afterCommit { try? FileManager.default.removeItem(at: directory) }
-+            for id in payload.attachmentIds ?? [] {
-+                transaction.setPreferencesEntry(key: xgramArchiveAttachmentKey(id), value: nil)
-+            }
-+            transaction.setPreferencesEntry(key: xgramArchivePayloadKey, value: nil)
-+            return (true, payload.keyId)
++private func removeXGramArchivePart(_ slot: ValueBoxKey, payload: XGramArchivePayload?, mediaPath: String, transaction: Transaction) {
++    if let payload, UUID(uuidString: payload.keyId) != nil {
++        let directory = XGramArchiveBlob.directory(mediaPath: mediaPath, keyId: payload.keyId)
++        transaction.afterCommit {
++            try? FileManager.default.removeItem(at: directory)
++            let _ = SecItemDelete(xgramArchiveKeychainQuery(payload.keyId) as CFDictionary)
 +        }
-+        return (writeXGramArchiveEntries(kept, previous: previous, files: [], directory: directory, keyId: payload.keyId, key: key, transaction: transaction), nil)
++        for id in payload.attachmentIds ?? [] {
++            transaction.setPreferencesEntry(key: xgramArchiveAttachmentKey(id), value: nil)
++        }
 +    }
-+    |> map { success, removedKey in
-+        if let removedKey {
-+            let _ = SecItemDelete(xgramArchiveKeychainQuery(removedKey) as CFDictionary)
++    transaction.setPreferencesEntry(key: slot, value: nil)
++}
++
++/// Remove only the confirmed ids. Preserve inaccessible parts, unrelated topics and new arrivals.
++func removeXGramArchiveSelection(postbox: Postbox, ids: Set<UUID>) -> Signal<Bool, NoError> {
++    return postbox.transaction { transaction -> Bool in
++        guard !ids.isEmpty else { return true }
++        guard let index = XGramArchiveIndex(transaction.getPreferencesEntry(key: xgramArchiveIndexKey)) else { return false }
++        let mediaPath = postbox.mediaBox.basePath
++        var pending = ids
++        var changes: [(Transaction) -> Void] = []
++        var inaccessible = false
++        for slot in index.slots {
++            guard let record = transaction.getPreferencesEntry(key: slot) else { continue }
++            guard let part = try? XGramArchivePart(slot: slot, record: record) else {
++                inaccessible = true
++                continue
++            }
++            let previous = part.rows.entries
++            let kept = previous.filter { !ids.contains($0.id) }
++            guard kept.count != previous.count else { continue }
++            pending.subtract(previous.map(\.id))
++            if kept.isEmpty && part.rows.unreadableCount == 0 {
++                let payload = record.get(XGramArchivePayload.self)
++                changes.append { transaction in
++                    removeXGramArchivePart(slot, payload: payload, mediaPath: mediaPath, transaction: transaction)
++                }
++            } else {
++                let directory = XGramArchiveBlob.directory(mediaPath: mediaPath, keyId: part.keyId)
++                guard let change = prepareXGramArchiveWrite(kept, part: part, files: [], directory: directory) else { return false }
++                changes.append(change)
++            }
 +        }
-+        return success
++        guard !inaccessible || pending.isEmpty else { return false }
++        for change in changes { change(transaction) }
++        return true
 +    }
 +}
 +
 +func removeXGramMessageArchive(postbox: Postbox) -> Signal<Void, NoError> {
-+    return postbox.transaction { transaction -> String? in
-+        let payload = transaction.getPreferencesEntry(key: xgramArchivePayloadKey)?.get(XGramArchivePayload.self)
-+        if let payload {
-+            let directory = XGramArchiveBlob.directory(mediaPath: postbox.mediaBox.basePath, keyId: payload.keyId)
-+            transaction.afterCommit { try? FileManager.default.removeItem(at: directory) }
++    return postbox.transaction { transaction -> Void in
++        guard let index = XGramArchiveIndex(transaction.getPreferencesEntry(key: xgramArchiveIndexKey)) else { return }
++        for slot in index.slots {
++            guard let record = transaction.getPreferencesEntry(key: slot) else { continue }
++            removeXGramArchivePart(slot, payload: record.get(XGramArchivePayload.self), mediaPath: postbox.mediaBox.basePath, transaction: transaction)
 +        }
-+        for id in payload?.attachmentIds ?? [] {
-+            transaction.setPreferencesEntry(key: xgramArchiveAttachmentKey(id), value: nil)
-+        }
-+        transaction.setPreferencesEntry(key: xgramArchivePayloadKey, value: nil)
-+        return payload?.keyId
-+    }
-+    |> map { keyId in
-+        if let keyId {
-+            let _ = SecItemDelete(xgramArchiveKeychainQuery(keyId) as CFDictionary)
-+        }
++        transaction.setPreferencesEntry(key: xgramArchiveIndexKey, value: nil)
++        transaction.setPreferencesEntry(key: xgramArchiveWriteIssueKey, value: nil)
 +    }
 +}
 +
@@ -15222,13 +15662,12 @@ index 0000000000000000000000000000000000000000..caf03077edb21f1bce4c09288752dcd9
 +
 +private func xgramArchiveSource(postbox: Postbox, id: UUID, expected: XGramArchivedMessage.Attachment? = nil) -> Signal<XGramArchiveSource?, NoError> {
 +    return postbox.transaction { transaction -> XGramArchiveSource? in
-+        guard let payload = transaction.getPreferencesEntry(key: xgramArchivePayloadKey)?.get(XGramArchivePayload.self),
-+              let key = xgramArchiveKey(payload.keyId),
-+              let attachment = decodeXGramArchive(payload, key: key)?.first(where: { $0.id == id })?.attachment,
++        guard let part = XGramArchivePart.containing(id, transaction: transaction),
++              let attachment = part.rows.entries.first(where: { $0.id == id })?.attachment,
 +              attachment.byteCount > 0, expected == nil || expected == attachment else { return nil }
 +        let legacy = attachment.blobId == nil ? transaction.getPreferencesEntry(key: xgramArchiveAttachmentKey(id.uuidString))?.data : nil
-+        let directory = XGramArchiveBlob.directory(mediaPath: postbox.mediaBox.basePath, keyId: payload.keyId)
-+        return XGramArchiveSource(key: key, id: id, directory: directory, attachment: attachment, legacy: legacy)
++        let directory = XGramArchiveBlob.directory(mediaPath: postbox.mediaBox.basePath, keyId: part.keyId)
++        return XGramArchiveSource(key: part.key, id: id, directory: directory, attachment: attachment, legacy: legacy)
 +    }
 +    |> deliverOn(xgramArchiveExportQueue)
 +}
@@ -15285,7 +15724,12 @@ index 0000000000000000000000000000000000000000..caf03077edb21f1bce4c09288752dcd9
 +
 +    /// Observes the selected account's message archive on this installation.
 +    var xgramMessageArchive: Signal<XGramMessageArchiveView, NoError> {
-+        return observeXGramMessageArchive(postbox: self.postbox)
++        // Unlocking can restore Keychain access without a Postbox change.
++        let postbox = self.postbox
++        return self.applicationInForeground.get()
++        |> distinctUntilChanged
++        |> filter { $0 }
++        |> mapToSignal { _ in observeXGramMessageArchive(postbox: postbox) }
 +    }
 +
 +    /// Updates one account's archive options without changing its existing saved records.
@@ -16637,10 +17081,10 @@ index 0000000000000000000000000000000000000000..67c50922910b2ab1a185806d29cc5686
 +}
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c349f2caea60677b0b78be0a6e5b66aefda41921
+index 0000000000000000000000000000000000000000..c3fd34d5065a29117918a7fcd8c410f1c9f0b5ff
 --- /dev/null
 +++ b/submodules/TelegramCore/Tests/StateSync/XGramMessageArchiveTests.swift
-@@ -0,0 +1,506 @@
+@@ -0,0 +1,538 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -16999,6 +17443,38 @@ index 0000000000000000000000000000000000000000..c349f2caea60677b0b78be0a6e5b66ae
 +                XCTAssertNil(cached?.download)
 +            }
 +        }
++    }
++
++    func testUnreadableArchiveDoesNotStopNewCapturesOrGetOverwritten() throws {
++        let postbox = self.fixture.postbox
++        defer { _ = self.fixture.wait(removeXGramMessageArchive(postbox: postbox)) }
++        let chat = self.seedUserChat(301)
++        let messages = try (1 ... 3).map { try self.storedMessage(peerId: chat, id: Int32($0)) }
++        let first = ValueBoxKey("xgram.messageArchive.payload.v1")
++        var saved: PreferencesEntry?
++        self.fixture.transaction { transaction in
++            var settings = XGramMessageArchiveSettings()
++            settings.archiveDeleted = true
++            let captures = messages.compactMap { xgramArchiveMessage($0, kind: .deleted, settings: settings, transaction: transaction) }
++            storeXGramArchiveEntries(Array(captures.prefix(1)), transaction: transaction)
++            saved = transaction.getPreferencesEntry(key: first)
++            let unreadable = PreferencesEntry(XGramMessageArchiveSettings())
++            transaction.setPreferencesEntry(key: first, value: unreadable)
++            for capture in captures.dropFirst() {
++                storeXGramArchiveEntries([capture], transaction: transaction)
++                XCTAssertEqual(transaction.getPreferencesEntry(key: first), unreadable)
++            }
++        }
++        let resumed = try XCTUnwrap(self.fixture.wait(observeXGramMessageArchive(postbox: postbox)))
++        XCTAssertEqual(resumed.entries?.map(\.text), ["message 2", "message 3"])
++        self.fixture.transaction { transaction in
++            transaction.setPreferencesEntry(key: first, value: saved)
++        }
++        let restored = try XCTUnwrap(self.fixture.wait(observeXGramMessageArchive(postbox: postbox))?.entries)
++        XCTAssertEqual(restored.map(\.text), ["message 1", "message 2", "message 3"])
++        let ids = Set(restored.filter { $0.text != "message 2" }.map(\.id))
++        XCTAssertEqual(self.fixture.wait(removeXGramArchiveSelection(postbox: postbox, ids: ids)), true)
++        XCTAssertEqual(self.fixture.wait(observeXGramMessageArchive(postbox: postbox))?.entries?.map(\.text), ["message 2"])
 +    }
 +
 +    func testNoAutomaticEvictionPast250Records() throws {
