@@ -567,7 +567,7 @@ void MessageView::paint(
 		if (!blur) {
 			draw(p, rect.topLeft());
 		} else if (!_textCache.isEmpty()) {
-			const auto radius = std::max(style::ConvertScale(6), 2);
+			const auto radius = std::max(style::ConvertScale(9), 3);
 			const auto area = rect.adjusted(-radius, -radius, radius, radius);
 			auto image = QImage(area.size(), QImage::Format_ARGB32_Premultiplied);
 			image.fill(Qt::transparent);
@@ -577,7 +577,14 @@ void MessageView::paint(
 				offscreen.setPen(p.pen());
 				draw(offscreen, QPoint(radius, radius));
 			}
-			p.drawImage(area.topLeft(), Images::BlurLargeImage(std::move(image), radius));
+			const auto size = QSize(
+				std::max(area.width() * 3 / radius, 8),
+				std::max(area.height() * 3 / radius, 8));
+			auto reduced = image.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+			p.save();
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
+			p.drawImage(area, Images::Blur(std::move(reduced), true));
+			p.restore();
 		}
 		rect.setLeft(rect.x() + _textCache.maxWidth());
 	}
