@@ -1720,6 +1720,8 @@ PRIVATE
     info/peer_gifts/info_peer_gifts_collections.h
     info/peer_gifts/info_peer_gifts_common.cpp
     info/peer_gifts/info_peer_gifts_common.h
+    info/peer_gifts/info_peer_gifts_filters.cpp
+    info/peer_gifts/info_peer_gifts_filters.h
     info/peer_gifts/info_peer_gifts_selection.h
     info/peer_gifts/info_peer_gifts_widget.cpp
     info/peer_gifts/info_peer_gifts_widget.h
