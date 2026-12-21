@@ -335,7 +335,6 @@ void MessageView::prepare(
 		DialogTextOptions(),
 		std::move(context));
 	_textCachedFor = item;
-	_outgoing = item->out();
 	_unreadMedia = item->isUnreadMedia();
 	_imagesCache = std::move(preview.images);
 	if (!ranges::any_of(_imagesCache, &ItemPreviewImage::hasSpoiler)) {
@@ -410,6 +409,9 @@ int MessageView::countWidth() const {
 }
 
 bool MessageView::hasAnimatedContent() const {
+	if (AyuSettings::getInstance().detoxMode()) {
+		return false;
+	}
 	if (_textCache.hasCustomEmoji()
 		|| _textCache.hasSpoilers()
 		|| _senderCache.hasCustomEmoji()) {
@@ -427,14 +429,61 @@ void MessageView::resetLastPaintGeometry() {
 	_lastPaintGeometry = QRect();
 }
 
+void PaintDialogPreview(
+		QPainter &p,
+		const QRect &rect,
+		const PaintContext &context,
+		Fn<void(QPainter&, const PaintContext&)> draw) {
+	if (rect.isEmpty()) {
+		return;
+	}
+	if (!AyuSettings::getInstance().detoxMode()) {
+		draw(p, context);
+		return;
+	}
+	const auto radius = std::max(style::ConvertScale(9), 3);
+	const auto area = rect.adjusted(-radius, -radius, radius, radius);
+	auto image = QImage(area.size(), QImage::Format_ARGB32_Premultiplied);
+	image.fill(Qt::transparent);
+	{
+		auto offscreen = QPainter(&image);
+		offscreen.setFont(p.font());
+		offscreen.setPen(p.pen());
+		offscreen.translate(-area.topLeft());
+		offscreen.setClipRect(rect);
+		auto paused = context;
+		paused.paused = true;
+		draw(offscreen, paused);
+	}
+	const auto size = QSize(
+		std::max(area.width() * 3 / radius, 8),
+		std::max(area.height() * 3 / radius, 8));
+	auto reduced = image.scaled(
+		size,
+		Qt::IgnoreAspectRatio,
+		Qt::SmoothTransformation);
+	p.save();
+	p.setRenderHint(QPainter::SmoothPixmapTransform);
+	p.drawImage(area, Images::Blur(std::move(reduced), true));
+	p.restore();
+}
+
 void MessageView::paint(
 		QPainter &p,
 		const QRect &geometry,
 		const PaintContext &context) const {
-	if (geometry.isEmpty()) {
-		return;
-	}
 	_lastPaintGeometry = geometry;
+	PaintDialogPreview(p, geometry, context, [&](
+			QPainter &target,
+			const PaintContext &state) {
+		paintContent(target, geometry, state);
+	});
+}
+
+void MessageView::paintContent(
+		QPainter &p,
+		const QRect &geometry,
+		const PaintContext &context) const {
 	p.setFont(st::dialogsTextFont);
 	p.setPen(context.active
 		? st::dialogsTextFgActive
@@ -551,41 +600,16 @@ void MessageView::paint(
 	static const auto ellipsisWidth = st::dialogsTextStyle.font->width(
 		kQEllipsis);
 	if (rect.width() > ellipsisWidth) {
-		const auto blur = !_outgoing && AyuSettings::getInstance().detoxMode();
-		const auto draw = [&](QPainter &target, QPoint position) {
-			_textCache.draw(target, {
-				.position = position,
-				.availableWidth = rect.width(),
-				.palette = palette,
-				.spoiler = Text::DefaultSpoilerCache(),
-				.now = context.now,
-				.pausedEmoji = blur || context.paused || On(PowerSaving::kEmojiChat),
-				.pausedSpoiler = blur || pausedSpoiler,
-				.elisionHeight = rect.height(),
-			});
-		};
-		if (!blur) {
-			draw(p, rect.topLeft());
-		} else if (!_textCache.isEmpty()) {
-			const auto radius = std::max(style::ConvertScale(9), 3);
-			const auto area = rect.adjusted(-radius, -radius, radius, radius);
-			auto image = QImage(area.size(), QImage::Format_ARGB32_Premultiplied);
-			image.fill(Qt::transparent);
-			{
-				auto offscreen = QPainter(&image);
-				offscreen.setFont(p.font());
-				offscreen.setPen(p.pen());
-				draw(offscreen, QPoint(radius, radius));
-			}
-			const auto size = QSize(
-				std::max(area.width() * 3 / radius, 8),
-				std::max(area.height() * 3 / radius, 8));
-			auto reduced = image.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-			p.save();
-			p.setRenderHint(QPainter::SmoothPixmapTransform);
-			p.drawImage(area, Images::Blur(std::move(reduced), true));
-			p.restore();
-		}
+		_textCache.draw(p, {
+			.position = rect.topLeft(),
+			.availableWidth = rect.width(),
+			.palette = palette,
+			.spoiler = Text::DefaultSpoilerCache(),
+			.now = context.now,
+			.pausedEmoji = context.paused || On(PowerSaving::kEmojiChat),
+			.pausedSpoiler = pausedSpoiler,
+			.elisionHeight = rect.height(),
+		});
 		rect.setLeft(rect.x() + _textCache.maxWidth());
 	}
 	if (jump1) {

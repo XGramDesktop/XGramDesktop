@@ -35,6 +35,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/boxes/confirm_box.h"
 #include "ui/controls/sub_tabs.h"
 #include "ui/effects/animations.h"
+#include "ui/effects/ripple_animation.h"
+#include "ui/effects/toggle_arrow.h"
+#include "ui/painter.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
@@ -59,6 +62,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QClipboard>
 #include <QtGui/QShortcut>
 #include <QtWidgets/QApplication>
+
+#include <QtGui/QScreen>
 
 namespace Info::PeerGifts {
 namespace {
@@ -181,6 +186,106 @@ void SendNextGift(const std::shared_ptr<GiftVisibilityBatch> &batch) {
 	return result;
 }
 
+class GiftFilterButton final : public Ui::RippleButton {
+public:
+	explicit GiftFilterButton(QWidget *parent)
+	: RippleButton(parent, st::defaultRippleAnimation) {
+		setPointerCursor(true);
+	}
+
+	void setFilters(const GiftFilters &filters) {
+		auto values = QStringList();
+		for (const auto facet : kGiftFacets) {
+			values.append(filters.get(facet).values());
+		}
+		_summary = values.join(u" · "_q);
+		setToolTip(_summary);
+		update();
+	}
+
+	void setExpanded(bool expanded) {
+		if (_expanded == expanded) {
+			return;
+		}
+		const auto from = _arrow.value(_expanded ? 1. : 0.);
+		_expanded = expanded;
+		_arrow.start(
+			[=] { update(); },
+			from,
+			expanded ? 1. : 0.,
+			st::slideWrapDuration,
+			anim::easeOutCirc);
+		update();
+	}
+
+	QString accessibilityName() override {
+		const auto title = tr::ayu_GiftFilters(tr::now);
+		return _summary.isEmpty() ? title : title + u", "_q + _summary;
+	}
+
+private:
+	[[nodiscard]] int radius() const {
+		return style::ConvertScale(10);
+	}
+
+	QImage prepareRippleMask() const override {
+		return Ui::RippleAnimation::RoundRectMask(size(), radius());
+	}
+
+	void paintEvent(QPaintEvent *event) override {
+		auto p = QPainter(this);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto active = _expanded || isOver() || isDown();
+		const auto filtered = !_summary.isEmpty();
+		const auto accent = st::windowActiveTextFg;
+		p.setPen(Qt::NoPen);
+		p.setBrush((active || filtered) ? st::lightButtonBgOver : st::windowBgOver);
+		p.drawRoundedRect(rect(), radius(), radius());
+		paintRipple(p, 0, 0);
+
+		const auto inset = style::ConvertScale(12);
+		const auto gap = style::ConvertScale(10);
+		const auto &icon = st::menuIconTagFilter;
+		icon.paint(p, inset, (height() - icon.height()) / 2, width(), accent->c);
+		const auto arrowSkip = inset + style::ConvertScale(7);
+		const auto path = Ui::ToggleUpDownArrowPath(
+			style::RightToLeft() ? arrowSkip : width() - arrowSkip,
+			height() / 2.,
+			style::ConvertScale(5),
+			style::ConvertScale(3),
+			_arrow.value(_expanded ? 1. : 0.));
+		p.fillPath(path, (active || filtered) ? accent : st::windowSubTextFg);
+
+		const auto left = inset + icon.width() + gap;
+		const auto right = arrowSkip + style::ConvertScale(16);
+		const auto available = width() - left - right;
+		if (available <= 0) {
+			return;
+		}
+		const auto font = st::semiboldFont;
+		const auto title = font->elided(tr::ayu_GiftFilters(tr::now), available);
+		p.setFont(font);
+		p.setPen(st::windowBoldFg);
+		Ui::DrawTextLeft(p, left, (height() - font->height) / 2, width(), title);
+		const auto space = available - font->width(title) - gap;
+		if (filtered && space > style::ConvertScale(24)) {
+			const auto text = st::normalFont;
+			p.setFont(text);
+			p.setPen(accent);
+			Ui::DrawTextRight(
+				p,
+				right,
+				(height() - text->height) / 2,
+				width(),
+				text->elided(_summary, space));
+		}
+	}
+
+	QString _summary;
+	Ui::Animations::Simple _arrow;
+	bool _expanded = false;
+};
+
 } // namespace
 
 class InnerWidget final : public Ui::BoxContentDivider {
@@ -288,7 +393,7 @@ private:
 	[[nodiscard]] bool searching() const;
 	void showPicker(GiftFacet facet);
 	void updatePicker(size_t from);
-	void refreshChips();
+	void showFilterMenu();
 	void resetFilters();
 	void applySearch();
 	void refreshMatches(size_t from = 0);
@@ -371,7 +476,7 @@ private:
 	not_null<std::vector<Entry>*> _list;
 	std::vector<Entry> _matches;
 	GiftFilters _giftFilters;
-	std::array<Ui::RoundButton*, kGiftFacets.size()> _chips = {};
+	GiftFilterButton *_filterButton = nullptr;
 	std::shared_ptr<GiftPickerData> _picker;
 	Ui::FlatLabel *_searchStatus = nullptr;
 	int _gridTop = 0;
@@ -585,7 +690,7 @@ void InnerWidget::showPicker(GiftFacet facet) {
 	updatePicker(0);
 	ShowGiftPicker(_window, _picker, crl::guard(this, [=](GiftChoices choices) {
 		_giftFilters.set(facet, std::move(choices));
-		refreshChips();
+		_filterButton->setFilters(_giftFilters);
 		applySearch();
 	}), crl::guard(this, [=] {
 		_picker.reset();
@@ -624,49 +729,97 @@ void InnerWidget::updatePicker(size_t from) {
 	_picker->changes.fire({});
 }
 
-void InnerWidget::refreshChips() {
-	for (const auto facet : kGiftFacets) {
-		const auto button = _chips[int(facet)];
-		const auto &values = _giftFilters.get(facet);
-		const auto title = GiftFacetTitle(facet);
-		const auto active = !values.isEmpty();
-		button->setText(rpl::single(title + (active ? u" ✓"_q : u" ▾"_q)));
-		button->setToolTip(active ? values.values().join(u", "_q) : title);
-		button->setBrushOverride(QBrush(active
-			? st::activeButtonBg->c
-			: st::lightButtonBgOver->c));
-		button->setTextFgOverride(active
-			? st::activeButtonFg->c
-			: st::windowActiveTextFg->c);
+void InnerWidget::showFilterMenu() {
+	if (_menu || _picker || _batch || _dragging.enabled || _stroke) {
+		return;
 	}
+	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
+	const auto iconFor = [](GiftFacet facet) -> const style::icon* {
+		switch (facet) {
+		case GiftFacet::Collection: return &st::menuIconGiftPremium;
+		case GiftFacet::Model: return &st::menuIconStickers;
+		case GiftFacet::Backdrop: return &st::menuIconPalette;
+		case GiftFacet::Symbol: return &st::menuIconStar;
+		}
+		Unexpected("Gift filter facet.");
+	};
+	const auto w = _filterButton->width();
+	const auto &menu = st::menuWithIcons;
+	for (const auto facet : kGiftFacets) {
+		auto title = GiftFacetTitle(facet);
+		const auto &values = _giftFilters.get(facet);
+		if (!values.isEmpty()) {
+			const auto font = menu.itemStyle.font;
+			const auto space = std::min(w, menu.widthMax)
+				- menu.itemPadding.left()
+				- menu.itemPadding.right()
+				- menu.itemRightSkip
+				- font->width(title)
+				- style::ConvertScale(12);
+			const auto summary = values.values().join(u", "_q).simplified();
+			title += '\t';
+			title += (space > style::ConvertScale(32))
+				? font->elided(summary, space)
+				: u"✓"_q;
+		}
+		_menu->addAction(title, crl::guard(this, [=] {
+			showPicker(facet);
+		}), iconFor(facet));
+	}
+	if (searching()) {
+		_menu->addSeparator();
+		_menu->addAction(tr::ayu_GiftFilterResetAll(tr::now), crl::guard(this, [=] {
+			resetFilters();
+		}), &st::menuIconRestore);
+	}
+	_menu->setForceWidth(w);
+	_menu->animatePhaseValue() | rpl::on_next([=](Ui::PopupMenu::AnimatePhase phase) {
+		using Phase = Ui::PopupMenu::AnimatePhase;
+		_filterButton->setExpanded(phase == Phase::StartShow || phase == Phase::Shown);
+	}, _menu->lifetime());
+
+	const auto gap = style::ConvertScale(4);
+	const auto top = _filterButton->mapToGlobal(QPoint());
+	const auto below = top.y() + _filterButton->height() + gap;
+	if (!_menu->prepareGeometryFor(QPoint(top.x(), below))) {
+		_menu = nullptr;
+		return;
+	}
+	const auto padding = _menu->preparedPadding();
+	const auto screen = _filterButton->screen()->availableGeometry();
+	const auto innerHeight = _menu->height() - padding.top() - padding.bottom();
+	const auto above = top.y() - gap - innerHeight;
+	const auto flip = (below + innerHeight > screen.bottom() + 1)
+		&& (above >= screen.top());
+	const auto left = std::clamp(
+		top.x(),
+		screen.left(),
+		std::max(screen.left(), screen.right() + 1 - w));
+	const auto y = flip ? above : std::clamp(
+		below,
+		screen.top(),
+		std::max(screen.top(), screen.bottom() + 1 - innerHeight));
+	_menu->move(left - padding.left(), y - padding.top());
+	_menu->popupPrepared();
 }
 
 void InnerWidget::resetFilters() {
 	_giftFilters = {};
-	refreshChips();
+	_filterButton->setFilters(_giftFilters);
 	applySearch();
 }
 
 void InnerWidget::setupSearch() {
-	for (const auto facet : kGiftFacets) {
-		const auto button = Ui::CreateChild<Ui::RoundButton>(
-			this,
-			rpl::single(GiftFacetTitle(facet)),
-			st::defaultLightButton);
-		button->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
-		button->setFullRadius(true);
-		button->setClickedCallback([=] { showPicker(facet); });
-		button->show();
-		_chips[int(facet)] = button;
-	}
-	refreshChips();
+	_filterButton = Ui::CreateChild<GiftFilterButton>(this);
+	_filterButton->setClickedCallback([=] { showFilterMenu(); });
+	_filterButton->show();
 	_searchStatus = Ui::CreateChild<Ui::FlatLabel>(
 		this,
 		QString(),
 		st::giftListAbout);
 	_searchStatus->hide();
 	style::PaletteChanged() | rpl::on_next([=] {
-		refreshChips();
+		_filterButton->update();
 		refreshSearchStatus();
 	}, lifetime());
 	_searchStatus->setClickHandlerFilter([=](const auto &...) {
@@ -738,11 +891,12 @@ void InnerWidget::refreshSearchStatus() {
 	if (!_searchStatus) {
 		return;
 	}
-	if (!searching() && !_searchFailed) {
+	const auto same = (_entries->filter == _descriptor.current().filter);
+	if (!_searchFailed && (!searching()
+		|| (same && _entries->allLoaded && !_list->empty()))) {
 		_searchStatus->hide();
 		return;
 	}
-	const auto same = (_entries->filter == _descriptor.current().filter);
 	auto text = TextWithEntities();
 	if (_searchFailed) {
 		text.append(tr::ayu_GiftLoadFailed(tr::now)).append("  ")
@@ -2455,28 +2609,9 @@ int InnerWidget::resizeGetHeight(int width) {
 	auto result = 0;
 	if (_searchStatus) {
 		result += padding.top() * 2;
-		const auto gap = style::ConvertScale(6);
-		auto needed = 0;
-		for (const auto chip : _chips) {
-			needed += chip->contentWidth() + style::ConvertScale(18);
-		}
-		const auto columns = (needed + 3 * gap <= available) ? 4 : 2;
-		const auto buttonWidth = (available - (columns - 1) * gap) / columns;
-		auto x = padding.left();
-		for (auto i = 0; i != int(_chips.size()); ++i) {
-			const auto chip = _chips[i];
-			const auto w = (columns == 2)
-				? buttonWidth
-				: chip->contentWidth() + style::ConvertScale(18)
-					+ (available - needed - 3 * gap) / 4;
-			chip->setFullWidth(w);
-			chip->moveToLeft(x, result);
-			x += w + gap;
-			if ((i + 1) % columns == 0) {
-				x = padding.left();
-				result += chip->height() + gap;
-			}
-		}
+		_filterButton->resize(available, style::ConvertScale(42));
+		_filterButton->moveToLeft(padding.left(), result);
+		result += _filterButton->height() + style::ConvertScale(4);
 		if (!_searchStatus->isHidden()) {
 			_searchStatus->resizeToWidth(available);
 			_searchStatus->moveToLeft(padding.left(), result);

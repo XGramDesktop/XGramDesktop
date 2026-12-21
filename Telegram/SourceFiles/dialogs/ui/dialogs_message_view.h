@@ -44,6 +44,12 @@ class TopicsView;
 
 [[nodiscard]] TextWithEntities DialogsPreviewText(TextWithEntities text);
 
+void PaintDialogPreview(
+	QPainter &p,
+	const QRect &rect,
+	const PaintContext &context,
+	Fn<void(QPainter&, const PaintContext&)> draw);
+
 class MessageView final {
 public:
 	MessageView();
@@ -90,6 +96,10 @@ private:
 	struct LoadingContext;
 
 	[[nodiscard]] int countWidth() const;
+	void paintContent(
+		QPainter &p,
+		const QRect &geometry,
+		const PaintContext &context) const;
 	void paintJumpToLast(
 		QPainter &p,
 		const QRect &rect,
@@ -97,7 +107,6 @@ private:
 		int width1) const;
 
 	mutable const HistoryItem *_textCachedFor = nullptr;
-	bool _outgoing = false;
 	mutable Text::String _senderCache;
 	mutable std::unique_ptr<TopicsView> _topics;
 	mutable Text::String _textCache;

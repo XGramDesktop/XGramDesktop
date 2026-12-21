@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "data/data_thread.h"
 #include "data/data_user.h"
+#include "dialogs/ui/dialogs_message_view.h"
 #include "dialogs/ui/dialogs_video_userpic.h"
 #include "dialogs/dialogs_list.h"
 #include "dialogs/dialogs_quick_action.h"
@@ -654,7 +655,11 @@ void PaintRow(
 			texttop,
 			availableWidth,
 			st::dialogsTextFont->height);
-		PaintFolderEntryText(p, folder, context, rect);
+		PaintDialogPreview(p, rect, context, [&](
+				QPainter &target,
+				const PaintContext &state) {
+			PaintFolderEntryText(target, folder, state, rect);
+		});
 	} else if (const auto info = CommunityListInfo(history)) {
 		// Unlike the Archive folder (fixed on top), a collapsed community is
 		// a movable pinned entry, so it shows the pinned icon when pinned and
@@ -673,7 +678,11 @@ void PaintRow(
 			texttop,
 			availableWidth,
 			st::dialogsTextFont->height);
-		PaintCommunityEntryText(p, info, context, rect);
+		PaintDialogPreview(p, rect, context, [&](
+				QPainter &target,
+				const PaintContext &state) {
+			PaintCommunityEntryText(target, info, state, rect);
+		});
 	} else if (promoted && !history->topPromotionMessage().isEmpty()) {
 		auto availableWidth = namewidth;
 		p.setFont(st::dialogsTextFont);
@@ -688,14 +697,23 @@ void PaintRow(
 			: context.selected
 			? st::dialogsTextFgOver
 			: st::dialogsTextFg);
-		history->cloudDraftTextCache().draw(p, {
-			.position = { nameleft, texttop },
-			.availableWidth = availableWidth,
-			.spoiler = Text::DefaultSpoilerCache(),
-			.now = context.now,
-			.pausedEmoji = context.paused || On(PowerSaving::kEmojiChat),
-			.pausedSpoiler = context.paused || On(PowerSaving::kChatSpoiler),
-			.elisionLines = 1,
+		const auto preview = QRect(
+			nameleft,
+			texttop,
+			availableWidth,
+			st::dialogsTextFont->height);
+		PaintDialogPreview(p, preview, context, [&](
+				QPainter &target,
+				const PaintContext &state) {
+			history->cloudDraftTextCache().draw(target, {
+				.position = { nameleft, texttop },
+				.availableWidth = availableWidth,
+				.spoiler = Text::DefaultSpoilerCache(),
+				.now = state.now,
+				.pausedEmoji = state.paused || On(PowerSaving::kEmojiChat),
+				.pausedSpoiler = state.paused || On(PowerSaving::kChatSpoiler),
+				.elisionLines = 1,
+			});
 		});
 	} else if (draft
 		|| (supportMode
@@ -780,25 +798,34 @@ void PaintRow(
 				: context.selected
 				? st::dialogsTextFgOver
 				: st::dialogsTextFg);
-			cache.draw(p, {
-				.position = { nameleft, texttop },
-				.availableWidth = availableWidth,
-				.palette = &(supportMode
-					? (context.active
-						? st::dialogsTextPaletteTakenActive
-						: context.selected
-						? st::dialogsTextPaletteTakenOver
-						: st::dialogsTextPaletteTaken)
-					: (context.active
-						? st::dialogsTextPaletteDraftActive
-						: context.selected
-						? st::dialogsTextPaletteDraftOver
-						: st::dialogsTextPaletteDraft)),
-				.spoiler = Text::DefaultSpoilerCache(),
-				.now = context.now,
-				.pausedEmoji = context.paused || On(PowerSaving::kEmojiChat),
-				.pausedSpoiler = context.paused || On(PowerSaving::kChatSpoiler),
-				.elisionLines = 1,
+			const auto preview = QRect(
+				nameleft,
+				texttop,
+				availableWidth,
+				st::dialogsTextFont->height);
+			PaintDialogPreview(p, preview, context, [&](
+					QPainter &target,
+					const PaintContext &state) {
+				cache.draw(target, {
+					.position = { nameleft, texttop },
+					.availableWidth = availableWidth,
+					.palette = &(supportMode
+						? (state.active
+							? st::dialogsTextPaletteTakenActive
+							: state.selected
+							? st::dialogsTextPaletteTakenOver
+							: st::dialogsTextPaletteTaken)
+						: (state.active
+							? st::dialogsTextPaletteDraftActive
+							: state.selected
+							? st::dialogsTextPaletteDraftOver
+							: st::dialogsTextPaletteDraft)),
+					.spoiler = Text::DefaultSpoilerCache(),
+					.now = state.now,
+					.pausedEmoji = state.paused || On(PowerSaving::kEmojiChat),
+					.pausedSpoiler = state.paused || On(PowerSaving::kChatSpoiler),
+					.elisionLines = 1,
+				});
 			});
 		}
 	} else if (!item) {
