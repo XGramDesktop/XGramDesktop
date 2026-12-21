@@ -23,6 +23,7 @@ namespace AyuUserpic {
 
 void PaintShape(QPainter &p, int x, int y, int size);
 void PaintShape(QPainter &p, const QRectF &rect);
+void PaintDetox(QPainter &p, const QRectF &rect);
 
 [[nodiscard]] QPointF OnlineBadgePosition(int photoSize, double badgeSize, double stroke = 0);
 [[nodiscard]] QRect OnlineBadgeRect(

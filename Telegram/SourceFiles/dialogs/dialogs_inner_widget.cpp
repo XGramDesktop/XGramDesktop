@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/delete_messages_box.h"
 #include "boxes/peer_list_box.h"
 #include "ayu/ui/batch_actions.h"
+#include "ayu/ayu_settings.h"
 #include "ayu/ui/xgram_feature_text.h"
 
 #include "dialogs/dialogs_three_state_icon.h"
@@ -344,6 +345,15 @@ InnerWidget::InnerWidget(
 	})) {
 	setAttribute(Qt::WA_OpaquePaintEvent, true);
 	setAccessibleName(tr::lng_recent_chats(tr::now));
+	AyuSettings::getInstance().detoxModeChanges(
+	) | rpl::on_next([=](bool enabled) {
+		_rowsScrollCache.clear();
+		_cachedRows.clear();
+		if (enabled) {
+			_videoUserpics.clear();
+		}
+		update();
+	}, lifetime());
 	new XGram::SelectionDrag(
 		this,
 		[=](QPoint position) -> uint64 {
@@ -2095,6 +2105,9 @@ Ui::VideoUserpic *InnerWidget::validateVideoUserpic(not_null<Row*> row) {
 
 Ui::VideoUserpic *InnerWidget::validateVideoUserpic(
 		not_null<History*> history) {
+	if (AyuSettings::getInstance().detoxMode()) {
+		return nullptr;
+	}
 	const auto peer = history->peer;
 	if (!peer->isPremium()
 		|| peer->userpicPhotoUnknown()
@@ -2203,13 +2216,21 @@ void InnerWidget::paintPeerSearchResult(
 
 	auto peer = result->peer;
 	auto userpicPeer = (peer->migrateTo() ? peer->migrateTo() : peer);
-	userpicPeer->paintUserpicLeft(
-		p,
-		result->row.userpicView(),
-		context.st->padding.left(),
-		context.st->padding.top(),
-		width(),
-		context.st->photoSize);
+	if (AyuSettings::getInstance().detoxMode()) {
+		AyuUserpic::PaintDetox(p, QRectF(
+			context.st->padding.left(),
+			context.st->padding.top(),
+			context.st->photoSize,
+			context.st->photoSize));
+	} else {
+		userpicPeer->paintUserpicLeft(
+			p,
+			result->row.userpicView(),
+			context.st->padding.left(),
+			context.st->padding.top(),
+			width(),
+			context.st->photoSize);
+	}
 
 	auto nameleft = context.st->nameLeft;
 	auto available = context.width - nameleft - context.st->padding.right();
@@ -2463,7 +2484,12 @@ void InnerWidget::performDrag() {
 	auto pixmap = QPixmap(Size(st.height * style::DevicePixelRatio()));
 	pixmap.setDevicePixelRatio(style::DevicePixelRatio());
 	pixmap.fill(Qt::transparent);
-	if (const auto draw = PaintUserpicCallback(history->peer, true)) {
+	if (AyuSettings::getInstance().detoxMode()) {
+		auto p = QPainter(&pixmap);
+		p.setOpacity(0.7);
+		const auto pos = (st.height - st.photoSize) / 2;
+		AyuUserpic::PaintDetox(p, QRectF(pos, pos, st.photoSize, st.photoSize));
+	} else if (const auto draw = PaintUserpicCallback(history->peer, true)) {
 		auto p = QPainter(&pixmap);
 		p.setOpacity(0.7);
 		const auto pos = (st.height - st.photoSize) / 2;

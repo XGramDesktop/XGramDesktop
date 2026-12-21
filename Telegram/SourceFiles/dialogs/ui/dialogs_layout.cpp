@@ -51,6 +51,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/features/filters/filters_controller.h"
+#include "ayu/ayu_settings.h"
+#include "ayu/ui/ayu_userpic.h"
 #include "styles/style_ayu_icons.h"
 
 
@@ -513,7 +515,13 @@ void PaintRow(
 		row->paintRipple(p, 0, 0, context.width, &ripple->c);
 	}
 
-	if (flags & Flag::SavedMessages) {
+	if (!entry->asFolder() && AyuSettings::getInstance().detoxMode()) {
+		AyuUserpic::PaintDetox(p, QRectF(
+			context.st->padding.left(),
+			context.st->padding.top(),
+			context.st->photoSize,
+			context.st->photoSize));
+	} else if (flags & Flag::SavedMessages) {
 		EmptyUserpic::PaintSavedMessages(
 			p,
 			context.st->padding.left(),

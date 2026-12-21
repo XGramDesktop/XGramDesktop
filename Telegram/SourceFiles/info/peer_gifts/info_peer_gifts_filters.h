@@ -46,21 +46,17 @@ struct GiftChoice {
 	QString name;
 	QString series;
 	QString rarity;
-	QString slug;
 	DocumentData *document = nullptr;
 	QColor center;
 	QColor edge;
 	int minRarity = 0;
 	int maxRarity = 0;
-	int count = 0;
 };
 
 struct GiftPickerData {
 	GiftFacet facet = GiftFacet::Collection;
 	GiftFilters filters;
 	QMap<QString, GiftChoice> options;
-	int checked = 0;
-	int total = 0;
 	bool done = false;
 	bool failed = false;
 	rpl::event_stream<> changes;

@@ -12,7 +12,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_premium.h"
 #include "apiwrap.h"
 #include "ayu/ui/xgram_feature_text.h"
-#include "base/event_filter.h"
 #include "base/timer.h"
 #include "boxes/share_box.h"
 #include "boxes/star_gift_box.h"
@@ -32,7 +31,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "mtproto/sender.h"
-#include "settings/settings_common.h"
 #include "settings/settings_credits_graphics.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/controls/sub_tabs.h"
@@ -44,7 +42,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/box_content_divider.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
-#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
@@ -59,9 +56,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_media_player.h" // mediaPlayerMenuCheck
 #include "styles/style_menu_icons.h"
 
-#include <QtCore/QRegularExpression>
 #include <QtGui/QClipboard>
-#include <QtGui/QKeyEvent>
 #include <QtGui/QShortcut>
 #include <QtWidgets/QApplication>
 
@@ -77,108 +72,6 @@ constexpr auto kScrollFactor = 0.05;
 constexpr auto kPreloadButtonRows = 2;
 
 using GiftKey = std::pair<Data::SavedStarGiftId, QString>;
-
-enum class GiftField {
-	All,
-	Title,
-	Model,
-	Backdrop,
-	Pattern,
-};
-
-struct GiftQuery {
-	QStringList words;
-	QString number;
-	GiftField field = GiftField::All;
-
-	[[nodiscard]] bool active() const {
-		return !words.isEmpty() || !number.isEmpty();
-	}
-};
-
-[[nodiscard]] QString GiftSearchText(const QString &value) {
-	auto result = QString();
-	result.reserve(value.size());
-	for (const auto ch : value) {
-		if (ch.isLetterOrNumber()) {
-			result += ch.toCaseFolded();
-		}
-	}
-	return result;
-}
-
-[[nodiscard]] GiftQuery ParseGiftQuery(QString text, GiftField field) {
-	static const auto link = QRegularExpression(
-		u"^(?:https?://)?(?:www\\.)?(?:t\\.me|telegram\\.me)/nft/"_q,
-		QRegularExpression::CaseInsensitiveOption);
-	static const auto serial = QRegularExpression(
-		u"(?:[#№]\\s*|(?:^|[-\\s])(?=\\d+\\s*$))(\\d+)\\b"_q);
-	static const auto split = QRegularExpression(u"\\s+"_q);
-	text = text.trimmed();
-	if (text.contains(link)) {
-		text = text.remove(link).section('?', 0, 0).section('#', 0, 0);
-		if (text.endsWith('/')) {
-			text.chop(1);
-		}
-	}
-	auto result = GiftQuery{ .field = field };
-	const auto match = serial.match(text);
-	if (match.hasMatch()) {
-		result.number = match.captured(1);
-		text.remove(match.capturedStart(), match.capturedLength());
-	}
-	for (const auto &part : text.split(split, Qt::SkipEmptyParts)) {
-		if (auto word = GiftSearchText(part); !word.isEmpty()) {
-			result.words.push_back(std::move(word));
-		}
-	}
-	return result;
-}
-
-[[nodiscard]] bool MatchesGift(
-		const Data::SavedStarGift &gift,
-		const GiftQuery &query) {
-	const auto &info = gift.info;
-	const auto &unique = info.unique;
-	if (!query.number.isEmpty()) {
-		const auto number = unique ? unique->number : gift.giftNum;
-		if (number <= 0 || QString::number(number) != query.number) {
-			return false;
-		}
-	}
-	if (query.words.isEmpty()) {
-		return true;
-	}
-	const auto field = query.field;
-	auto text = QString();
-	const auto add = [&](const QString &value) {
-		if (!value.isEmpty()) {
-			text += GiftSearchText(value) + ' ';
-		}
-	};
-	if (field == GiftField::All || field == GiftField::Title) {
-		add(info.resellTitle);
-		add(info.auctionSlug);
-		if (unique) {
-			add(unique->title);
-			add(unique->slug.section('-', 0, 0));
-		}
-	}
-	if (unique) {
-		if (field == GiftField::All || field == GiftField::Model) {
-			add(unique->model.name);
-		}
-		if (field == GiftField::All || field == GiftField::Backdrop) {
-			add(unique->backdrop.name);
-		}
-		if (field == GiftField::All || field == GiftField::Pattern) {
-			add(unique->pattern.name);
-		}
-	}
-	return ranges::all_of(query.words, [&](const QString &word) {
-		return text.contains(word);
-	});
-}
 
 [[nodiscard]] GiftKey KeyForGift(const Data::SavedStarGift &gift) {
 	return { gift.manageId, gift.info.unique ? gift.info.unique->slug : QString() };
@@ -347,7 +240,6 @@ private:
 		std::optional<Filter> filter;
 		QString offset;
 		int total = 0;
-		int checked = 0;
 		bool allLoaded = false;
 	};
 	struct View {
@@ -398,8 +290,6 @@ private:
 	void updatePicker(size_t from);
 	void refreshChips();
 	void resetFilters();
-	void showFilters();
-	void setSearchField(GiftField field);
 	void applySearch();
 	void refreshMatches(size_t from = 0);
 	void refreshSearchStatus();
@@ -480,13 +370,9 @@ private:
 	not_null<Entries*> _entries;
 	not_null<std::vector<Entry>*> _list;
 	std::vector<Entry> _matches;
-	GiftQuery _query;
 	GiftFilters _giftFilters;
 	std::array<Ui::RoundButton*, kGiftFacets.size()> _chips = {};
 	std::shared_ptr<GiftPickerData> _picker;
-	Ui::VerticalLayout *_searchBar = nullptr;
-	Ui::InputField *_searchField = nullptr;
-	Ui::IconButton *_filters = nullptr;
 	Ui::FlatLabel *_searchStatus = nullptr;
 	int _gridTop = 0;
 	bool _searchPaused = false;
@@ -664,19 +550,8 @@ void InnerWidget::switchTo(int collectionId) {
 	loadMore();
 }
 
-[[nodiscard]] QString GiftFieldName(GiftField field) {
-	switch (field) {
-	case GiftField::All: return tr::ayu_GiftSearchAll(tr::now);
-	case GiftField::Title: return tr::ayu_GiftSearchTitle(tr::now);
-	case GiftField::Model: return tr::lng_gift_unique_model(tr::now);
-	case GiftField::Backdrop: return tr::lng_gift_unique_backdrop(tr::now);
-	case GiftField::Pattern: return tr::lng_gift_unique_symbol(tr::now);
-	}
-	Unexpected("Gift search field.");
-}
-
 bool InnerWidget::searching() const {
-	return _query.active() || !_giftFilters.empty();
+	return !_giftFilters.empty();
 }
 
 void InnerWidget::showPicker(GiftFacet facet) {
@@ -746,8 +621,6 @@ void InnerWidget::updatePicker(size_t from) {
 	}
 	_picker->done = same && _entries->allLoaded;
 	_picker->failed = _searchFailed;
-	_picker->total = same ? _entries->total : 0;
-	_picker->checked = same ? _entries->checked : 0;
 	_picker->changes.fire({});
 }
 
@@ -757,10 +630,7 @@ void InnerWidget::refreshChips() {
 		const auto &values = _giftFilters.get(facet);
 		const auto title = GiftFacetTitle(facet);
 		const auto active = !values.isEmpty();
-		const auto label = title + (active
-			? u" · %1"_q.arg(values.size())
-			: u" ▾"_q);
-		button->setText(rpl::single(label));
+		button->setText(rpl::single(title + (active ? u" ✓"_q : u" ▾"_q)));
 		button->setToolTip(active ? values.values().join(u", "_q) : title);
 		button->setBrushOverride(QBrush(active
 			? st::activeButtonBg->c
@@ -774,30 +644,10 @@ void InnerWidget::refreshChips() {
 void InnerWidget::resetFilters() {
 	_giftFilters = {};
 	refreshChips();
-	_searchField->setText(QString());
-	setSearchField(GiftField::All);
-	auto now = _descriptor.current();
-	if (now.filter != Filter()) {
-		now.filter = Filter();
-		_descriptorChanges.fire(std::move(now));
-	}
+	applySearch();
 }
 
 void InnerWidget::setupSearch() {
-	_searchBar = Ui::CreateChild<Ui::VerticalLayout>(this);
-	_searchField = ::Settings::AddRoundedSearchField(
-		_searchBar,
-		tr::ayu_GiftSearch()).get();
-	_searchField->setMaxLength(160);
-	_searchField->setAccessibleName(tr::ayu_GiftSearch(tr::now));
-	_searchField->setToolTip(tr::ayu_GiftSearchHint(tr::now));
-	_searchBar->show();
-	_filters = Ui::CreateChild<Ui::IconButton>(this, st::infoTopBarForward);
-	_filters->setIconOverride(&st::menuIconTagFilter, &st::menuIconTagFilter);
-	_filters->setAccessibleName(tr::ayu_GiftFilter(tr::now));
-	_filters->setToolTip(tr::ayu_GiftFilter(tr::now));
-	_filters->setClickedCallback([=] { showFilters(); });
-	_filters->show();
 	for (const auto facet : kGiftFacets) {
 		const auto button = Ui::CreateChild<Ui::RoundButton>(
 			this,
@@ -840,53 +690,6 @@ void InnerWidget::setupSearch() {
 			loadMore();
 		}
 	});
-	_searchField->changes() | rpl::on_next([=] {
-		applySearch();
-	}, lifetime());
-	base::install_event_filter(_searchField, [=](not_null<QEvent*> e) {
-		if (e->type() == QEvent::KeyPress
-			&& static_cast<QKeyEvent*>(e.get())->key() == Qt::Key_Escape
-			&& !_searchField->getLastText().isEmpty()) {
-			_searchField->setText(QString());
-			return base::EventFilterResult::Cancel;
-		}
-		return base::EventFilterResult::Continue;
-	});
-}
-
-void InnerWidget::showFilters() {
-	if (_menu) {
-		return;
-	}
-	_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-	const auto addAction = Ui::Menu::CreateAddActionCallback(_menu);
-	for (const auto field : { GiftField::All, GiftField::Title,
-			GiftField::Model, GiftField::Backdrop, GiftField::Pattern }) {
-		addAction(GiftFieldName(field), [=] {
-			setSearchField(field);
-		}, (_query.field == field) ? &st::mediaPlayerMenuCheck : nullptr);
-	}
-	addAction({ .isSeparator = true });
-	fillGiftTypes(addAction);
-	if (_query.field != GiftField::All
-		|| !_giftFilters.empty()
-		|| !_searchField->getLastText().isEmpty()
-		|| _descriptor.current().filter != Filter()) {
-		addAction({ .isSeparator = true });
-		addAction(tr::ayu_GiftSearchReset(tr::now), [=] {
-			resetFilters();
-		}, &st::menuIconCancel);
-	}
-	_menu->popup(_filters->mapToGlobal(QPoint(0, _filters->height())));
-}
-
-void InnerWidget::setSearchField(GiftField field) {
-	_query.field = field;
-	_searchField->setPlaceholder((field == GiftField::All)
-		? tr::ayu_GiftSearch()
-		: rpl::single(GiftFieldName(field)));
-	applySearch();
-	_searchField->setFocus();
 }
 
 void InnerWidget::applySearch() {
@@ -894,7 +697,6 @@ void InnerWidget::applySearch() {
 		cancelDragging();
 	}
 	cancelGiftSelection();
-	_query = ParseGiftQuery(_searchField->getLastText(), _query.field);
 	_searchPaused = _searchFailed = false;
 	if (!searching() && !_picker) {
 		stopSearchPage();
@@ -923,8 +725,7 @@ void InnerWidget::refreshMatches(size_t from) {
 		if (_entries->filter == _descriptor.current().filter) {
 			for (auto i = from; i < _entries->list.size(); ++i) {
 				const auto &entry = _entries->list[i];
-				if (_giftFilters.matches(entry.gift)
-					&& MatchesGift(entry.gift, _query)) {
+				if (_giftFilters.matches(entry.gift)) {
 					_matches.push_back(entry);
 				}
 			}
@@ -937,49 +738,25 @@ void InnerWidget::refreshSearchStatus() {
 	if (!_searchStatus) {
 		return;
 	}
-	const auto filtered = _query.field != GiftField::All
-		|| !_giftFilters.empty()
-		|| _descriptor.current().filter != Filter();
-	_filters->setIconColorOverride(filtered
-		? std::make_optional(st::windowActiveTextFg->c)
-		: std::nullopt);
 	if (!searching() && !_searchFailed) {
 		_searchStatus->hide();
 		return;
 	}
 	const auto same = (_entries->filter == _descriptor.current().filter);
-	const auto found = same ? int(_list->size()) : 0;
-	const auto checked = same ? _entries->checked : 0;
-	const auto total = same ? _entries->total : 0;
-	auto message = QString();
-	auto action = QString();
+	auto text = TextWithEntities();
 	if (_searchFailed) {
-		message = searching()
-			? tr::ayu_GiftSearchFailed(tr::now).arg(found)
-			: tr::ayu_GiftLoadFailed(tr::now);
-		action = tr::ayu_GiftSearchRetry(tr::now);
+		text.append(tr::ayu_GiftLoadFailed(tr::now)).append("  ")
+			.append(tr::link(tr::ayu_GiftSearchRetry(tr::now)));
 	} else if (same && _entries->allLoaded) {
-		message = found
-			? tr::ayu_GiftSearchFinished(tr::now).arg(found)
-			: tr::lng_search_tab_no_results(tr::now);
-		if (!_giftFilters.empty()) {
-			action = tr::ayu_GiftFilterResetAll(tr::now);
+		if (_list->empty()) {
+			text.append(tr::lng_search_tab_no_results(tr::now)).append("  ");
 		}
+		text.append(tr::link(tr::ayu_GiftFilterResetAll(tr::now)));
 	} else if (_searchPaused) {
-		message = tr::ayu_GiftSearchPaused(tr::now).arg(found);
-		action = tr::ayu_GiftSearchContinue(tr::now);
+		text.append(tr::link(tr::ayu_GiftSearchContinue(tr::now)));
 	} else {
-		message = (total > checked)
-			? tr::ayu_GiftSearchTotal(tr::now).arg(found).arg(checked).arg(total)
-			: tr::ayu_GiftSearchCount(tr::now).arg(found).arg(checked);
-		action = tr::ayu_GiftSearchPause(tr::now);
-	}
-	if (_query.field != GiftField::All) {
-		message = GiftFieldName(_query.field) + u" · "_q + message;
-	}
-	auto text = TextWithEntities{ message };
-	if (!action.isEmpty()) {
-		text.append("  ").append(tr::link(action));
+		text.append(tr::lng_profile_loading(tr::now)).append("  ")
+			.append(tr::link(tr::ayu_GiftSearchPause(tr::now)));
 	}
 	_searchStatus->setMarkedText(text);
 	_searchStatus->show();
@@ -1318,10 +1095,8 @@ void InnerWidget::loaded(const MTPpayments_SavedStarGifts &result) {
 		cancelDragging();
 		cancelGiftSelection();
 		_entries->list.clear();
-		_entries->checked = 0;
 	}
 	const auto was = _entries->list.size();
-	_entries->checked += data.vgifts().v.size();
 
 	const auto i = ranges::find(
 		_collections,
@@ -2678,13 +2453,8 @@ int InnerWidget::resizeGetHeight(int width) {
 		return 0;
 	}
 	auto result = 0;
-	if (_searchBar) {
-		_searchBar->resizeToWidth(std::max(width - _filters->width(), 1));
-		_searchBar->moveToLeft(0, 0);
-		result += _searchBar->height();
-		_filters->moveToRight(
-			padding.right(),
-			(result - _filters->height()) / 2);
+	if (_searchStatus) {
+		result += padding.top() * 2;
 		const auto gap = style::ConvertScale(6);
 		auto needed = 0;
 		for (const auto chip : _chips) {
@@ -2719,7 +2489,7 @@ int InnerWidget::resizeGetHeight(int width) {
 		_collectionsTabs->move(0, result);
 		result += _collectionsTabs->height() + padding.top();
 	} else {
-		result += _searchBar ? padding.top() : padding.bottom();
+		result += _searchStatus ? padding.top() : padding.bottom();
 	}
 	_gridTop = result;
 

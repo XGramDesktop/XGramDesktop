@@ -194,6 +194,18 @@ void BuildAppearance(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	builder.addSubsectionTitle(tr::ayu_CategoryAppearance());
 
 	ayu.addSettingToggle({
+		.id = u"ayu/detoxMode"_q,
+		.title = tr::ayu_DetoxMode(),
+		.getter = &AyuSettings::detoxMode,
+		.setter = &AyuSettings::setDetoxMode,
+		.icon = { &st::menuIconSilent },
+		.keywords = { u"детокс уведомления размытие аватарки"_q, u"detox mute blur"_q },
+	});
+	builder.addSkip();
+	builder.addDividerText(tr::ayu_DetoxAbout());
+	builder.addSkip();
+
+	ayu.addSettingToggle({
 		.id = u"ayu/materialSwitches"_q,
 		.altIds = { u"ayu/newSwitchStyle"_q },
 		.title = tr::ayu_MaterialSwitches(),
@@ -393,6 +405,15 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.icon = { &st::ayuStreamerModeMenuIcon },
 	});
 #endif // Q_OS_WIN || Q_OS_MAC
+
+	ayu.addSettingToggle({
+		.id = u"ayu/showDetoxToggleInDrawer"_q,
+		.title = tr::ayu_DetoxDrawer(),
+		.getter = &AyuSettings::showDetoxToggleInDrawer,
+		.setter = &AyuSettings::setShowDetoxToggleInDrawer,
+		.icon = { &st::menuIconSilent },
+		.keywords = { u"детокс"_q, u"detox"_q },
+	});
 
 	builder.addSkip();
 }

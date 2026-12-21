@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "dialogs/ui/dialogs_message_view.h"
 
+#include "ayu/ayu_settings.h"
 #include "core/ui_integration.h"
 #include "dialogs/ui/dialogs_layout.h"
 #include "dialogs/ui/dialogs_topics_view.h"
@@ -21,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_text_entity.h"
 #include "main/main_session.h"
 #include "ui/effects/spoiler_mess.h"
+#include "ui/image/image_prepare.h"
 #include "ui/text/custom_emoji_helper.h"
 #include "ui/text/text_options.h"
 #include "ui/text/text_utilities.h"
@@ -333,6 +335,7 @@ void MessageView::prepare(
 		DialogTextOptions(),
 		std::move(context));
 	_textCachedFor = item;
+	_outgoing = item->out();
 	_unreadMedia = item->isUnreadMedia();
 	_imagesCache = std::move(preview.images);
 	if (!ranges::any_of(_imagesCache, &ItemPreviewImage::hasSpoiler)) {
@@ -548,16 +551,34 @@ void MessageView::paint(
 	static const auto ellipsisWidth = st::dialogsTextStyle.font->width(
 		kQEllipsis);
 	if (rect.width() > ellipsisWidth) {
-		_textCache.draw(p, {
-			.position = rect.topLeft(),
-			.availableWidth = rect.width(),
-			.palette = palette,
-			.spoiler = Text::DefaultSpoilerCache(),
-			.now = context.now,
-			.pausedEmoji = context.paused || On(PowerSaving::kEmojiChat),
-			.pausedSpoiler = pausedSpoiler,
-			.elisionHeight = rect.height(),
-		});
+		const auto blur = !_outgoing && AyuSettings::getInstance().detoxMode();
+		const auto draw = [&](QPainter &target, QPoint position) {
+			_textCache.draw(target, {
+				.position = position,
+				.availableWidth = rect.width(),
+				.palette = palette,
+				.spoiler = Text::DefaultSpoilerCache(),
+				.now = context.now,
+				.pausedEmoji = blur || context.paused || On(PowerSaving::kEmojiChat),
+				.pausedSpoiler = blur || pausedSpoiler,
+				.elisionHeight = rect.height(),
+			});
+		};
+		if (!blur) {
+			draw(p, rect.topLeft());
+		} else if (!_textCache.isEmpty()) {
+			const auto radius = std::max(style::ConvertScale(6), 2);
+			const auto area = rect.adjusted(-radius, -radius, radius, radius);
+			auto image = QImage(area.size(), QImage::Format_ARGB32_Premultiplied);
+			image.fill(Qt::transparent);
+			{
+				auto offscreen = QPainter(&image);
+				offscreen.setFont(p.font());
+				offscreen.setPen(p.pen());
+				draw(offscreen, QPoint(radius, radius));
+			}
+			p.drawImage(area.topLeft(), Images::BlurLargeImage(std::move(image), radius));
+		}
 		rect.setLeft(rect.x() + _textCache.maxWidth());
 	}
 	if (jump1) {

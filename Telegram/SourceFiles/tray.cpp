@@ -112,8 +112,13 @@ void Tray::rebuildMenu() {
 	}
 
 	if (!Core::App().passcodeLocked()) {
-		auto notificationsText = _textUpdates.events(
-		) | rpl::map([=] {
+		auto notificationsText = rpl::combine(
+			_textUpdates.events_starting_with({}),
+			AyuSettings::getInstance().detoxModeValue()
+		) | rpl::map([](auto, bool detox) {
+			if (detox) {
+				return tr::ayu_DetoxTray(tr::now);
+			}
 			return Core::App().settings().desktopNotify()
 				? tr::lng_disable_notifications_from_tray(tr::now)
 				: tr::lng_enable_notifications_from_tray(tr::now);
@@ -121,7 +126,14 @@ void Tray::rebuildMenu() {
 
 		_tray.addAction(
 			std::move(notificationsText),
-			[=] { toggleSoundNotifications(); });
+			[=] {
+				auto &settings = AyuSettings::getInstance();
+				if (settings.detoxMode()) {
+					settings.setDetoxMode(false);
+				} else {
+					toggleSoundNotifications();
+				}
+			});
 	}
 
 	const auto &settings = AyuSettings::getInstance();

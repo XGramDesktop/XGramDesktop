@@ -1,13 +1,9 @@
 #include "info/peer_gifts/info_peer_gifts_filters.h"
 
-#include "apiwrap.h"
-#include "ayu/ayu_settings.h"
 #include "data/data_document.h"
 #include "data/data_file_origin.h"
-#include "data/data_session.h"
 #include "data/data_star_gift.h"
 #include "lang/lang_keys.h"
-#include "main/main_session.h"
 #include "settings/settings_common.h"
 #include "ui/dynamic_image.h"
 #include "ui/dynamic_thumbnails.h"
@@ -24,13 +20,7 @@
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 
-#include <QtCore/QDate>
-#include <QtCore/QJsonDocument>
-#include <QtCore/QJsonObject>
-#include <QtCore/QLocale>
 #include <QtGui/QRadialGradient>
-#include <QtNetwork/QNetworkAccessManager>
-#include <QtNetwork/QNetworkReply>
 
 namespace Info::PeerGifts {
 namespace {
@@ -134,20 +124,17 @@ void GiftPickerData::add(const Data::SavedStarGift &gift) {
 		return;
 	}
 	auto &choice = options[key];
-	++choice.count;
+	const auto first = choice.name.isEmpty();
 	if (facet == GiftFacet::Collection) {
-		if (choice.count == 1 || (unique && choice.slug.isEmpty())) {
+		if (first) {
 			choice.name = title;
 			choice.document = info.document;
-			if (unique) {
-				choice.slug = Normalize(unique->slug.section('-', 0, 0));
-			}
 		}
 		return;
 	}
 	const auto fill = [&](const Data::UniqueGiftAttribute &attribute) {
 		const auto value = attribute.rarityValue;
-		if (choice.count == 1) {
+		if (first) {
 			choice.name = attribute.name;
 			choice.minRarity = choice.maxRarity = value;
 			choice.rarity = Data::UniqueGiftAttributeText(attribute);
@@ -176,186 +163,12 @@ void GiftPickerData::add(const Data::SavedStarGift &gift) {
 
 namespace {
 
-enum class Order {
-	Name,
-	Volume,
-	Floor,
-};
-
-struct Quote {
-	std::optional<double> volume;
-	std::optional<double> floor;
-	std::optional<double> change;
-};
-
-using Quotes = QMap<QString, Quote>;
-
-[[nodiscard]] Quotes ReadQuotes(const QByteArray &bytes, QDate &date) {
-	const auto root = QJsonDocument::fromJson(bytes).object();
-	const auto prices = root.value(u"collections"_q).toObject();
-	const auto stats = root.value(u"liquidityIntel"_q)
-		.toObject().value(u"bySlug"_q).toObject();
-	const auto updated = QDate::fromString(
-		root.value(u"asOf"_q).toString(),
-		Qt::ISODate);
-	const auto today = QDateTime::currentDateTimeUtc().date();
-	if (!updated.isValid() || updated.daysTo(today) > 2 || updated > today.addDays(1)) {
-		return {};
-	}
-	date = updated;
-	auto result = Quotes();
-	for (auto i = prices.begin(); i != prices.end(); ++i) {
-		const auto item = i.value().toObject();
-		const auto daily = stats.value(i.key()).toObject()
-			.value(u"velocity"_q).toObject().value(u"h24"_q).toObject();
-		const auto floor = item.value(u"floor"_q);
-		const auto change = item.value(u"ch1"_q);
-		const auto volume = daily.value(u"sumGram"_q);
-		auto quote = Quote();
-		if (floor.toDouble() > 0 && item.value(u"hasToday"_q).toBool()
-				&& !item.value(u"stale"_q).toBool()) {
-			quote.floor = floor.toDouble();
-			if (change.isDouble()) {
-				quote.change = change.toDouble();
-			}
-		}
-		if (volume.isDouble() && volume.toDouble() >= 0
-				&& daily.value(u"count"_q).isDouble()
-				&& daily.value(u"status"_q).toString() != u"unavailable"_q) {
-			quote.volume = volume.toDouble();
-		}
-		if (quote.floor || quote.volume) {
-			result.insert(Normalize(i.key()), quote);
-		}
-	}
-	return result;
-}
-
-[[nodiscard]] QString FormatPrice(std::optional<double> value) {
-	if (!value) {
-		return u"—"_q;
-	}
-	const auto number = *value;
-	const auto compact = (number >= 1000000)
-		? (number / 1000000)
-		: (number >= 10000)
-		? (number / 1000)
-		: number;
-	const auto suffix = (number >= 1000000)
-		? u"M"_q
-		: (number >= 10000)
-		? u"K"_q
-		: QString();
-	auto text = QString::number(compact, 'f', (compact < 1 && compact > 0) ? 3 : 2);
-	while (text.endsWith('0')) {
-		text.chop(1);
-	}
-	if (text.endsWith('.')) {
-		text.chop(1);
-	}
-	return text.replace(u"."_q, QLocale().decimalPoint()) + suffix;
-}
-
-struct CatalogItem {
-	DocumentData *document = nullptr;
-	bool fresh = false;
-};
-
 struct Picker {
 	std::shared_ptr<GiftPickerData> data;
 	GiftChoices draft;
-	QMap<QString, CatalogItem> catalog;
-	Quotes quotes;
-	QDate quoteDate;
-	Order order = Order::Name;
-	bool reverse = false;
-	bool loadingMarket = false;
 	QString query;
 	rpl::event_stream<> updates;
-
-	[[nodiscard]] bool collection() const {
-		return data->facet == GiftFacet::Collection;
-	}
-
-	[[nodiscard]] Quote quote(const GiftChoice &option) const {
-		const auto i = quotes.constFind(option.slug);
-		return (i != quotes.cend())
-			? i.value()
-			: quotes.value(Normalize(option.name));
-	}
 };
-
-void LoadMarket(not_null<Ui::GenericBox*> box, not_null<Picker*> picker) {
-	static auto cached = Quotes();
-	static auto cachedDate = QDate();
-	static auto received = crl::time(0);
-	if (!cached.isEmpty() && crl::now() - received < 30 * 60 * 1000) {
-		picker->quotes = cached;
-		picker->quoteDate = cachedDate;
-		return;
-	}
-	if (AyuSettings::getInstance().reduceNetworkActivity()) {
-		return;
-	}
-	picker->loadingMarket = true;
-	const auto network = new QNetworkAccessManager(box);
-	auto request = QNetworkRequest(QUrl(u"https://tggifts.com/data/observatory.json"_q));
-	request.setTransferTimeout(15000);
-	request.setAttribute(
-		QNetworkRequest::RedirectPolicyAttribute,
-		QNetworkRequest::SameOriginRedirectPolicy);
-	const auto reply = network->get(request);
-	constexpr auto kLimit = 12 * 1024 * 1024;
-	QObject::connect(reply, &QNetworkReply::readyRead, box, [=] {
-		if (reply->bytesAvailable() > kLimit) {
-			reply->abort();
-		}
-	});
-	QObject::connect(reply, &QNetworkReply::finished, box, [=] {
-		picker->loadingMarket = false;
-		if (reply->error() == QNetworkReply::NoError
-			&& reply->bytesAvailable() <= kLimit) {
-			picker->quotes = ReadQuotes(reply->readAll(), picker->quoteDate);
-			if (!picker->quotes.isEmpty()) {
-				cached = picker->quotes;
-				cachedDate = picker->quoteDate;
-				received = crl::now();
-			}
-		}
-		reply->deleteLater();
-		picker->updates.fire({});
-	});
-}
-
-void LoadCatalog(
-		not_null<Ui::GenericBox*> box,
-		not_null<Picker*> picker,
-		not_null<Main::Session*> session) {
-	session->api().request(MTPpayments_GetStarGifts(
-		MTP_int(0)
-	)).done(crl::guard(box, [=](const MTPpayments_StarGifts &result) {
-		if (result.type() != mtpc_payments_starGifts) {
-			return;
-		}
-		const auto &data = result.c_payments_starGifts();
-		for (const auto &gift : data.vgifts().v) {
-			if (gift.type() != mtpc_starGift) {
-				continue;
-			}
-			const auto &item = gift.c_starGift();
-			const auto key = QString::number(uint64(item.vid().v));
-			picker->catalog.insert(key, CatalogItem{
-				.document = session->data().processDocument(item.vsticker()),
-				.fresh = item.is_new(),
-			});
-		}
-		picker->updates.fire({});
-	})).send();
-}
-
-[[nodiscard]] int PriceWidth() {
-	return style::ConvertScale(80);
-}
 
 [[nodiscard]] int Inset() {
 	return style::ConvertScale(16);
@@ -381,8 +194,7 @@ public:
 	void refresh(const GiftChoice &option) {
 		_choice = option;
 		_check.setChecked(_picker->draft.contains(_key), anim::type::normal);
-		const auto meta = _picker->catalog.value(_key);
-		const auto document = meta.document ? meta.document : option.document;
+		const auto document = option.document;
 		if (document != _document) {
 			_document = document;
 			_image = nullptr;
@@ -426,22 +238,9 @@ private:
 			? left + side + gap
 			: left;
 		const auto right = width() - Inset();
-		const auto textWidth = right - nameLeft - (_picker->collection()
-			? 2 * PriceWidth() + gap
-			: 0);
+		const auto textWidth = right - nameLeft;
 		const auto title = st::semiboldFont;
 		const auto small = st::defaultTableSmallButton.style.font;
-		const auto top = (height() - title->height - small->height) / 2;
-		const auto line = top + title->height;
-		const auto draw = [&](int x, int w, int y, const style::font &font,
-				const style::color &color, const QString &text, bool end = false) {
-			p.setPen(color);
-			p.setFont(font);
-			p.drawText(QRect(x, y, w, font->height),
-				Qt::AlignVCenter | (end ? Qt::AlignRight : Qt::AlignLeft),
-				font->elided(text, w));
-		};
-		draw(nameLeft, textWidth, top, title, st::windowBoldFg, _choice.name);
 		auto info = QStringList();
 		if (!_choice.series.isEmpty()) {
 			info.push_back(_choice.series);
@@ -449,31 +248,17 @@ private:
 		if (!_choice.rarity.isEmpty()) {
 			info.push_back(_choice.rarity);
 		}
-		const auto fresh = _picker->catalog.value(_key).fresh;
-		if (fresh) {
-			info.push_front(tr::lng_premium_summary_new_badge(tr::now));
-		}
-		info.push_back(tr::ayu_GiftCount(tr::now).arg(_choice.count));
-		draw(nameLeft, textWidth, line, small,
-			fresh ? st::boxTextFgGood : st::windowSubTextFg,
-			info.join(u" · "_q));
-		if (_picker->collection()) {
-			const auto quote = _picker->quote(_choice);
-			const auto center = (height() - title->height) / 2;
-			const auto col = PriceWidth();
-			draw(right - 2 * col, col, center, st::normalFont, st::windowFg,
-				FormatPrice(quote.volume), true);
-			draw(right - col, col, quote.change ? top : center,
-				title, st::windowBoldFg, FormatPrice(quote.floor), true);
-			if (quote.change) {
-				const auto value = *quote.change;
-				const auto text = (value > 0 ? u"+"_q : QString())
-					+ FormatPrice(value) + '%';
-				draw(right - col, col, line, small,
-					(value < 0) ? st::boxTextFgError
-					: (value > 0) ? st::boxTextFgGood
-					: st::windowSubTextFg, text, true);
-			}
+		const auto top = (height() - title->height
+			- (info.isEmpty() ? 0 : small->height)) / 2;
+		p.setPen(st::windowBoldFg);
+		p.setFont(title);
+		p.drawText(nameLeft, top + title->ascent,
+			title->elided(_choice.name, textWidth));
+		if (!info.isEmpty()) {
+			p.setPen(st::windowSubTextFg);
+			p.setFont(small);
+			p.drawText(nameLeft, top + title->height + small->ascent,
+				small->elided(info.join(u" · "_q), textWidth));
 		}
 	}
 
@@ -502,7 +287,6 @@ public:
 		}
 		const auto query = Normalize(_picker->query);
 		auto keys = std::vector<QString>();
-		auto prices = QMap<QString, std::optional<double>>();
 		for (auto i = options.cbegin(); i != options.cend(); ++i) {
 			const auto &choice = i.value();
 			if (!query.isEmpty()
@@ -511,23 +295,8 @@ public:
 				continue;
 			}
 			keys.push_back(i.key());
-			if (_picker->order != Order::Name) {
-				const auto quote = _picker->quote(choice);
-				prices.insert(i.key(), (_picker->order == Order::Volume)
-					? quote.volume
-					: quote.floor);
-			}
 		}
 		const auto less = [&](const QString &a, const QString &b) {
-			if (_picker->order != Order::Name) {
-				const auto x = prices.value(a);
-				const auto y = prices.value(b);
-				if (bool(x) != bool(y)) {
-					return bool(x);
-				} else if (x != y) {
-					return _picker->reverse ? x < y : x > y;
-				}
-			}
 			const auto difference = QString::compare(
 				options.constFind(a)->name,
 				options.constFind(b)->name,
@@ -535,9 +304,7 @@ public:
 			if (!difference) {
 				return a < b;
 			}
-			return (_picker->order == Order::Name && _picker->reverse)
-				? (difference > 0)
-				: (difference < 0);
+			return difference < 0;
 		};
 		ranges::sort(keys, less);
 		auto unused = base::take(_rows);
@@ -592,13 +359,12 @@ private:
 
 void PreparePicker(
 		not_null<Ui::GenericBox*> box,
-		not_null<Main::Session*> session,
 		std::shared_ptr<GiftPickerData> data,
 		Fn<void(GiftChoices)> apply,
 		Fn<void()> closed,
 		Fn<void()> retry) {
 	box->setTitle(rpl::single(GiftFacetTitle(data->facet)));
-	box->setWidth(style::ConvertScale(460));
+	box->setWidth(st::boxWideWidth);
 	box->setMaxHeight(st::boxMaxListHeight);
 	box->addTopButton(st::boxTitleClose, [=] { box->closeBox(); });
 	box->boxClosing() | rpl::take(1) | rpl::on_next(closed, box->lifetime());
@@ -622,86 +388,15 @@ void PreparePicker(
 		}
 		return false;
 	});
-	if (picker->collection()) {
-		LoadCatalog(box, picker, session);
-		LoadMarket(box, picker);
-		const auto source = top->add(object_ptr<Ui::FlatLabel>(
-			top,
-			QString(),
-			st::giftListAbout), st::boxRowPadding);
-		source->setToolTip(tr::ayu_GiftMarketTip(tr::now));
-		const auto refresh = [=] {
-			auto label = TextWithEntities{ picker->loadingMarket
-				? tr::lng_profile_loading(tr::now)
-				: picker->quotes.isEmpty()
-				? tr::ayu_GiftNoMarket(tr::now)
-				: tr::ayu_GiftMarket(tr::now) };
-			if (picker->quoteDate.isValid() && !picker->quotes.isEmpty()) {
-				label.append(u" · "_q + picker->quoteDate.toString(u"dd.MM"_q));
-			}
-			label.append("\n").append(tr::ayu_GiftMarketSource(tr::now))
-				.append(tr::link(u"TG Gifts (tggifts.com)"_q, u"https://tggifts.com"_q))
-				.append(u" · "_q).append(tr::link(
-					u"CC BY 4.0"_q,
-					u"https://creativecommons.org/licenses/by/4.0/"_q));
-			source->setMarkedText(label);
-		};
-		picker->updates.events() | rpl::on_next(refresh, source->lifetime());
-		refresh();
-	}
-	const auto header = top->add(object_ptr<Ui::FixedHeightWidget>(
-		top,
-		style::ConvertScale(32)));
 	const auto list = box->addRow(
 		object_ptr<ChoiceList>(box, picker),
 		style::margins());
-	const auto sortButton = [&](Order order, QString title) {
-		const auto button = Ui::CreateChild<Ui::LinkButton>(header, title);
-		const auto refresh = [=] {
-			const auto active = (picker->order == order);
-			const auto down = (order != Order::Name) != picker->reverse;
-			button->setText(title + (active
-				? (down ? u" ↓"_q : u" ↑"_q)
-				: QString()));
-			button->setColorOverride(active
-				? st::windowActiveTextFg->c
-				: st::windowSubTextFg->c);
-			const auto y = (header->height() - button->height()) / 2;
-			if (order == Order::Name) {
-				button->moveToLeft(Inset(), y);
-			} else {
-				button->moveToRight(
-					Inset() + (order == Order::Volume ? PriceWidth() : 0),
-					y);
-			}
-		};
-		header->widthValue() | rpl::on_next(refresh, button->lifetime());
-		picker->updates.events() | rpl::on_next(refresh, button->lifetime());
-		button->setClickedCallback([=] {
-			picker->reverse = (picker->order == order) && !picker->reverse;
-			picker->order = order;
-			picker->updates.fire({});
-			box->scrollToY(0);
-		});
-		button->show();
-	};
-	sortButton(Order::Name, u"A–Z"_q);
-	if (picker->collection()) {
-		sortButton(Order::Volume, tr::ayu_GiftVolume(tr::now));
-		sortButton(Order::Floor, tr::ayu_GiftFloor(tr::now));
-	}
-
 	const auto refresh = [=] {
-		auto text = TextWithEntities{ tr::ayu_GiftPickerSelected(tr::now)
-			.arg(picker->draft.size()) };
+		auto text = TextWithEntities();
 		if (data->failed) {
-			text.append(u" · "_q).append(tr::link(tr::ayu_GiftSearchRetry(tr::now)));
+			text.append(tr::link(tr::ayu_GiftSearchRetry(tr::now)));
 		} else if (!data->done) {
-			text.append(u" · "_q).append(
-				tr::ayu_GiftPickerChecked(tr::now).arg(data->checked));
-			if (data->total > data->checked) {
-				text.append(u" / "_q + QString::number(data->total));
-			}
+			text.append(tr::lng_profile_loading(tr::now));
 		}
 		status->setMarkedText(text);
 		list->rebuild();
@@ -715,8 +410,6 @@ void PreparePicker(
 	}, box->lifetime());
 	box->addLeftButton(tr::ayu_GiftReset(), [=] {
 		picker->draft.clear();
-		picker->order = Order::Name;
-		picker->reverse = false;
 		search->setText(QString());
 		picker->updates.fire({});
 		box->scrollToY(0);
@@ -740,7 +433,6 @@ void ShowGiftPicker(
 		Fn<void()> retry) {
 	window->uiShow()->show(Box(
 		PreparePicker,
-		&window->session(),
 		std::move(data),
 		std::move(apply),
 		std::move(closed),

@@ -994,6 +994,17 @@ void MainMenu::setupMenu() {
 			AyuSettings::getInstance().setStreamerMode(enabled);
 		}, streamerModeToggle->lifetime());
 	}
+
+	if (settings.showDetoxToggleInDrawer()) {
+		const auto detoxToggle = addAction(
+			tr::ayu_DetoxMode(),
+			{ &st::menuIconSilent }
+		)->toggleOn(settings.detoxModeValue());
+		detoxToggle->toggledChanges(
+		) | rpl::on_next([](bool enabled) {
+			AyuSettings::getInstance().setDetoxMode(enabled);
+		}, detoxToggle->lifetime());
+	}
 }
 
 void MainMenu::resizeEvent(QResizeEvent *e) {

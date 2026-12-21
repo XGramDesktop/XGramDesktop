@@ -78,6 +78,19 @@ void PaintShape(QPainter &p, const QRectF &rect) {
 	}
 }
 
+void PaintDetox(QPainter &p, const QRectF &rect) {
+	auto gradient = QLinearGradient(rect.topLeft(), rect.bottomRight());
+	gradient.setColorAt(0., QColor(0x71, 0x92, 0x9E));
+	gradient.setColorAt(0.5, QColor(0xAC, 0x8B, 0x86));
+	gradient.setColorAt(1., QColor(0xE6, 0x84, 0x6F));
+	p.save();
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setBrush(gradient);
+	p.setPen(Qt::NoPen);
+	PaintShape(p, rect);
+	p.restore();
+}
+
 QPointF OnlineBadgePosition(int photoSize, double badgeSize, double stroke) {
 	const auto corners = AyuUiSettings::getAvatarCorners();
 	const auto r = double(corners) / AyuUiSettings::kMaxAvatarCorners * photoSize / 2.0;

@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // AyuGram includes
 #include "ayu/ui/ayu_userpic.h"
+#include "ayu/ayu_settings.h"
 
 
 namespace Dialogs {
@@ -70,6 +71,8 @@ TopPeersStrip::TopPeersStrip(
 , _selection(st::topPeersRadius, st::windowBgOver) {
 	setupHeader();
 	setupStrip();
+	AyuSettings::getInstance().detoxModeChanges(
+	) | rpl::on_next([=] { _strip.update(); }, _strip.lifetime());
 
 	std::move(content) | rpl::on_next([=](const TopPeersList &list) {
 		apply(list);
@@ -797,7 +800,7 @@ void TopPeersStrip::paintStrip(QRect clip) {
 				}
 			}
 
-			if (!entry.subscribed) {
+			if (!entry.subscribed && !AyuSettings::getInstance().detoxMode()) {
 				subscribeUserpic(entry);
 			}
 			paintUserpic(p, x, y, i, selected);
@@ -826,6 +829,10 @@ void TopPeersStrip::paintUserpic(
 	const auto &st = st::topPeers;
 	const auto size = st.photo;
 	const auto rect = QRect(x + st.photoLeft, y + st.photoTop, size, size);
+	if (AyuSettings::getInstance().detoxMode()) {
+		AyuUserpic::PaintDetox(p, rect);
+		return;
+	}
 
 	const auto online = entry.onlineShown.value(entry.online ? 1. : 0.);
 	const auto useFrame = !entry.userpicFrame.isNull()

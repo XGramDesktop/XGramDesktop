@@ -975,6 +975,12 @@ void AyuSettings::setShowStreamerToggleInDrawer(bool val) {
 	save();
 }
 
+void AyuSettings::setShowDetoxToggleInDrawer(bool val) {
+	if (_showDetoxToggleInDrawer.current() == val) return;
+	_showDetoxToggleInDrawer = val;
+	save();
+}
+
 void AyuSettings::setShowGhostToggleInTray(bool val) {
 	if (_showGhostToggleInTray.current() == val) return;
 	_showGhostToggleInTray = val;
@@ -1147,6 +1153,12 @@ void AyuSettings::setStreamerMode(bool val) {
 	save();
 }
 
+void AyuSettings::setDetoxMode(bool val) {
+	if (_detoxMode.current() == val) return;
+	_detoxMode = val;
+	save();
+}
+
 void to_json(nlohmann::json &j, const AyuSettings &s) {
 	auto ghostAccounts = nlohmann::json::object();
 	for (const auto &[key, value] : s._ghostAccounts) {
@@ -1222,6 +1234,7 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"showNightModeToggleInDrawer", s._showNightModeToggleInDrawer.current()},
 		{"showGhostToggleInDrawer", s._showGhostToggleInDrawer.current()},
 		{"showStreamerToggleInDrawer", s._showStreamerToggleInDrawer.current()},
+		{"showDetoxToggleInDrawer", s._showDetoxToggleInDrawer.current()},
 		{"showGhostToggleInTray", s._showGhostToggleInTray.current()},
 		{"showStreamerToggleInTray", s._showStreamerToggleInTray.current()},
 		{"monoFont", s._monoFont.current()},
@@ -1248,6 +1261,7 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"avatarCorners", s._avatarCorners.current()},
 		{"singleCornerRadius", s._singleCornerRadius.current()},
 		{"streamerMode", s._streamerMode.current()},
+		{"detoxMode", s._detoxMode.current()},
 		{"messageShotSettings", s._messageShotSettings}
 	};
 }
@@ -1339,6 +1353,7 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._showNightModeToggleInDrawer = ValueOr(j, "showNightModeToggleInDrawer", defaults._showNightModeToggleInDrawer.current());
 	s._showGhostToggleInDrawer = ValueOr(j, "showGhostToggleInDrawer", defaults._showGhostToggleInDrawer.current());
 	s._showStreamerToggleInDrawer = ValueOr(j, "showStreamerToggleInDrawer", defaults._showStreamerToggleInDrawer.current());
+	s._showDetoxToggleInDrawer = ValueOr(j, "showDetoxToggleInDrawer", defaults._showDetoxToggleInDrawer.current());
 	s._showGhostToggleInTray = ValueOr(j, "showGhostToggleInTray", defaults._showGhostToggleInTray.current());
 	s._showStreamerToggleInTray = ValueOr(j, "showStreamerToggleInTray", defaults._showStreamerToggleInTray.current());
 	s._monoFont = ValueOr(j, "monoFont", defaults._monoFont.current());
@@ -1365,6 +1380,7 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._avatarCorners = ValueOr(j, "avatarCorners", defaults._avatarCorners.current());
 	s._singleCornerRadius = ValueOr(j, "singleCornerRadius", defaults._singleCornerRadius.current());
 	s._streamerMode = ValueOr(j, "streamerMode", defaults._streamerMode.current());
+	s._detoxMode = ValueOr(j, "detoxMode", defaults._detoxMode.current());
 
 	const auto messageShotSettings = j.find("messageShotSettings");
 	if (messageShotSettings != j.end() && messageShotSettings->is_object()) {

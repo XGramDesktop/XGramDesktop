@@ -247,6 +247,18 @@ System::System()
 : _waitTimer([=] { showNext(); })
 , _waitForAllGroupedTimer([=] { showGrouped(); })
 , _manager(std::make_unique<DummyManager>(this)) {
+	AyuSettings::getInstance().detoxModeChanges(
+	) | rpl::on_next([=](bool enabled) {
+		if (enabled) {
+			_waitTimer.cancel();
+			_waitForAllGroupedTimer.cancel();
+			_lastForwardedCount = 0;
+			_lastHistoryItemId = FullMsgId();
+			_lastHistorySessionId = 0;
+			_lastSoundId = {};
+			clearAll();
+		}
+	}, lifetime());
 	settingsChanged(
 	) | rpl::on_next([=](ChangeType type) {
 		if (type == ChangeType::DesktopEnabled) {
@@ -659,6 +671,9 @@ bool System::otherAccountSelected(not_null<Main::Session*> session) const {
 }
 
 bool System::allowsNotifications(not_null<Main::Session*> session) const {
+	if (AyuSettings::getInstance().detoxMode()) {
+		return false;
+	}
 	return accountSelected(session)
 		|| ((&session->account() == &Core::App().domain().active())
 			&& !otherAccountSelected(session));
