@@ -83,6 +83,7 @@ struct TopicJumpCache;
 
 namespace Dialogs {
 
+class BasicRow;
 class Row;
 class FakeRow;
 class IndexedList;
@@ -649,6 +650,13 @@ private:
 
 	not_null<IndexedList*> _shownList;
 	FilterId _filterId = 0;
+	struct DetoxFade {
+		base::weak_ptr<BasicRow> row;
+		QRect bounds;
+		Ui::Animations::Simple animation;
+		bool hovered = false;
+	};
+	std::vector<std::unique_ptr<DetoxFade>> _detoxFades;
 	bool _mouseSelection = false;
 	std::optional<QPoint> _lastMousePosition;
 	int _lastRowLocalMouseX = -1;

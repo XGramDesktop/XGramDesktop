@@ -1,5 +1,7 @@
 #include "info/peer_gifts/info_peer_gifts_filters.h"
 
+#include "base/call_delayed.h"
+#include "base/event_filter.h"
 #include "data/data_document.h"
 #include "data/data_file_origin.h"
 #include "data/data_star_gift.h"
@@ -7,20 +9,22 @@
 #include "settings/settings_common.h"
 #include "ui/dynamic_image.h"
 #include "ui/dynamic_thumbnails.h"
-#include "ui/layers/generic_box.h"
+#include "ui/widgets/inner_dropdown.h"
+#include "ui/widgets/scroll_area.h"
 #include "ui/painter.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/vertical_layout.h"
-#include "window/window_session_controller.h"
 
 #include "styles/style_credits.h"
 #include "styles/style_layers.h"
 #include "styles/style_widgets.h"
 
 #include <QtGui/QRadialGradient>
+#include <QtGui/QKeyEvent>
+#include <QtGui/QMouseEvent>
 
 namespace Info::PeerGifts {
 namespace {
@@ -357,86 +361,229 @@ private:
 	std::vector<ChoiceRow*> _visible;
 };
 
-void PreparePicker(
-		not_null<Ui::GenericBox*> box,
+class GiftPickerBody final : public Ui::RpWidget {
+public:
+	GiftPickerBody(
+		not_null<Ui::InnerDropdown*> menu,
 		std::shared_ptr<GiftPickerData> data,
+		int heightLimit,
 		Fn<void(GiftChoices)> apply,
-		Fn<void()> closed,
-		Fn<void()> retry) {
-	box->setTitle(rpl::single(GiftFacetTitle(data->facet)));
-	box->setWidth(st::boxWideWidth);
-	box->setMaxHeight(st::boxMaxListHeight);
-	box->addTopButton(st::boxTitleClose, [=] { box->closeBox(); });
-	box->boxClosing() | rpl::take(1) | rpl::on_next(closed, box->lifetime());
+		Fn<void()> retry,
+		Fn<void()> chooseCollection)
+	: RpWidget(menu)
+	, _limit(heightLimit) {
+		const auto choose = (data->facet == GiftFacet::Model)
+			&& data->filters.get(GiftFacet::Collection).isEmpty();
+		_apply = Ui::CreateChild<Ui::RoundButton>(
+			this,
+			choose ? tr::ayu_GiftChooseSeries() : tr::ayu_GiftResults(),
+			st::defaultActiveButton);
+		_apply->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
+		_apply->setFullRadius(true);
+		_apply->show();
+		_status = Ui::CreateChild<Ui::FlatLabel>(
+			this,
+			QString(),
+			st::giftListAbout);
+		_status->show();
+		const auto hide = [=] {
+			menu->hideAnimated(Ui::InnerDropdown::HideOption::IgnoreShow);
+		};
+		if (choose) {
+			_status->setText(tr::ayu_GiftChooseFirst(tr::now));
+			_apply->setClickedCallback([=] {
+				hide();
+				crl::on_main(chooseCollection);
+			});
+			return;
+		}
 
-	const auto picker = box->lifetime().make_state<Picker>();
-	picker->data = data;
-	picker->draft = data->filters.get(data->facet);
-	const auto top = box->setPinnedToTopContent(
-		object_ptr<Ui::VerticalLayout>(box));
-	const auto search = ::Settings::AddRoundedSearchField(
-		top,
-		tr::lng_dlg_filter());
-	box->setFocusCallback([=] { search->setFocus(); });
-	const auto status = top->add(object_ptr<Ui::FlatLabel>(
-		top,
-		QString(),
-		st::giftListAbout), st::boxRowPadding);
-	status->setClickHandlerFilter([=](const auto &...) {
-		if (data->failed) {
-			retry();
+		const auto picker = lifetime().make_state<Picker>();
+		picker->data = data;
+		picker->draft = data->filters.get(data->facet);
+		_top = Ui::CreateChild<Ui::VerticalLayout>(this);
+		const auto search = ::Settings::AddRoundedSearchField(
+			_top,
+			tr::lng_dlg_filter());
+		_top->show();
+		_status->setClickHandlerFilter([=](const auto &...) {
+			if (data->failed) {
+				retry();
+			}
+			return false;
+		});
+		_scroll = Ui::CreateChild<Ui::ScrollArea>(this, st::defaultSolidScroll);
+		_list = _scroll->setOwnedWidget(object_ptr<ChoiceList>(_scroll, picker));
+		_list->show();
+		_scroll->show();
+		const auto refresh = [=] {
+			auto text = TextWithEntities();
+			if (data->failed) {
+				text.append(tr::link(tr::ayu_GiftSearchRetry(tr::now)));
+			} else if (!data->done) {
+				text.append(tr::lng_profile_loading(tr::now));
+			}
+			_status->setMarkedText(text);
+			_status->setVisible(!text.empty());
+			_list->rebuild();
+			resizeToWidth(width());
+		};
+		picker->updates.events() | rpl::on_next(refresh, lifetime());
+		data->changes.events() | rpl::on_next(refresh, lifetime());
+		search->changes() | rpl::on_next([=] {
+			picker->query = search->getLastText();
+			_list->rebuild();
+			_scroll->scrollToY(0);
+		}, lifetime());
+		_reset = Ui::CreateChild<Ui::LinkButton>(
+			this,
+			tr::ayu_GiftReset(tr::now));
+		_reset->setClickedCallback([=] {
+			picker->draft.clear();
+			search->setText(QString());
+			picker->updates.fire({});
+			_scroll->scrollToY(0);
+		});
+		_reset->show();
+		_apply->setClickedCallback([=] {
+			const auto values = picker->draft;
+			hide();
+			apply(values);
+		});
+		base::call_delayed(menu->st().showDuration + 20, this, [=] {
+			if (menu->isVisible() && !menu->isHiding()) {
+				search->setFocus();
+			}
+		});
+		refresh();
+	}
+
+private:
+	int resizeGetHeight(int newWidth) override {
+		if (newWidth <= 2 * Inset()) {
+			return 0;
 		}
-		return false;
-	});
-	const auto list = box->addRow(
-		object_ptr<ChoiceList>(box, picker),
-		style::margins());
-	const auto refresh = [=] {
-		auto text = TextWithEntities();
-		if (data->failed) {
-			text.append(tr::link(tr::ayu_GiftSearchRetry(tr::now)));
-		} else if (!data->done) {
-			text.append(tr::lng_profile_loading(tr::now));
+		const auto inner = newWidth - 2 * Inset();
+		const auto gap = style::ConvertScale(10);
+		auto y = gap;
+		if (_top) {
+			_top->resizeToWidth(newWidth);
+			_top->moveToLeft(0, 0);
+			y = _top->height();
 		}
-		status->setMarkedText(text);
-		list->rebuild();
-	};
-	picker->updates.events() | rpl::on_next(refresh, box->lifetime());
-	data->changes.events() | rpl::on_next(refresh, box->lifetime());
-	search->changes() | rpl::on_next([=] {
-		picker->query = search->getLastText();
-		list->rebuild();
-		box->scrollToY(0);
-	}, box->lifetime());
-	box->addLeftButton(tr::ayu_GiftReset(), [=] {
-		picker->draft.clear();
-		search->setText(QString());
-		picker->updates.fire({});
-		box->scrollToY(0);
-	});
-	const auto accept = [=] {
-		const auto values = picker->draft;
-		box->closeBox();
-		apply(values);
-	};
-	box->addButton(tr::ayu_GiftResults(), accept);
-	refresh();
-}
+		if (!_status->isHidden()) {
+			_status->resizeToWidth(inner);
+			_status->moveToLeft(Inset(), y);
+			y += _status->height() + gap;
+		}
+		if (_scroll) {
+			const auto height = std::max(
+				style::ConvertScale(56),
+				_limit - y - _apply->height() - 2 * gap);
+			_scroll->setGeometry(0, y, newWidth, height);
+			_list->resizeToWidth(newWidth);
+			y += height + gap;
+			_reset->moveToLeft(Inset(), y + (_apply->height() - _reset->height()) / 2);
+		}
+		const auto skip = _reset ? (_reset->width() + Inset()) : 0;
+		_apply->setFullWidth(std::max(1, inner - skip));
+		_apply->moveToLeft(Inset() + skip, y);
+		return y + _apply->height() + gap;
+	}
+
+	const int _limit;
+	Ui::VerticalLayout *_top = nullptr;
+	Ui::FlatLabel *_status = nullptr;
+	Ui::ScrollArea *_scroll = nullptr;
+	ChoiceList *_list = nullptr;
+	Ui::LinkButton *_reset = nullptr;
+	Ui::RoundButton *_apply = nullptr;
+};
 
 }
 
 void ShowGiftPicker(
-		not_null<Window::SessionController*> window,
+		not_null<Ui::InnerDropdown*> menu,
+		not_null<Ui::RpWidget*> anchor,
+		QRect categories,
 		std::shared_ptr<GiftPickerData> data,
 		Fn<void(GiftChoices)> apply,
 		Fn<void()> closed,
-		Fn<void()> retry) {
-	window->uiShow()->show(Box(
-		PreparePicker,
+		Fn<void()> retry,
+		Fn<void()> chooseCollection) {
+	const auto parent = menu->parentWidget();
+	const auto padding = menu->st().padding;
+	const auto gap = style::ConvertScale(4);
+	const auto width = std::min(
+		style::ConvertScale(364),
+		parent->width() - padding.left() - padding.right());
+	const auto above = categories.top() - gap - padding.top();
+	const auto below = parent->height() - categories.bottom() - 1
+		- gap - padding.bottom();
+	const auto desired = style::ConvertScale(396);
+	const auto up = (below < desired && above > below);
+	const auto height = std::max(1, std::min(desired, up ? above : below));
+	const auto center = anchor->mapTo(parent, anchor->rect().center()).x();
+	const auto left = std::clamp(
+		center - width / 2,
+		padding.left(),
+		parent->width() - padding.right() - width);
+
+	menu->setAutoHiding(false);
+	menu->setHideStartCallback(std::move(closed));
+	menu->setHiddenCallback([=] { menu->deleteLater(); });
+	menu->setOwnedWidget(object_ptr<GiftPickerBody>(
+		menu,
 		std::move(data),
+		height,
 		std::move(apply),
-		std::move(closed),
-		std::move(retry)));
+		std::move(retry),
+		std::move(chooseCollection)));
+	menu->resizeToWidth(width + padding.left() + padding.right());
+	menu->setMaxHeight(height + padding.top() + padding.bottom());
+	const auto y = up
+		? (categories.top() - gap - menu->height() + padding.bottom())
+		: (categories.bottom() + 1 + gap - padding.top());
+	menu->move(left - padding.left(), std::clamp(
+		y,
+		0,
+		std::max(0, parent->height() - menu->height())));
+	const auto close = [=] {
+		if (!menu->isHidden() && !menu->isHiding()) {
+			menu->hideAnimated(Ui::InnerDropdown::HideOption::IgnoreShow);
+		}
+	};
+	base::install_event_filter(menu, anchor, [=](not_null<QEvent*> e) {
+		if (e->type() == QEvent::Hide || e->type() == QEvent::Resize
+				|| e->type() == QEvent::Move) {
+			close();
+		}
+		return base::EventFilterResult::Continue;
+	});
+	base::install_event_filter(QCoreApplication::instance(), [=](not_null<QEvent*> e) {
+		if (menu->isHidden() || menu->isHiding()) {
+			return base::EventFilterResult::Continue;
+		}
+		if (e->type() == QEvent::KeyPress
+			&& static_cast<QKeyEvent*>(e.get())->key() == Qt::Key_Escape
+			&& parent->isActiveWindow()) {
+			close();
+			return base::EventFilterResult::Cancel;
+		} else if (e->type() == QEvent::MouseButtonPress) {
+			const auto point = static_cast<QMouseEvent*>(e.get())->globalPos();
+			if (!menu->rect().marginsRemoved(padding).contains(menu->mapFromGlobal(point))
+				&& !anchor->rect().contains(anchor->mapFromGlobal(point))) {
+				close();
+			}
+		}
+		return base::EventFilterResult::Continue;
+	}, menu->lifetime());
+	using Origin = Ui::PanelAnimation::Origin;
+	const auto right = (center > left + width / 2);
+	menu->raise();
+	menu->showAnimated(up
+		? (right ? Origin::BottomRight : Origin::BottomLeft)
+		: (right ? Origin::TopRight : Origin::TopLeft));
 }
 
 }

@@ -437,7 +437,8 @@ void PaintDialogPreview(
 	if (rect.isEmpty()) {
 		return;
 	}
-	if (!AyuSettings::getInstance().detoxMode()) {
+	const auto reveal = context.detoxReveal;
+	if (!AyuSettings::getInstance().detoxMode() || reveal >= 1.) {
 		draw(p, context);
 		return;
 	}
@@ -463,8 +464,14 @@ void PaintDialogPreview(
 		Qt::IgnoreAspectRatio,
 		Qt::SmoothTransformation);
 	p.save();
+	const auto opacity = p.opacity();
 	p.setRenderHint(QPainter::SmoothPixmapTransform);
+	p.setOpacity(opacity * (1. - reveal));
 	p.drawImage(area, Images::Blur(std::move(reduced), true));
+	if (reveal > 0.) {
+		p.setOpacity(opacity * reveal);
+		p.drawImage(area.topLeft(), image);
+	}
 	p.restore();
 }
 

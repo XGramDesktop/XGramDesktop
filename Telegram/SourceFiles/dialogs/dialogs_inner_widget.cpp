@@ -347,6 +347,7 @@ InnerWidget::InnerWidget(
 	setAccessibleName(tr::lng_recent_chats(tr::now));
 	AyuSettings::getInstance().detoxModeChanges(
 	) | rpl::on_next([=](bool enabled) {
+		_detoxFades.clear();
 		_rowsScrollCache.clear();
 		_cachedRows.clear();
 		if (enabled) {
@@ -1235,6 +1236,59 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 		.narrow = (fullWidth < st::columnMinimalWidthLeft / 2),
 		.insideCommunity = communityModeShown(),
 	};
+	const auto detox = AyuSettings::getInstance().detoxMode();
+	const auto cursor = (detox && underMouse() && !_menuRow.key && !_chatPreviewRow.key)
+		? mapFromGlobal(QCursor::pos())
+		: QPoint(-1, -1);
+	const auto fadeTo = [=](not_null<DetoxFade*> fade, bool hovered) {
+		const auto from = fade->animation.value(fade->hovered ? 1. : 0.);
+		fade->hovered = hovered;
+		fade->animation.start(
+			[=] { update(fade->bounds); },
+			from,
+			hovered ? 1. : 0.,
+			crl::time(180),
+			anim::sineInOut);
+	};
+	if (!_detoxFades.empty()) {
+		std::erase_if(_detoxFades, [&](const auto &fade) {
+			if (!fade->row || fade->bounds.bottom() < _visibleTop
+					|| fade->bounds.top() >= _visibleBottom) {
+				return true;
+			}
+			if (fade->hovered && !fade->bounds.contains(cursor)) {
+				fadeTo(fade.get(), false);
+			}
+			return !fade->hovered && !fade->animation.animating();
+		});
+	}
+	const auto reveal = [&](not_null<BasicRow*> row, int height) -> float64 {
+		if (!detox) {
+			return 0.;
+		}
+		const auto bounds = p.worldTransform().mapRect(QRect(0, 0, width(), height));
+		const auto hovered = bounds.contains(cursor) && rect().contains(cursor);
+		const auto i = ranges::find_if(_detoxFades, [&](const auto &fade) {
+			return fade->row.get() == row.get();
+		});
+		if (i == end(_detoxFades)) {
+			if (!hovered) {
+				return 0.;
+			}
+			auto fade = std::make_unique<DetoxFade>();
+			fade->row = base::make_weak(row);
+			fade->bounds = bounds;
+			fadeTo(fade.get(), true);
+			_detoxFades.push_back(std::move(fade));
+			return 0.;
+		}
+		const auto fade = i->get();
+		fade->bounds = bounds;
+		if (hovered != fade->hovered) {
+			fadeTo(fade, hovered);
+		}
+		return fade->animation.value(hovered ? 1. : 0.);
+	};
 	const auto fillGuard = gsl::finally([&] {
 		// We translate painter down, but it'll be cropped below rect.
 		p.fillRect(rect(), context.currentBg);
@@ -1288,7 +1342,9 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 			: _chatPreviewRow.key
 			? (row->key() == _chatPreviewRow.key)
 			: selected;
+		context.detoxReveal = reveal(row, row->height());
 		const auto cacheAllowed = _rowsScrollCache.scrolling()
+			&& context.detoxReveal == 0.
 			&& batchProgress == 0.
 			&& (!videoUserpic || !context.narrow)
 			&& !active
@@ -1940,6 +1996,7 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 						.now = ms,
 						.searchLowerText = QStringView(searchLowerText),
 						.width = fullWidth,
+						.detoxReveal = reveal(result.get(), _st->height),
 						.active = active,
 						.selected = selected,
 						.paused = videoPaused,
@@ -2033,6 +2090,7 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 						.now = ms,
 						.searchLowerText = QStringView(searchLowerText),
 						.width = fullWidth,
+						.detoxReveal = reveal(result.get(), _st->height),
 						.active = active,
 						.selected = selected,
 						.paused = videoPaused,
@@ -4069,6 +4127,9 @@ void InnerWidget::updateDialogRow(
 
 void InnerWidget::enterEventHook(QEnterEvent *e) {
 	setMouseTracking(true);
+	if (AyuSettings::getInstance().detoxMode()) {
+		update();
+	}
 }
 
 Row *InnerWidget::shownRowByKey(Key key) {

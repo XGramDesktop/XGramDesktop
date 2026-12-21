@@ -9,8 +9,9 @@ namespace Data {
 struct SavedStarGift;
 }
 
-namespace Window {
-class SessionController;
+namespace Ui {
+class InnerDropdown;
+class RpWidget;
 }
 
 namespace Info::PeerGifts {
@@ -65,10 +66,13 @@ struct GiftPickerData {
 };
 
 void ShowGiftPicker(
-	not_null<Window::SessionController*> window,
+	not_null<Ui::InnerDropdown*> menu,
+	not_null<Ui::RpWidget*> anchor,
+	QRect categories,
 	std::shared_ptr<GiftPickerData> data,
 	Fn<void(GiftChoices)> apply,
 	Fn<void()> closed,
-	Fn<void()> retry);
+	Fn<void()> retry,
+	Fn<void()> chooseCollection);
 
 }
