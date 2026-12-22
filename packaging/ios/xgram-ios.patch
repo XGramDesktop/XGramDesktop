@@ -6968,10 +6968,10 @@ index 0000000000000000000000000000000000000000..24b63f46df43f7a5dd5a58490af0dbe4
 +}
 diff --git a/build-system/xgram/HubArchiveChecks.swift b/build-system/xgram/HubArchiveChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..2d5126615f828a1439d03dacb1fa848e4f45ce4e
+index 0000000000000000000000000000000000000000..4f0e32ff02b70e23e9d93b268c090f7d8a88a2a2
 --- /dev/null
 +++ b/build-system/xgram/HubArchiveChecks.swift
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,118 @@
 +import CryptoKit
 +import Foundation
 +import Security
@@ -6984,6 +6984,23 @@ index 0000000000000000000000000000000000000000..2d5126615f828a1439d03dacb1fa848e
 +    }
 +
 +    static func main() throws {
++        let locked = XGramGiftScrollLayout(contentHeight: 1400, viewportHeight: 700, lockedAtTop: true)
++        precondition(locked.canScroll(chained: true))
++        precondition(!locked.canScroll(chained: false))
++        precondition(locked.correction(offset: 45, chained: true, moving: true, dragging: false) == nil)
++        precondition(locked.correction(offset: 45, chained: true, moving: false, dragging: true) == nil)
++        precondition(locked.correction(offset: 45, chained: false, moving: false, dragging: false) == 0)
++        let pinned = XGramGiftScrollLayout(contentHeight: 1400, viewportHeight: 700, lockedAtTop: false)
++        precondition(pinned.canScroll(chained: false))
++        precondition(!pinned.canScrollToTop(offset: 0))
++        precondition(pinned.canScrollToTop(offset: 45))
++        precondition(pinned.correction(offset: 700, chained: true, moving: false, dragging: false) == nil)
++        let short = XGramGiftScrollLayout(contentHeight: 240, viewportHeight: 700, lockedAtTop: false)
++        precondition(short.maxOffset == 0 && short.correction(offset: 700, chained: true, moving: false, dragging: false) == 0)
++        precondition(!XGramGiftScrollLayout.acceptsFilterPan(velocity: CGPoint(x: 25, y: 80), overflow: 150))
++        precondition(!XGramGiftScrollLayout.acceptsFilterPan(velocity: CGPoint(x: 80, y: 5), overflow: 0))
++        precondition(XGramGiftScrollLayout.acceptsFilterPan(velocity: CGPoint(x: -80, y: 5), overflow: 150))
++
 +        let gifts = [
 +            XGramGiftFacets(collection: "Star", model: "Gold", backdrop: "Mint"),
 +            XGramGiftFacets(collection: "Star", model: "Silver", backdrop: "Sky"),
@@ -7476,12 +7493,50 @@ index 0000000000000000000000000000000000000000..76417abf6faa02796aece323c6c026b3
 +                ROOT / "build-system/xgram/ChatToolChecks.swift", "-o", exe
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
+diff --git a/build-system/xgram/test_gift_scroll.py b/build-system/xgram/test_gift_scroll.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d3cb2a9661707e79ebf8821e41648ee8ce900e13
+--- /dev/null
++++ b/build-system/xgram/test_gift_scroll.py
+@@ -0,0 +1,32 @@
++from pathlib import Path
++import unittest
++
++
++SOURCES = Path(__file__).resolve().parents[2] / "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources"
++
++
++class GiftScrollIntegrationTests(unittest.TestCase):
++    def test_gift_grid_participates_in_the_profile_scroll_chain(self):
++        pane = (SOURCES / "PeerInfoGiftsPaneNode.swift").read_text(encoding="utf-8")
++        # Otherwise PeerInfoPaneNode supplies its default nil engine. Neither
++        # ProfileScreen's ScrollFlightLink nor PeerInfoScreen's handoff then works.
++        self.assertTrue("public var scrollEngine: PhysicsScrollEngine?" in pane)
++        self.assertTrue("onChainMembershipChanged" in pane)
++        self.assertTrue("self.engine.contentHost" in pane)
++        self.assertFalse("ASScrollNode()" in pane)
++
++    def test_drag_selection_tracks_the_current_pan(self):
++        pane = (SOURCES / "PeerInfoGiftsPaneNode.swift").read_text(encoding="utf-8")
++        self.assertTrue("selectionGesture.delegate = viewport" in pane)
++        self.assertTrue("otherGestureRecognizer === self.engine?.drivingPanGestureRecognizer" in pane)
++
++    def test_first_row_leaves_status_bar_taps_to_the_profile(self):
++        pane = (SOURCES / "PeerInfoGiftsPaneNode.swift").read_text(encoding="utf-8")
++        handler = pane.split("public func scrollToTop() -> Bool {", 1)[1].split("\n    }", 1)[0]
++        self.assertIn("return false", handler)
++
++    def test_filter_strip_does_not_intercept_page_scroll(self):
++        bar = (SOURCES / "XGramGiftFilterBar.swift").read_text(encoding="utf-8")
++        self.assertTrue("scrollsToTop = false" in bar)
++        self.assertTrue("gestureRecognizerShouldBegin" in bar)
++        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
 diff --git a/build-system/xgram/test_hub_archive.py b/build-system/xgram/test_hub_archive.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a3313dbaf04a67c39c5d65111d2ae546a38e22bd
+index 0000000000000000000000000000000000000000..5c49a12930acb2c904c62dd06a6bb092d589fab4
 --- /dev/null
 +++ b/build-system/xgram/test_hub_archive.py
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,45 @@
 +from pathlib import Path
 +import platform
 +import subprocess
@@ -7522,6 +7577,7 @@ index 0000000000000000000000000000000000000000..a3313dbaf04a67c39c5d65111d2ae546
 +                "submodules/ChatListUI/Sources/XGramHubAccountUsage.swift",
 +                "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramContactIndicator.swift",
 +                "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift",
++                "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift",
 +                "submodules/TelegramCore/Sources/Settings/XGramArchiveStorage.swift",
 +                "build-system/xgram/HubArchiveChecks.swift", "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
@@ -21288,18 +21344,60 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
              if let current = self.footerText {
                  footerText = current
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-index ce92654c81f09ccc1e98c624d61632b92c682590..0456af4707c29971c7ccd2b5581a36446749ff4d 100644
+index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af5f086c8e 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-@@ -98,6 +98,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -37,8 +37,25 @@ import PromptUI
+ import CollectionTabItemComponent
+ import EdgeEffect
+ import AlertComponent
++import CoreList
+ 
+-public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerInfoIslandPane, UIScrollViewDelegate {
++private final class GiftScrollViewport: UIView, UIGestureRecognizerDelegate {
++    weak var engine: PhysicsScrollEngine?
++    var scrollPage: ((UIAccessibilityScrollDirection) -> Bool)?
++
++    // The selection recognizer yields fast vertical swipes. Only ask the
++    // current pan to wait for it, without installing a permanent dependency
++    // on a profile that also hosts other tabs.
++    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
++        return otherGestureRecognizer === self.engine?.drivingPanGestureRecognizer
++    }
++
++    override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
++        return self.scrollPage?(direction) ?? false
++    }
++}
++
++public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerInfoIslandPane {
+     public enum GiftCollection: Equatable {
+         case all
+         case collection(Int32)
+@@ -96,8 +113,21 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+     /// new pane, today's screen included, whose only remaining use, Settings, has no tabs): the background then follows it
+     /// through the layout's transition.
      private var receivesPageColor = false
-     private let scrollNode: ASScrollNode
+-    private let scrollNode: ASScrollNode
++    private let scrollNode: ASDisplayNode
++    private let engine = PhysicsScrollEngine()
++    private let scrollIndicator = UIView()
++    private var scrollLayout = XGramGiftScrollLayout(contentHeight: 0.0, viewportHeight: 0.0, lockedAtTop: true)
++    public var scrollEngine: PhysicsScrollEngine? {
++        return self.engine
++    }
++
++    // During a keyframe animation the host's model bounds already point at
++    // the destination. Virtualize the rows at the current sampled offset.
++    private var visibleGiftBounds: CGRect {
++        return CGRect(origin: CGPoint(x: 0.0, y: self.engine.offset), size: self.scrollNode.bounds.size).insetBy(dx: 0.0, dy: -10.0)
++    }
      private var giftsListView: GiftsListView
 +    private let giftFilterBar = XGramGiftFilterBar(frame: .zero)
      
      private let tabSelector = ComponentView<Empty>()
      public private(set) var currentCollection: GiftCollection = .all
-@@ -106,6 +107,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -106,6 +136,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
      private var panelContentContainer: UIView?
      private var panelButton: ComponentView<Empty>?
      private var panelCheck: ComponentView<Empty>?
@@ -21308,10 +21406,74 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..0456af4707c29971c7ccd2b5581a3644
          
      private var currentParams: (size: CGSize, topInset: CGFloat, sideInset: CGFloat, bottomInset: CGFloat, deviceMetrics: DeviceMetrics, visibleHeight: CGFloat, isScrollingLockedAtTop: Bool, expandProgress: CGFloat, navigationHeight: CGFloat, presentationData: PresentationData)?
      
-@@ -239,6 +242,39 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
-         self.scrollNode.view.contentInsetAdjustmentBehavior = .never
-         self.scrollNode.view.delegate = self
-         self.scrollNode.view.scrollsToTop = false
+@@ -158,13 +190,34 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         }
+         
+         self.backgroundNode = ASDisplayNode()
+-        self.scrollNode = ASScrollNode()
++        self.scrollNode = ASDisplayNode(viewBlock: { GiftScrollViewport(frame: .zero) })
+         self.giftsListView = GiftsListView(context: context, peerId: peerId, profileGifts: profileGifts, giftsCollections: profileGiftsCollections, canSelect: false)
+                 
+         super.init()
+                 
+         self.addSubnode(self.backgroundNode)
+         self.addSubnode(self.scrollNode)
++        self.engine.decelerationMode = .keyframe
++        self.engine.panBeginsOverControls = true
++        self.engine.setEdges(min: 0.0, max: 0.0)
++        self.engine.onChainMembershipChanged = { [weak self] in
++            self?.updateGestureOwnership()
++        }
++        self.engine.onScroll = { [weak self] _ in
++            self?.updateScrolling(interactive: true, transition: .immediate)
++        }
++        self.engine.onWillBeginDragging = { [weak self] in
++            guard let self else { return }
++            cancelContextGestures(view: self.engine.contentHost)
++            self.scrollIndicator.layer.removeAllAnimations()
++            self.scrollIndicator.alpha = 1.0
++        }
++        self.engine.onDidEndDragging = { [weak self] in
++            self?.hideScrollIndicator()
++        }
++        self.engine.onDidEndDecelerating = { [weak self] in
++            self?.hideScrollIndicator()
++        }
+         
+         self.statusPromise.set(self.giftsListView.status)
+         self.ready.set(self.giftsListView.isReady)
+@@ -230,23 +283,116 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+     }
+     
+     deinit {
++        self.engine.tearDown()
+         self.collectionsDisposable?.dispose()
+     }
+         
+     public override func didLoad() {
+         super.didLoad()
+         
+-        self.scrollNode.view.contentInsetAdjustmentBehavior = .never
+-        self.scrollNode.view.delegate = self
+-        self.scrollNode.view.scrollsToTop = false
++        self.scrollNode.clipsToBounds = true
++        self.scrollNode.view.addSubview(self.engine.contentHost)
++        self.scrollIndicator.alpha = 0.0
++        self.scrollIndicator.layer.cornerRadius = 1.5
++        self.scrollIndicator.isUserInteractionEnabled = false
++        self.scrollNode.view.addSubview(self.scrollIndicator)
++        let viewport = self.scrollNode.view as? GiftScrollViewport
++        viewport?.engine = self.engine
++        viewport?.scrollPage = { [weak self] direction in
++            guard let self, let params = self.currentParams, !params.isScrollingLockedAtTop,
++                  direction == .up || direction == .down else { return false }
++            let page = max(1.0, params.size.height - params.topInset - params.bottomInset - 80.0)
++            let target = max(0.0, min(self.scrollLayout.maxOffset, self.engine.offset + (direction == .down ? page : -page)))
++            guard abs(target - self.engine.offset) > 0.5 else { return false }
++            self.engine.play(.scroll(target: target))
++            UIAccessibility.post(notification: .pageScrolled, argument: nil)
++            return true
++        }
 +
 +        let selectionGesture = ItemRangeSelectionGesture(prepare: { [weak self] point in
 +            guard let self, let panel = self.selectionPanel, !panel.changingVisibility else { return nil }
@@ -21325,30 +21487,30 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..0456af4707c29971c7ccd2b5581a3644
 +            self.giftsListView.extendSelection(to: self.giftsListView.convert(point, from: self.view))
 +        }, scroll: { [weak self] distance in
 +            guard let self, self.selectionPanel != nil else { return }
-+            let scroll = self.scrollNode.view
-+            let y = max(0.0, min(scroll.contentOffset.y + distance, scroll.contentSize.height - scroll.bounds.height))
-+            if y != scroll.contentOffset.y {
-+                scroll.contentOffset = CGPoint(x: 0.0, y: y)
-+            }
++            self.setGiftOffset(self.engine.offset + distance)
 +        }, finish: { [weak self] cancelled in
 +            self?.giftsListView.finishSelection(cancelled: cancelled)
 +        })
 +        selectionGesture.isEnabled = false
++        selectionGesture.delegate = viewport
 +        self.view.addGestureRecognizer(selectionGesture)
-+        self.scrollNode.view.panGestureRecognizer.require(toFail: selectionGesture)
 +        self.selectionGesture = selectionGesture
++        self.updateGestureOwnership()
 +        self.giftFilterBar.apply = { [weak self] filter in
 +            guard let self, self.selectionPanel == nil, !self.isReordering,
 +                  self.giftsListView.giftFilter != filter else { return }
-+            self.scrollNode.view.setContentOffset(.zero, animated: false)
++            self.setGiftOffset(0.0)
 +            self.giftsListView.setGiftFilter(filter)
 +            self.updateScrolling(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .easeInOut(duration: 0.22))
 +        }
-+        self.scrollNode.view.addSubview(self.giftFilterBar)
++        self.engine.contentHost.addSubview(self.giftFilterBar)
          
          if let tabSelectorView = self.tabSelector.view {
-             self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
-@@ -247,6 +283,53 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+-            self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
++            self.engine.contentHost.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
+         } else {
+-            self.scrollNode.view.insertSubview(self.giftsListView, at: 0)
++            self.engine.contentHost.insertSubview(self.giftsListView, at: 0)
          }
      }
      
@@ -21402,7 +21564,72 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..0456af4707c29971c7ccd2b5581a3644
      private func item(at point: CGPoint) -> (AnyHashable, ComponentView<Empty>)? {
          return self.giftsListView.item(at: self.giftsListView.convert(point, from: self.view))
      }
-@@ -431,6 +514,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -372,16 +518,58 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+     }
+     
+     public func scrollToTop() -> Bool {
+-        self.scrollNode.view.setContentOffset(.zero, animated: true)
++        guard self.scrollLayout.canScrollToTop(offset: self.engine.presentedOffset) else { return false }
++        self.engine.play(.scroll(target: 0.0))
+         return true
+     }
+-    
+-    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
++
++    private func updateGestureOwnership() {
++        let enabled = self.scrollLayout.canScroll(chained: self.engine.isChainedTrailer)
++        if self.engine.isScrollEnabled != enabled {
++            self.engine.isScrollEnabled = enabled
++        }
++    }
++
++    private func setGiftOffset(_ value: CGFloat) {
++        let target = min(self.scrollLayout.maxOffset, max(0.0, value))
++        guard target != self.engine.offset || self.engine.isMoving else { return }
++        self.engine.setOffset(target)
+         self.updateScrolling(interactive: true, transition: .immediate)
+     }
+-    
+-    public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+-        cancelContextGestures(view: scrollView)
++
++    private func hideScrollIndicator() {
++        UIView.animate(withDuration: 0.25, delay: 0.25, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
++            self.scrollIndicator.alpha = 0.0
++        })
++    }
++
++    private func updateScrollRange(contentHeight: CGFloat, bottomInset: CGFloat, topInset: CGFloat) {
++        guard let params = self.currentParams else { return }
++        let layout = XGramGiftScrollLayout(contentHeight: contentHeight, viewportHeight: params.size.height, lockedAtTop: params.isScrollingLockedAtTop)
++        let previous = self.scrollLayout
++        self.scrollLayout = layout
++        self.updateGestureOwnership()
++        if previous.maxOffset != layout.maxOffset {
++            self.engine.setEdges(min: 0.0, max: layout.maxOffset)
++        }
++        let pan = self.engine.drivingPanGestureRecognizer
++        let dragging = pan.state == .began || pan.state == .changed
++        if let target = layout.correction(offset: self.engine.offset, chained: self.engine.isChainedTrailer, moving: self.engine.isMoving, dragging: dragging) {
++            self.engine.setOffset(target)
++            // setOffset doesn't call onScroll. Refresh the visible tiles at
++            // the clamped position when a shorter collection replaces a long one.
++            _ = self.giftsListView.updateScrolling(topInset: topInset, visibleBounds: self.visibleGiftBounds, transition: .immediate)
++        }
++        let top = params.topInset + 4.0
++        let track = params.size.height - top - max(4.0, bottomInset)
++        self.scrollIndicator.isHidden = layout.maxOffset == 0.0 || track <= 24.0
++        if !self.scrollIndicator.isHidden {
++            let height = max(24.0, track * params.size.height / contentHeight)
++            let fraction = min(1.0, max(0.0, self.engine.offset / layout.maxOffset))
++            let x = self.view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? 3.0 : params.size.width - 6.0
++            self.scrollIndicator.backgroundColor = params.presentationData.theme.list.itemPrimaryTextColor.withAlphaComponent(0.35)
++            self.scrollIndicator.frame = CGRect(x: x, y: top + fraction * (track - height), width: 3.0, height: height)
++        }
+     }
+     
+     private func displayUnpinScreen(gift: ProfileGiftsContext.State.StarGift, completion: (() -> Void)? = nil) {
+@@ -431,6 +619,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          guard self.currentCollection != collection else {
              return
          }
@@ -21412,7 +21639,43 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..0456af4707c29971c7ccd2b5581a3644
          var animateRight = false
          if case let .collection(currentId) = self.currentCollection {
              if case let .collection(nextId) = collection {
-@@ -753,6 +839,15 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -495,7 +686,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         self.giftsListView.parentController = self.parentController
+         self.giftsListView.frame = previousGiftsListView.frame
+                                         
+-        self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: previousGiftsListView)
++        self.engine.contentHost.insertSubview(self.giftsListView, aboveSubview: previousGiftsListView)
+         
+         let multiplier = animateRight ? 1.0 : -1.0
+         
+@@ -508,7 +699,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         self.updateScrolling(transition: .spring(duration: 0.25))
+         
+         if let params = self.currentParams {
+-            let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
++            let visibleBounds = self.visibleGiftBounds
+             let _ = self.giftsListView.update(size: params.size, sideInset: params.sideInset, bottomInset: params.bottomInset, deviceMetrics: params.deviceMetrics, visibleHeight: params.visibleHeight - self.frame.minY, isScrollingLockedAtTop: params.isScrollingLockedAtTop, expandProgress: params.expandProgress, presentationData: params.presentationData, synchronous: true, visibleBounds: visibleBounds, transition: .immediate)
+         }
+     }
+@@ -603,7 +794,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+     
+     func updateScrolling(interactive: Bool = false, transition: ComponentTransition) {
+         if let params = self.currentParams {
+-            let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
++            let visibleBounds = self.visibleGiftBounds
+                 
+             var topInset: CGFloat = params.topInset
+             
+@@ -736,7 +927,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+                 if let tabSelectorView = self.tabSelector.view {
+                     if tabSelectorView.superview == nil {
+                         tabSelectorView.alpha = 1.0
+-                        self.scrollNode.view.insertSubview(tabSelectorView, at: 0)
++                        self.engine.contentHost.insertSubview(tabSelectorView, at: 0)
+                         
+                         if !transition.animation.isImmediate {
+                             tabSelectorView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.25)
+@@ -753,6 +944,15 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  })
              }
              
@@ -21428,7 +21691,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..0456af4707c29971c7ccd2b5581a3644
              var contentHeight = self.giftsListView.updateScrolling(topInset: topInset, visibleBounds: visibleBounds, transition: transition)
              
              var bottomScrollInset: CGFloat = 0.0
-@@ -770,7 +865,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -770,7 +970,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              if !self.canGift || self.resultsAreEmpty {
                  panelVisibility = 0.0
              }
@@ -21438,7 +21701,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..0456af4707c29971c7ccd2b5581a3644
              
              if let current = self.panelContentContainer {
                  panelContentContainer = current
-@@ -780,6 +876,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -780,6 +981,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  self.panelContentContainer = panelContentContainer
              }
              
@@ -21446,13 +21709,19 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..0456af4707c29971c7ccd2b5581a3644
              let panelTransition: ComponentTransition = .immediate
              if let current = self.panelEdgeEffectView {
                  panelEdgeEffectView = current
-@@ -947,9 +1044,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -947,19 +1149,23 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              
              ComponentTransition.spring(duration: 0.4).setSublayerTransform(view: panelContentContainer, transform: CATransform3DMakeTranslation(0.0, bottomPanelHeight * (1.0 - panelVisibility), 0.0))
              
 -            contentHeight += bottomPanelHeight
 -            bottomScrollInset = bottomPanelHeight - 40.0
 -            contentHeight += params.bottomInset
+-            
+-            self.scrollNode.view.scrollIndicatorInsets = UIEdgeInsets(top: 50.0, left: 0.0, bottom: bottomScrollInset, right: 0.0)
+-            
+-            let contentSize = CGSize(width: params.size.width, height: contentHeight)
+-            if self.scrollNode.view.contentSize != contentSize {
+-                self.scrollNode.view.contentSize = contentSize
 +            if let selectionPanel = self.selectionPanel {
 +                if !interactive {
 +                    self.updateSelectionPanel(transition: transition)
@@ -21464,11 +21733,17 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..0456af4707c29971c7ccd2b5581a3644
 +            } else {
 +                contentHeight += bottomPanelHeight + params.bottomInset
 +                bottomScrollInset = bottomPanelHeight - 40.0
-+            }
-             
-             self.scrollNode.view.scrollIndicatorInsets = UIEdgeInsets(top: 50.0, left: 0.0, bottom: bottomScrollInset, right: 0.0)
-             
-@@ -1211,6 +1317,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+             }
++
++            self.updateScrollRange(contentHeight: contentHeight, bottomInset: bottomScrollInset, topInset: topInset)
+         }
+         
+-        let bottomContentOffset = max(0.0, self.scrollNode.view.contentSize.height - self.scrollNode.view.contentOffset.y - self.scrollNode.view.frame.height)
++        let bottomContentOffset = max(0.0, self.scrollLayout.maxOffset - self.engine.offset)
+         if bottomContentOffset < 200.0 {
+             Queue.mainQueue().justDispatch {
+                 self.giftsListView.loadMore()
+@@ -1211,6 +1417,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              }
          }
          
@@ -21486,6 +21761,47 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..0456af4707c29971c7ccd2b5581a3644
          if case let .unique(gift) = gift.gift {
              let link = "https://t.me/nft/\(gift.slug)"
              
+@@ -1523,17 +1740,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         }
+         transition.updateFrame(node: self.backgroundNode, frame: CGRect(origin: CGPoint(x: 0.0, y: topInset), size: CGSize(width: size.width, height: size.height - topInset)))
+         transition.updateFrame(node: self.scrollNode, frame: CGRect(origin: CGPoint(), size: size))
++        let host = self.engine.contentHost
++        if host.bounds.size != size {
++            host.bounds.size = size
++            host.center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
++        }
+         
+-        let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
++        let visibleBounds = self.visibleGiftBounds
+         
+         let contentHeight = self.giftsListView.update(size: size, sideInset: sideInset, bottomInset: bottomInset, deviceMetrics: deviceMetrics, visibleHeight: visibleHeight - self.frame.minY, isScrollingLockedAtTop: isScrollingLockedAtTop, expandProgress: expandProgress, presentationData: presentationData, synchronous: synchronous, visibleBounds: visibleBounds, transition: transition)
+         transition.updateFrame(view: self.giftsListView, frame: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: max(size.height, contentHeight))))
+         
+-        if isScrollingLockedAtTop {
+-            self.scrollNode.view.contentOffset = .zero
+-        }
+-        self.scrollNode.view.isScrollEnabled = !isScrollingLockedAtTop
+-
+         self.updateScrolling(transition: ComponentTransition(transition))
+ 
+         // The bottom panel's edge fades the pane's background over the gifts: its colour follows the background's, so a
+@@ -1554,12 +1771,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+     }
+     
+     public func transferVelocity(_ velocity: CGFloat) {
+-        if velocity > 0.0 {
+-//            self.scrollNode.transferVelocity(velocity)
+-        }
++        guard !self.engine.isChainedTrailer, self.engine.isScrollEnabled, self.scrollLayout.maxOffset > 0.0,
++              velocity.isFinite, velocity > 0.0 else { return }
++        self.engine.play(.deceleration(velocity: velocity * 1000.0))
+     }
+     
+     public func cancelPreviewGestures() {
++        cancelContextGestures(view: self.engine.contentHost)
+     }
+     
+     public func transitionNodeForGallery(messageId: EngineMessage.Id, media: EngineMedia) -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))? {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..dea3ec8b63330a8b5fd40bad9f7a323da32585af
@@ -21544,18 +21860,32 @@ index 0000000000000000000000000000000000000000..dea3ec8b63330a8b5fd40bad9f7a323d
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilterBar.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilterBar.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e6503535317b198fa21cc180cf4bfd3b288ca669
+index 0000000000000000000000000000000000000000..25ef31427c820140ff758a5c01d16cd3fab085b0
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilterBar.swift
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,178 @@
 +import UIKit
 +import TelegramPresentationData
++
++private final class GiftFilterScroller: UIScrollView {
++    override func touchesShouldCancel(in view: UIView) -> Bool {
++        return true
++    }
++
++    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
++        if gestureRecognizer === self.panGestureRecognizer,
++           !XGramGiftScrollLayout.acceptsFilterPan(velocity: self.panGestureRecognizer.velocity(in: self), overflow: self.contentSize.width - self.bounds.width) {
++            return false
++        }
++        return super.gestureRecognizerShouldBegin(gestureRecognizer)
++    }
++}
 +
 +/// Lives in the profile's scroller, directly below Telegram's collection tabs.
 +/// The UIButton menus use the native presentation, dismissal and checkmarks.
 +final class XGramGiftFilterBar: UIView {
 +    private typealias Field = XGramGiftFilter.Field
-+    private let scroller = UIScrollView()
++    private let scroller = GiftFilterScroller()
 +    private let reset = UIButton(type: .system)
 +    private var buttons: [Field: UIButton] = [:]
 +    private weak var list: GiftsListView?
@@ -21568,6 +21898,8 @@ index 0000000000000000000000000000000000000000..e6503535317b198fa21cc180cf4bfd3b
 +    override init(frame: CGRect) {
 +        super.init(frame: frame)
 +        self.scroller.showsHorizontalScrollIndicator = false
++        self.scroller.scrollsToTop = false
++        self.scroller.isDirectionalLockEnabled = true
 +        self.scroller.contentInsetAdjustmentBehavior = .never
 +        self.scroller.delaysContentTouches = false
 +        self.addSubview(self.scroller)
@@ -21707,6 +22039,45 @@ index 0000000000000000000000000000000000000000..e6503535317b198fa21cc180cf4bfd3b
 +            }
 +        }
 +        self.scroller.contentSize = CGSize(width: max(width, contentWidth), height: self.bounds.height)
++        self.scroller.isScrollEnabled = contentWidth > width + 0.5
++    }
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..66cbf3b2672859c2bf3c9f6daf7a36a6070555c7
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift
+@@ -0,0 +1,32 @@
++import Foundation
++
++struct XGramGiftScrollLayout {
++    let contentHeight: CGFloat
++    let viewportHeight: CGFloat
++    let lockedAtTop: Bool
++
++    var maxOffset: CGFloat { return max(0.0, self.contentHeight - self.viewportHeight) }
++
++    // While linked, the page owns the entire drag, including the distance
++    // above the pin. Disabling the trailer here would end that drag.
++    func canScroll(chained: Bool) -> Bool {
++        return chained || !self.lockedAtTop
++    }
++
++    func correction(offset: CGFloat, chained: Bool, moving: Bool, dragging: Bool) -> CGFloat? {
++        // The page can report its new position one frame before the grid.
++        // Never stop a shared drag or a deceleration crossing the pin.
++        if chained && (moving || dragging) { return nil }
++        if self.lockedAtTop { return offset == 0.0 ? nil : 0.0 }
++        if !moving && !dragging && offset > self.maxOffset { return self.maxOffset }
++        return nil
++    }
++
++    func canScrollToTop(offset: CGFloat) -> Bool {
++        return !self.lockedAtTop && offset > 0.5
++    }
++
++    static func acceptsFilterPan(velocity: CGPoint, overflow: CGFloat) -> Bool {
++        return overflow > 0.5 && abs(velocity.x) > abs(velocity.y)
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
