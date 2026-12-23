@@ -6968,10 +6968,10 @@ index 0000000000000000000000000000000000000000..24b63f46df43f7a5dd5a58490af0dbe4
 +}
 diff --git a/build-system/xgram/HubArchiveChecks.swift b/build-system/xgram/HubArchiveChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..4f0e32ff02b70e23e9d93b268c090f7d8a88a2a2
+index 0000000000000000000000000000000000000000..e6689549dd33f31644c36e6a2130d5de3852b871
 --- /dev/null
 +++ b/build-system/xgram/HubArchiveChecks.swift
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,133 @@
 +import CryptoKit
 +import Foundation
 +import Security
@@ -6984,19 +6984,34 @@ index 0000000000000000000000000000000000000000..4f0e32ff02b70e23e9d93b268c090f7d
 +    }
 +
 +    static func main() throws {
-+        let locked = XGramGiftScrollLayout(contentHeight: 1400, viewportHeight: 700, lockedAtTop: true)
-+        precondition(locked.canScroll(chained: true))
-+        precondition(!locked.canScroll(chained: false))
-+        precondition(locked.correction(offset: 45, chained: true, moving: true, dragging: false) == nil)
-+        precondition(locked.correction(offset: 45, chained: true, moving: false, dragging: true) == nil)
-+        precondition(locked.correction(offset: 45, chained: false, moving: false, dragging: false) == 0)
-+        let pinned = XGramGiftScrollLayout(contentHeight: 1400, viewportHeight: 700, lockedAtTop: false)
-+        precondition(pinned.canScroll(chained: false))
-+        precondition(!pinned.canScrollToTop(offset: 0))
-+        precondition(pinned.canScrollToTop(offset: 45))
-+        precondition(pinned.correction(offset: 700, chained: true, moving: false, dragging: false) == nil)
-+        let short = XGramGiftScrollLayout(contentHeight: 240, viewportHeight: 700, lockedAtTop: false)
-+        precondition(short.maxOffset == 0 && short.correction(offset: 700, chained: true, moving: false, dragging: false) == 0)
++        // A swipe up into the grid must work both at its start and after returning.
++        let up = CGPoint(x: 2, y: -16)
++        let down = CGPoint(x: -3, y: 22)
++        for offset in [CGFloat(0), 140, 320, 80, 2, 0] {
++            precondition(!XGramGiftScrollLayout.yieldToProfile(offset: offset, translation: up, velocity: .zero))
++            precondition(XGramGiftScrollLayout.yieldToProfile(offset: offset, translation: down, velocity: .zero) == (offset == 0))
++        }
++        precondition(XGramGiftScrollLayout.yieldToProfile(offset: -5, translation: .zero, velocity: down))
++        precondition(!XGramGiftScrollLayout.yieldToProfile(offset: -5, translation: .zero, velocity: up))
++        precondition(!XGramGiftScrollLayout.yieldToProfile(offset: 0, translation: CGPoint(x: 55, y: 3), velocity: .zero))
++        precondition(!XGramGiftScrollLayout.yieldToProfile(offset: 0, translation: .zero, velocity: .zero))
++
++        // Compare both scroll directions and incomplete rows with an exhaustive layout.
++        for columns in 3 ... 5 {
++            for count in [0, 1, 2, 4, 17, 200] {
++                for y in stride(from: -100, through: 8700, by: 37) {
++                    let bounds = CGRect(x: 0, y: CGFloat(y), width: 390, height: 660)
++                    let visible = XGramGiftScrollLayout.visibleItems(count: count, columns: columns, top: 154, height: 115, spacing: 10, bounds: bounds)
++                    let expected = (0 ..< count).filter { index in
++                        let top = CGFloat(154 + index / columns * 125)
++                        return top < bounds.maxY && top + 115 > bounds.minY
++                    }
++                    precondition(Array(visible) == expected)
++                }
++            }
++        }
++        let largeGrid = XGramGiftScrollLayout.visibleItems(count: 50000, columns: 3, top: 140, height: 110, spacing: 10, bounds: CGRect(x: 0, y: 150000, width: 390, height: 840))
++        precondition(largeGrid.count <= 24 && largeGrid.lowerBound > 3000)
 +        precondition(!XGramGiftScrollLayout.acceptsFilterPan(velocity: CGPoint(x: 25, y: 80), overflow: 150))
 +        precondition(!XGramGiftScrollLayout.acceptsFilterPan(velocity: CGPoint(x: 80, y: 5), overflow: 0))
 +        precondition(XGramGiftScrollLayout.acceptsFilterPan(velocity: CGPoint(x: -80, y: 5), overflow: 150))
@@ -7495,11 +7510,13 @@ index 0000000000000000000000000000000000000000..76417abf6faa02796aece323c6c026b3
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
 diff --git a/build-system/xgram/test_gift_scroll.py b/build-system/xgram/test_gift_scroll.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d3cb2a9661707e79ebf8821e41648ee8ce900e13
+index 0000000000000000000000000000000000000000..b06907b72efbb1a7ddf118ef6754bc1cfa21df79
 --- /dev/null
 +++ b/build-system/xgram/test_gift_scroll.py
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,44 @@
 +from pathlib import Path
++import subprocess
++import sys
 +import unittest
 +
 +
@@ -7507,19 +7524,29 @@ index 0000000000000000000000000000000000000000..d3cb2a9661707e79ebf8821e41648ee8
 +
 +
 +class GiftScrollIntegrationTests(unittest.TestCase):
-+    def test_gift_grid_participates_in_the_profile_scroll_chain(self):
++    def test_scroll_view_owns_the_grid_pan(self):
 +        pane = (SOURCES / "PeerInfoGiftsPaneNode.swift").read_text(encoding="utf-8")
-+        # Otherwise PeerInfoPaneNode supplies its default nil engine. Neither
-+        # ProfileScreen's ScrollFlightLink nor PeerInfoScreen's handoff then works.
-+        self.assertTrue("public var scrollEngine: PhysicsScrollEngine?" in pane)
-+        self.assertTrue("onChainMembershipChanged" in pane)
-+        self.assertTrue("self.engine.contentHost" in pane)
-+        self.assertFalse("ASScrollNode()" in pane)
++        self.assertTrue("XGramGiftScrollView(" in pane)
++        self.assertFalse("PhysicsScrollEngine" in pane)
++        self.assertTrue("panGestureRecognizer.require(toFail: selectionGesture)" in pane)
 +
-+    def test_drag_selection_tracks_the_current_pan(self):
++    def test_drag_only_updates_visible_gifts(self):
 +        pane = (SOURCES / "PeerInfoGiftsPaneNode.swift").read_text(encoding="utf-8")
-+        self.assertTrue("selectionGesture.delegate = viewport" in pane)
-+        self.assertTrue("otherGestureRecognizer === self.engine?.drivingPanGestureRecognizer" in pane)
++        grid = (SOURCES / "GiftsListView.swift").read_text(encoding="utf-8")
++        self.assertTrue("func scrollViewDidScroll" in pane)
++        handler = pane.split("func scrollViewDidScroll", 1)[1].split("\n    }", 1)[0]
++        self.assertIn("updateVisibleGifts", handler)
++        self.assertFalse("self.updateScrolling(" in handler)
++        self.assertTrue("XGramGiftScrollLayout.visibleItems" in grid)
++        self.assertTrue("for index in visibleItems" in grid)
++
++    @unittest.skipUnless(sys.platform == "darwin", "Requires iPhone SDK")
++    def test_iphone_pan_handler(self):
++        subprocess.run([
++            "xcrun", "--sdk", "iphoneos", "swiftc", "-swift-version", "5",
++            "-target", "arm64-apple-ios15.0", "-typecheck", "-warnings-as-errors",
++            SOURCES / "XGramGiftScrollLayout.swift", SOURCES / "XGramGiftScrollView.swift",
++        ], check=True, timeout=120)
 +
 +    def test_first_row_leaves_status_bar_taps_to_the_profile(self):
 +        pane = (SOURCES / "PeerInfoGiftsPaneNode.swift").read_text(encoding="utf-8")
@@ -20959,7 +20986,7 @@ index 0000000000000000000000000000000000000000..578ca13dfb8f7222ede9265b4b5ba4a3
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0feb6df73a6 100644
+index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65ca6ff13e 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 @@ -28,6 +28,29 @@ import ButtonComponent
@@ -21005,7 +21032,16 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
      
      private var dataDisposable: Disposable?
          
-@@ -85,9 +109,43 @@ final class GiftsListView: UIView {
+@@ -59,6 +83,8 @@ final class GiftsListView: UIView {
+     
+     private var currentParams: (size: CGSize, sideInset: CGFloat, bottomInset: CGFloat, deviceMetrics: DeviceMetrics, visibleHeight: CGFloat, isScrollingLockedAtTop: Bool, expandProgress: CGFloat, presentationData: PresentationData)?
+     private var visibleBounds: CGRect?
++    private var renderedItems: Range<Int>?
++    private var laidOutHeight: CGFloat = 0.0
+     private var topInset: CGFloat?
+     
+     private var theme: PresentationTheme?
+@@ -85,9 +111,43 @@ final class GiftsListView: UIView {
      private var filteredResultsAreEmpty = false
      
      var onContentUpdated: () -> Void = { }
@@ -21049,7 +21085,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
      var selectionUpdated: () -> Void = { }
      
      var displayUnpinScreen: ((ProfileGiftsContext.State.StarGift, (() -> Void)?) -> Void)?
-@@ -95,13 +153,10 @@ final class GiftsListView: UIView {
+@@ -95,13 +155,10 @@ final class GiftsListView: UIView {
      var selectedItems: [ProfileGiftsContext.State.StarGift] {
          var gifts: [ProfileGiftsContext.State.StarGift] = []
          var existingIds = Set<AnyHashable>()
@@ -21066,7 +21102,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
                  }
              }
          }
-@@ -112,6 +167,87 @@ final class GiftsListView: UIView {
+@@ -112,6 +169,87 @@ final class GiftsListView: UIView {
          }
          return gifts
      }
@@ -21154,7 +21190,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
      
      private(set) var pinnedReferences: [StarGiftReference] = []
      private var isReordering: Bool = false
-@@ -144,7 +280,7 @@ final class GiftsListView: UIView {
+@@ -144,7 +282,7 @@ final class GiftsListView: UIView {
          self.giftsCollections = giftsCollections
          self.canSelect = canSelect
          self.ignoreCollection = ignoreCollection
@@ -21163,7 +21199,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
                  
          if let value = context.currentAppConfiguration.with({ $0 }).data?["stargifts_pinned_to_top_limit"] as? Double {
              self.maxPinnedCount = Int(value)
-@@ -157,12 +293,34 @@ final class GiftsListView: UIView {
+@@ -157,12 +295,34 @@ final class GiftsListView: UIView {
          self.dataDisposable = combineLatest(
              queue: Queue.mainQueue(),
              profileGifts.state,
@@ -21200,7 +21236,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
              let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
              self.statusPromise.set(.single(PeerInfoStatusData(text: presentationData.strings.SharedMedia_GiftCount(state.count ?? 0), isActivity: true, key: .gifts)))
              
-@@ -197,19 +355,21 @@ final class GiftsListView: UIView {
+@@ -197,19 +357,21 @@ final class GiftsListView: UIView {
                  self.starsProducts = stateItems
                  self.pinnedReferences = Array(stateItems.filter { $0.pinnedToTop }.compactMap { $0.reference })
              } else {
@@ -21225,7 +21261,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
              
              if !self.deletedReferences.isEmpty {
                  self.deletedReferences = self.deletedReferences.filter { reference in
-@@ -217,8 +377,9 @@ final class GiftsListView: UIView {
+@@ -217,8 +379,9 @@ final class GiftsListView: UIView {
                  }
              }
              
@@ -21237,7 +21273,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
              }
          })
          
-@@ -335,6 +496,9 @@ final class GiftsListView: UIView {
+@@ -335,6 +498,9 @@ final class GiftsListView: UIView {
      func updateIsReordering(isReordering: Bool, animated: Bool) {
          if self.isReordering != isReordering {
              self.isReordering = isReordering
@@ -21247,18 +21283,67 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
              
              self.reorderRecognizer?.isEnabled = isReordering
              
-@@ -522,8 +686,10 @@ final class GiftsListView: UIView {
-         var validIds: [AnyHashable] = []
-         var itemFrame = CGRect(origin: CGPoint(x: itemsSideInset, y: topInset), size: starsOptionSize)
+@@ -501,6 +667,11 @@ final class GiftsListView: UIView {
+         return super.point(inside: point, with: event)
+     }
          
++    func updateVisibleGifts(in bounds: CGRect) {
++        guard let topInset = self.topInset else { return }
++        _ = self.updateScrolling(interactive: true, topInset: topInset, visibleBounds: bounds, transition: .immediate)
++    }
++
+     func updateScrolling(interactive: Bool = false, topInset: CGFloat, visibleBounds: CGRect, transition: ComponentTransition) -> CGFloat {
+         self.topInset = topInset
+         self.visibleBounds = visibleBounds
+@@ -519,17 +690,25 @@ final class GiftsListView: UIView {
+         
+         let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)
+                     
+-        var validIds: [AnyHashable] = []
+-        var itemFrame = CGRect(origin: CGPoint(x: itemsSideInset, y: topInset), size: starsOptionSize)
+-        
+-        var index: Int32 = 0
+-        for product in starsProducts {
+-            var isVisible = false
++        let visibleItems = XGramGiftScrollLayout.visibleItems(
++            count: starsProducts.count, columns: itemsInRow, top: topInset,
++            height: starsOptionSize.height, spacing: optionSpacing, bounds: visibleBounds
++        )
++        if interactive && self.renderedItems == visibleItems {
++            return self.laidOutHeight
++        }
++        self.renderedItems = visibleItems
++        var validIds = Set<AnyHashable>()
 +        self.selectionFrames.removeAll(keepingCapacity: true)
-         var index: Int32 = 0
-         for product in starsProducts {
++        for index in visibleItems {
++            let product = starsProducts[index]
 +            let selectionId = self.canSelect ? self.selectionId(product) : nil
-             var isVisible = false
++            let itemFrame = CGRect(
++                x: itemsSideInset + CGFloat(index % itemsInRow) * (starsOptionSize.width + optionSpacing),
++                y: topInset + CGFloat(index / itemsInRow) * (starsOptionSize.height + optionSpacing),
++                width: starsOptionSize.width, height: starsOptionSize.height
++            )
              if visibleBounds.intersects(itemFrame) {
-                 isVisible = true
-@@ -596,12 +762,10 @@ final class GiftsListView: UIView {
+-                isVisible = true
+-            }
+-            
+-            if isVisible {
+                 let info: String
+                 switch product.gift {
+                 case let .generic(gift):
+@@ -540,7 +719,10 @@ final class GiftsListView: UIView {
+                 let stableId = product.reference?.stringValue ?? "\(index)"
+                 let id = "\(stableId)_\(info)"
+                 let itemId = AnyHashable(id)
+-                validIds.append(itemId)
++                validIds.insert(itemId)
++                if interactive, !self.canSelect, !self.isReordering, self.starsItems[itemId] != nil {
++                    continue
++                }
+                 
+                 var itemTransition = transition
+                 let visibleItem: ComponentView<Empty>
+@@ -596,12 +778,10 @@ final class GiftsListView: UIView {
                      }
                  }
                  
@@ -21274,7 +21359,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
                  
                  var itemAlpha: CGFloat = 1.0
                  if isAdded {
-@@ -622,7 +786,7 @@ final class GiftsListView: UIView {
+@@ -622,7 +802,7 @@ final class GiftsListView: UIView {
                              resellPrice: resellAmount?.amount.value,
                              resellPriceCurrency: resellAmount?.currency ?? .stars,
                              isHidden: !product.savedToProfile,
@@ -21283,7 +21368,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
                              isPinned: !self.canSelect && product.pinnedToTop,
                              isEditing: self.isReordering && !self.isCollection,
                              mode: self.canSelect && !isAdded ? .select : .profile,
-@@ -636,16 +800,14 @@ final class GiftsListView: UIView {
+@@ -636,16 +816,14 @@ final class GiftsListView: UIView {
                                      return
                                  }
                                  if self.canSelect {
@@ -21307,7 +21392,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
                                  } else if self.isReordering {
                                      if case .unique = product.gift, !product.pinnedToTop, let reference = product.reference, let items = self.starsProducts {
                                          if self.pinnedReferences.count >= self.maxPinnedCount {
-@@ -686,8 +848,11 @@ final class GiftsListView: UIView {
+@@ -686,8 +864,11 @@ final class GiftsListView: UIView {
                                          allSubjects: allSubjects,
                                          index: index,
                                          allSubjectsUpdates: self.profileGifts.state
@@ -21321,7 +21406,30 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
                                          },
                                          loadMoreSubjects: { [weak self] in
                                              self?.profileGifts.loadMore()
-@@ -1020,7 +1185,11 @@ final class GiftsListView: UIView {
+@@ -835,12 +1016,6 @@ final class GiftsListView: UIView {
+                     }
+                 }
+             }
+-            itemFrame.origin.x += itemFrame.width + optionSpacing
+-            if itemFrame.maxX > params.size.width {
+-                itemFrame.origin.x = itemsSideInset
+-                itemFrame.origin.y += starsOptionSize.height + optionSpacing
+-            }
+-            index += 1
+         }
+         
+         var removeIds: [AnyHashable] = []
+@@ -865,6 +1040,9 @@ final class GiftsListView: UIView {
+         for id in removeIds {
+             self.starsItems.removeValue(forKey: id)
+         }
++        if interactive {
++            return self.laidOutHeight
++        }
+         
+         var contentHeight = ceil(CGFloat(starsProducts.count) / CGFloat(defaultItemsInRow)) * (starsOptionSize.height + optionSpacing) - optionSpacing + topInset + 16.0
+         
+@@ -1020,7 +1198,11 @@ final class GiftsListView: UIView {
                              guard let self else {
                                  return
                              }
@@ -21334,7 +21442,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
                          },
                          animateScale: false
                      )
-@@ -1104,7 +1273,7 @@ final class GiftsListView: UIView {
+@@ -1104,7 +1286,7 @@ final class GiftsListView: UIView {
          
          fadeTransition.setAlpha(view: self.emptyResultsClippingView, alpha: emptyResultsAreVisible ? 1.0 : 0.0)
          
@@ -21343,61 +21451,29 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..e3954bf1a368a174bec7d14cb5fee0fe
              let footerText: ComponentView<Empty>
              if let current = self.footerText {
                  footerText = current
+@@ -1141,6 +1323,7 @@ final class GiftsListView: UIView {
+             }
+         }
+                         
++        self.laidOutHeight = contentHeight
+         return contentHeight
+     }
+         
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af5f086c8e 100644
+index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf2930cd79 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-@@ -37,8 +37,25 @@ import PromptUI
- import CollectionTabItemComponent
- import EdgeEffect
- import AlertComponent
-+import CoreList
- 
--public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerInfoIslandPane, UIScrollViewDelegate {
-+private final class GiftScrollViewport: UIView, UIGestureRecognizerDelegate {
-+    weak var engine: PhysicsScrollEngine?
-+    var scrollPage: ((UIAccessibilityScrollDirection) -> Bool)?
-+
-+    // The selection recognizer yields fast vertical swipes. Only ask the
-+    // current pan to wait for it, without installing a permanent dependency
-+    // on a profile that also hosts other tabs.
-+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-+        return otherGestureRecognizer === self.engine?.drivingPanGestureRecognizer
-+    }
-+
-+    override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
-+        return self.scrollPage?(direction) ?? false
-+    }
-+}
-+
-+public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerInfoIslandPane {
-     public enum GiftCollection: Equatable {
-         case all
-         case collection(Int32)
-@@ -96,8 +113,21 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
-     /// new pane, today's screen included, whose only remaining use, Settings, has no tabs): the background then follows it
+@@ -97,7 +97,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
      /// through the layout's transition.
      private var receivesPageColor = false
--    private let scrollNode: ASScrollNode
-+    private let scrollNode: ASDisplayNode
-+    private let engine = PhysicsScrollEngine()
-+    private let scrollIndicator = UIView()
-+    private var scrollLayout = XGramGiftScrollLayout(contentHeight: 0.0, viewportHeight: 0.0, lockedAtTop: true)
-+    public var scrollEngine: PhysicsScrollEngine? {
-+        return self.engine
-+    }
-+
-+    // During a keyframe animation the host's model bounds already point at
-+    // the destination. Virtualize the rows at the current sampled offset.
-+    private var visibleGiftBounds: CGRect {
-+        return CGRect(origin: CGPoint(x: 0.0, y: self.engine.offset), size: self.scrollNode.bounds.size).insetBy(dx: 0.0, dy: -10.0)
-+    }
+     private let scrollNode: ASScrollNode
++    private var loadMoreScheduled = false
      private var giftsListView: GiftsListView
 +    private let giftFilterBar = XGramGiftFilterBar(frame: .zero)
      
      private let tabSelector = ComponentView<Empty>()
      public private(set) var currentCollection: GiftCollection = .all
-@@ -106,6 +136,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -106,6 +108,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
      private var panelContentContainer: UIView?
      private var panelButton: ComponentView<Empty>?
      private var panelCheck: ComponentView<Empty>?
@@ -21406,74 +21482,19 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af
          
      private var currentParams: (size: CGSize, topInset: CGFloat, sideInset: CGFloat, bottomInset: CGFloat, deviceMetrics: DeviceMetrics, visibleHeight: CGFloat, isScrollingLockedAtTop: Bool, expandProgress: CGFloat, navigationHeight: CGFloat, presentationData: PresentationData)?
      
-@@ -158,13 +190,34 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -158,7 +162,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          }
          
          self.backgroundNode = ASDisplayNode()
 -        self.scrollNode = ASScrollNode()
-+        self.scrollNode = ASDisplayNode(viewBlock: { GiftScrollViewport(frame: .zero) })
++        self.scrollNode = ASScrollNode(viewBlock: { XGramGiftScrollView(frame: .zero) })
          self.giftsListView = GiftsListView(context: context, peerId: peerId, profileGifts: profileGifts, giftsCollections: profileGiftsCollections, canSelect: false)
                  
          super.init()
-                 
-         self.addSubnode(self.backgroundNode)
-         self.addSubnode(self.scrollNode)
-+        self.engine.decelerationMode = .keyframe
-+        self.engine.panBeginsOverControls = true
-+        self.engine.setEdges(min: 0.0, max: 0.0)
-+        self.engine.onChainMembershipChanged = { [weak self] in
-+            self?.updateGestureOwnership()
-+        }
-+        self.engine.onScroll = { [weak self] _ in
-+            self?.updateScrolling(interactive: true, transition: .immediate)
-+        }
-+        self.engine.onWillBeginDragging = { [weak self] in
-+            guard let self else { return }
-+            cancelContextGestures(view: self.engine.contentHost)
-+            self.scrollIndicator.layer.removeAllAnimations()
-+            self.scrollIndicator.alpha = 1.0
-+        }
-+        self.engine.onDidEndDragging = { [weak self] in
-+            self?.hideScrollIndicator()
-+        }
-+        self.engine.onDidEndDecelerating = { [weak self] in
-+            self?.hideScrollIndicator()
-+        }
-         
-         self.statusPromise.set(self.giftsListView.status)
-         self.ready.set(self.giftsListView.isReady)
-@@ -230,23 +283,116 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
-     }
-     
-     deinit {
-+        self.engine.tearDown()
-         self.collectionsDisposable?.dispose()
-     }
-         
-     public override func didLoad() {
-         super.didLoad()
-         
--        self.scrollNode.view.contentInsetAdjustmentBehavior = .never
--        self.scrollNode.view.delegate = self
--        self.scrollNode.view.scrollsToTop = false
-+        self.scrollNode.clipsToBounds = true
-+        self.scrollNode.view.addSubview(self.engine.contentHost)
-+        self.scrollIndicator.alpha = 0.0
-+        self.scrollIndicator.layer.cornerRadius = 1.5
-+        self.scrollIndicator.isUserInteractionEnabled = false
-+        self.scrollNode.view.addSubview(self.scrollIndicator)
-+        let viewport = self.scrollNode.view as? GiftScrollViewport
-+        viewport?.engine = self.engine
-+        viewport?.scrollPage = { [weak self] direction in
-+            guard let self, let params = self.currentParams, !params.isScrollingLockedAtTop,
-+                  direction == .up || direction == .down else { return false }
-+            let page = max(1.0, params.size.height - params.topInset - params.bottomInset - 80.0)
-+            let target = max(0.0, min(self.scrollLayout.maxOffset, self.engine.offset + (direction == .down ? page : -page)))
-+            guard abs(target - self.engine.offset) > 0.5 else { return false }
-+            self.engine.play(.scroll(target: target))
-+            UIAccessibility.post(notification: .pageScrolled, argument: nil)
-+            return true
-+        }
+@@ -239,6 +243,39 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         self.scrollNode.view.contentInsetAdjustmentBehavior = .never
+         self.scrollNode.view.delegate = self
+         self.scrollNode.view.scrollsToTop = false
 +
 +        let selectionGesture = ItemRangeSelectionGesture(prepare: { [weak self] point in
 +            guard let self, let panel = self.selectionPanel, !panel.changingVisibility else { return nil }
@@ -21487,30 +21508,30 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af
 +            self.giftsListView.extendSelection(to: self.giftsListView.convert(point, from: self.view))
 +        }, scroll: { [weak self] distance in
 +            guard let self, self.selectionPanel != nil else { return }
-+            self.setGiftOffset(self.engine.offset + distance)
++            let scroll = self.scrollNode.view
++            let y = max(0.0, min(scroll.contentOffset.y + distance, scroll.contentSize.height - scroll.bounds.height))
++            if y != scroll.contentOffset.y {
++                scroll.contentOffset = CGPoint(x: 0.0, y: y)
++            }
 +        }, finish: { [weak self] cancelled in
 +            self?.giftsListView.finishSelection(cancelled: cancelled)
 +        })
 +        selectionGesture.isEnabled = false
-+        selectionGesture.delegate = viewport
 +        self.view.addGestureRecognizer(selectionGesture)
++        self.scrollNode.view.panGestureRecognizer.require(toFail: selectionGesture)
 +        self.selectionGesture = selectionGesture
-+        self.updateGestureOwnership()
 +        self.giftFilterBar.apply = { [weak self] filter in
 +            guard let self, self.selectionPanel == nil, !self.isReordering,
 +                  self.giftsListView.giftFilter != filter else { return }
-+            self.setGiftOffset(0.0)
++            self.scrollNode.view.setContentOffset(.zero, animated: false)
 +            self.giftsListView.setGiftFilter(filter)
 +            self.updateScrolling(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .easeInOut(duration: 0.22))
 +        }
-+        self.engine.contentHost.addSubview(self.giftFilterBar)
++        self.scrollNode.view.addSubview(self.giftFilterBar)
          
          if let tabSelectorView = self.tabSelector.view {
--            self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
-+            self.engine.contentHost.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
-         } else {
--            self.scrollNode.view.insertSubview(self.giftsListView, at: 0)
-+            self.engine.contentHost.insertSubview(self.giftsListView, at: 0)
+             self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
+@@ -247,6 +284,53 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          }
      }
      
@@ -21564,72 +21585,29 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af
      private func item(at point: CGPoint) -> (AnyHashable, ComponentView<Empty>)? {
          return self.giftsListView.item(at: self.giftsListView.convert(point, from: self.view))
      }
-@@ -372,16 +518,58 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -372,14 +456,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
      }
      
      public func scrollToTop() -> Bool {
--        self.scrollNode.view.setContentOffset(.zero, animated: true)
-+        guard self.scrollLayout.canScrollToTop(offset: self.engine.presentedOffset) else { return false }
-+        self.engine.play(.scroll(target: 0.0))
++        guard self.scrollNode.view.contentOffset.y > 0.5 else { return false }
+         self.scrollNode.view.setContentOffset(.zero, animated: true)
          return true
      }
 -    
--    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
 +
-+    private func updateGestureOwnership() {
-+        let enabled = self.scrollLayout.canScroll(chained: self.engine.isChainedTrailer)
-+        if self.engine.isScrollEnabled != enabled {
-+            self.engine.isScrollEnabled = enabled
-+        }
-+    }
-+
-+    private func setGiftOffset(_ value: CGFloat) {
-+        let target = min(self.scrollLayout.maxOffset, max(0.0, value))
-+        guard target != self.engine.offset || self.engine.isMoving else { return }
-+        self.engine.setOffset(target)
-         self.updateScrolling(interactive: true, transition: .immediate)
+     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+-        self.updateScrolling(interactive: true, transition: .immediate)
++        // Tabs, filters and the action panel only need layout on content or
++        // geometry changes. While dragging, only the visible rows change.
++        self.giftsListView.updateVisibleGifts(in: scrollView.bounds.insetBy(dx: 0.0, dy: -10.0))
++        self.loadMoreIfNeeded()
      }
 -    
--    public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
--        cancelContextGestures(view: scrollView)
 +
-+    private func hideScrollIndicator() {
-+        UIView.animate(withDuration: 0.25, delay: 0.25, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
-+            self.scrollIndicator.alpha = 0.0
-+        })
-+    }
-+
-+    private func updateScrollRange(contentHeight: CGFloat, bottomInset: CGFloat, topInset: CGFloat) {
-+        guard let params = self.currentParams else { return }
-+        let layout = XGramGiftScrollLayout(contentHeight: contentHeight, viewportHeight: params.size.height, lockedAtTop: params.isScrollingLockedAtTop)
-+        let previous = self.scrollLayout
-+        self.scrollLayout = layout
-+        self.updateGestureOwnership()
-+        if previous.maxOffset != layout.maxOffset {
-+            self.engine.setEdges(min: 0.0, max: layout.maxOffset)
-+        }
-+        let pan = self.engine.drivingPanGestureRecognizer
-+        let dragging = pan.state == .began || pan.state == .changed
-+        if let target = layout.correction(offset: self.engine.offset, chained: self.engine.isChainedTrailer, moving: self.engine.isMoving, dragging: dragging) {
-+            self.engine.setOffset(target)
-+            // setOffset doesn't call onScroll. Refresh the visible tiles at
-+            // the clamped position when a shorter collection replaces a long one.
-+            _ = self.giftsListView.updateScrolling(topInset: topInset, visibleBounds: self.visibleGiftBounds, transition: .immediate)
-+        }
-+        let top = params.topInset + 4.0
-+        let track = params.size.height - top - max(4.0, bottomInset)
-+        self.scrollIndicator.isHidden = layout.maxOffset == 0.0 || track <= 24.0
-+        if !self.scrollIndicator.isHidden {
-+            let height = max(24.0, track * params.size.height / contentHeight)
-+            let fraction = min(1.0, max(0.0, self.engine.offset / layout.maxOffset))
-+            let x = self.view.effectiveUserInterfaceLayoutDirection == .rightToLeft ? 3.0 : params.size.width - 6.0
-+            self.scrollIndicator.backgroundColor = params.presentationData.theme.list.itemPrimaryTextColor.withAlphaComponent(0.35)
-+            self.scrollIndicator.frame = CGRect(x: x, y: top + fraction * (track - height), width: 3.0, height: height)
-+        }
+     public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+         cancelContextGestures(view: scrollView)
      }
-     
-     private func displayUnpinScreen(gift: ProfileGiftsContext.State.StarGift, completion: (() -> Void)? = nil) {
-@@ -431,6 +619,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -431,6 +519,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          guard self.currentCollection != collection else {
              return
          }
@@ -21639,43 +21617,16 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af
          var animateRight = false
          if case let .collection(currentId) = self.currentCollection {
              if case let .collection(nextId) = collection {
-@@ -495,7 +686,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
-         self.giftsListView.parentController = self.parentController
-         self.giftsListView.frame = previousGiftsListView.frame
-                                         
--        self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: previousGiftsListView)
-+        self.engine.contentHost.insertSubview(self.giftsListView, aboveSubview: previousGiftsListView)
-         
-         let multiplier = animateRight ? 1.0 : -1.0
-         
-@@ -508,7 +699,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
-         self.updateScrolling(transition: .spring(duration: 0.25))
-         
-         if let params = self.currentParams {
--            let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
-+            let visibleBounds = self.visibleGiftBounds
-             let _ = self.giftsListView.update(size: params.size, sideInset: params.sideInset, bottomInset: params.bottomInset, deviceMetrics: params.deviceMetrics, visibleHeight: params.visibleHeight - self.frame.minY, isScrollingLockedAtTop: params.isScrollingLockedAtTop, expandProgress: params.expandProgress, presentationData: params.presentationData, synchronous: true, visibleBounds: visibleBounds, transition: .immediate)
-         }
+@@ -601,7 +692,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         self.parentController?.presentInGlobalOverlay(contextController)
      }
-@@ -603,7 +794,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
      
-     func updateScrolling(interactive: Bool = false, transition: ComponentTransition) {
+-    func updateScrolling(interactive: Bool = false, transition: ComponentTransition) {
++    func updateScrolling(transition: ComponentTransition) {
          if let params = self.currentParams {
--            let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
-+            let visibleBounds = self.visibleGiftBounds
+             let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
                  
-             var topInset: CGFloat = params.topInset
-             
-@@ -736,7 +927,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
-                 if let tabSelectorView = self.tabSelector.view {
-                     if tabSelectorView.superview == nil {
-                         tabSelectorView.alpha = 1.0
--                        self.scrollNode.view.insertSubview(tabSelectorView, at: 0)
-+                        self.engine.contentHost.insertSubview(tabSelectorView, at: 0)
-                         
-                         if !transition.animation.isImmediate {
-                             tabSelectorView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.25)
-@@ -753,6 +944,15 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -753,6 +844,15 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  })
              }
              
@@ -21691,7 +21642,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af
              var contentHeight = self.giftsListView.updateScrolling(topInset: topInset, visibleBounds: visibleBounds, transition: transition)
              
              var bottomScrollInset: CGFloat = 0.0
-@@ -770,7 +970,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -770,7 +870,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              if !self.canGift || self.resultsAreEmpty {
                  panelVisibility = 0.0
              }
@@ -21701,7 +21652,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af
              
              if let current = self.panelContentContainer {
                  panelContentContainer = current
-@@ -780,6 +981,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -780,6 +881,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  self.panelContentContainer = panelContentContainer
              }
              
@@ -21709,7 +21660,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af
              let panelTransition: ComponentTransition = .immediate
              if let current = self.panelEdgeEffectView {
                  panelEdgeEffectView = current
-@@ -947,19 +1149,23 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -947,26 +1049,44 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              
              ComponentTransition.spring(duration: 0.4).setSublayerTransform(view: panelContentContainer, transform: CATransform3DMakeTranslation(0.0, bottomPanelHeight * (1.0 - panelVisibility), 0.0))
              
@@ -21717,15 +21668,8 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af
 -            bottomScrollInset = bottomPanelHeight - 40.0
 -            contentHeight += params.bottomInset
 -            
--            self.scrollNode.view.scrollIndicatorInsets = UIEdgeInsets(top: 50.0, left: 0.0, bottom: bottomScrollInset, right: 0.0)
--            
--            let contentSize = CGSize(width: params.size.width, height: contentHeight)
--            if self.scrollNode.view.contentSize != contentSize {
--                self.scrollNode.view.contentSize = contentSize
 +            if let selectionPanel = self.selectionPanel {
-+                if !interactive {
-+                    self.updateSelectionPanel(transition: transition)
-+                }
++                self.updateSelectionPanel(transition: transition)
 +                bottomScrollInset = selectionPanel.bounds.height
 +                // Preserve the last row's offset even when the previous Send
 +                // Gift panel took more room than the selection controls.
@@ -21733,17 +21677,46 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af
 +            } else {
 +                contentHeight += bottomPanelHeight + params.bottomInset
 +                bottomScrollInset = bottomPanelHeight - 40.0
-             }
++            }
 +
-+            self.updateScrollRange(contentHeight: contentHeight, bottomInset: bottomScrollInset, topInset: topInset)
+             self.scrollNode.view.scrollIndicatorInsets = UIEdgeInsets(top: 50.0, left: 0.0, bottom: bottomScrollInset, right: 0.0)
+-            
++
+             let contentSize = CGSize(width: params.size.width, height: contentHeight)
+             if self.scrollNode.view.contentSize != contentSize {
+                 self.scrollNode.view.contentSize = contentSize
+             }
          }
          
 -        let bottomContentOffset = max(0.0, self.scrollNode.view.contentSize.height - self.scrollNode.view.contentOffset.y - self.scrollNode.view.frame.height)
-+        let bottomContentOffset = max(0.0, self.scrollLayout.maxOffset - self.engine.offset)
-         if bottomContentOffset < 200.0 {
-             Queue.mainQueue().justDispatch {
-                 self.giftsListView.loadMore()
-@@ -1211,6 +1417,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+-        if bottomContentOffset < 200.0 {
+-            Queue.mainQueue().justDispatch {
+-                self.giftsListView.loadMore()
+-            }
++        self.loadMoreIfNeeded()
++    }
++
++    private func loadMoreIfNeeded() {
++        let scroll = self.scrollNode.view
++        guard !self.loadMoreScheduled, scroll.bounds.height > 0.0,
++              scroll.contentSize.height - scroll.bounds.maxY < 200.0 else { return }
++        self.loadMoreScheduled = true
++        Queue.mainQueue().justDispatch { [weak self] in
++            guard let self else { return }
++            self.loadMoreScheduled = false
++            let scroll = self.scrollNode.view
++            guard scroll.contentSize.height - scroll.bounds.maxY < 200.0,
++                  let state = self.giftsListView.profileGifts.currentState,
++                  case .ready(true, _) = state.dataState else { return }
++            self.giftsListView.loadMore()
+         }
+     }
+-        
++
+     @objc private func buttonPressed() {
+         if self.peerId == self.context.account.peerId || self.canManage {
+             if case let .collection(id) = self.currentCollection {
+@@ -1211,6 +1331,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              }
          }
          
@@ -21761,47 +21734,6 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..e0dd228042d8ca2e5298b9bd5ddb84af
          if case let .unique(gift) = gift.gift {
              let link = "https://t.me/nft/\(gift.slug)"
              
-@@ -1523,17 +1740,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
-         }
-         transition.updateFrame(node: self.backgroundNode, frame: CGRect(origin: CGPoint(x: 0.0, y: topInset), size: CGSize(width: size.width, height: size.height - topInset)))
-         transition.updateFrame(node: self.scrollNode, frame: CGRect(origin: CGPoint(), size: size))
-+        let host = self.engine.contentHost
-+        if host.bounds.size != size {
-+            host.bounds.size = size
-+            host.center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-+        }
-         
--        let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
-+        let visibleBounds = self.visibleGiftBounds
-         
-         let contentHeight = self.giftsListView.update(size: size, sideInset: sideInset, bottomInset: bottomInset, deviceMetrics: deviceMetrics, visibleHeight: visibleHeight - self.frame.minY, isScrollingLockedAtTop: isScrollingLockedAtTop, expandProgress: expandProgress, presentationData: presentationData, synchronous: synchronous, visibleBounds: visibleBounds, transition: transition)
-         transition.updateFrame(view: self.giftsListView, frame: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: max(size.height, contentHeight))))
-         
--        if isScrollingLockedAtTop {
--            self.scrollNode.view.contentOffset = .zero
--        }
--        self.scrollNode.view.isScrollEnabled = !isScrollingLockedAtTop
--
-         self.updateScrolling(transition: ComponentTransition(transition))
- 
-         // The bottom panel's edge fades the pane's background over the gifts: its colour follows the background's, so a
-@@ -1554,12 +1771,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
-     }
-     
-     public func transferVelocity(_ velocity: CGFloat) {
--        if velocity > 0.0 {
--//            self.scrollNode.transferVelocity(velocity)
--        }
-+        guard !self.engine.isChainedTrailer, self.engine.isScrollEnabled, self.scrollLayout.maxOffset > 0.0,
-+              velocity.isFinite, velocity > 0.0 else { return }
-+        self.engine.play(.deceleration(velocity: velocity * 1000.0))
-     }
-     
-     public func cancelPreviewGestures() {
-+        cancelContextGestures(view: self.engine.contentHost)
-     }
-     
-     public func transitionNodeForGallery(messageId: EngineMessage.Id, media: EngineMedia) -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))? {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..dea3ec8b63330a8b5fd40bad9f7a323da32585af
@@ -22044,40 +21976,62 @@ index 0000000000000000000000000000000000000000..25ef31427c820140ff758a5c01d16cd3
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..66cbf3b2672859c2bf3c9f6daf7a36a6070555c7
+index 0000000000000000000000000000000000000000..e2be7af3d0d6624ff05aa56eec953aecbf14713c
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,27 @@
 +import Foundation
 +
-+struct XGramGiftScrollLayout {
-+    let contentHeight: CGFloat
-+    let viewportHeight: CGFloat
-+    let lockedAtTop: Bool
-+
-+    var maxOffset: CGFloat { return max(0.0, self.contentHeight - self.viewportHeight) }
-+
-+    // While linked, the page owns the entire drag, including the distance
-+    // above the pin. Disabling the trailer here would end that drag.
-+    func canScroll(chained: Bool) -> Bool {
-+        return chained || !self.lockedAtTop
++enum XGramGiftScrollLayout {
++    // At the top, only a pull down belongs to the outer profile. UIKit can
++    // ask before the first translation when the touch caught a moving list.
++    static func yieldToProfile(offset: CGFloat, translation: CGPoint, velocity: CGPoint) -> Bool {
++        guard offset <= 0.5 else { return false }
++        let direction = translation == .zero ? velocity : translation
++        return direction.y > 0.0 && direction.y >= abs(direction.x)
 +    }
 +
-+    func correction(offset: CGFloat, chained: Bool, moving: Bool, dragging: Bool) -> CGFloat? {
-+        // The page can report its new position one frame before the grid.
-+        // Never stop a shared drag or a deceleration crossing the pin.
-+        if chained && (moving || dragging) { return nil }
-+        if self.lockedAtTop { return offset == 0.0 ? nil : 0.0 }
-+        if !moving && !dragging && offset > self.maxOffset { return self.maxOffset }
-+        return nil
-+    }
-+
-+    func canScrollToTop(offset: CGFloat) -> Bool {
-+        return !self.lockedAtTop && offset > 0.5
++    // Only rows intersecting the viewport. The item index remains the
++    // original index in the filtered list, including during drag selection.
++    static func visibleItems(count: Int, columns: Int, top: CGFloat, height: CGFloat, spacing: CGFloat, bounds: CGRect) -> Range<Int> {
++        let step = height + spacing
++        guard count > 0, columns > 0, height > 0.0, step > 0.0,
++              !bounds.isEmpty, bounds.minY.isFinite, bounds.maxY.isFinite else { return 0 ..< 0 }
++        let rows = CGFloat((count + columns - 1) / columns)
++        let first = min(rows, max(0.0, floor((bounds.minY - top + spacing) / step)))
++        let end = min(rows, max(first, ceil((bounds.maxY - top) / step)))
++        return min(count, Int(first) * columns) ..< min(count, Int(end) * columns)
 +    }
 +
 +    static func acceptsFilterPan(velocity: CGPoint, overflow: CGFloat) -> Bool {
 +        return overflow > 0.5 && abs(velocity.x) > abs(velocity.y)
++    }
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollView.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..76ff63645c0c3d7539b1d6c4443fe37335d3aa80
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollView.swift
+@@ -0,0 +1,21 @@
++import UIKit
++
++/// Keep UIKit's scroll view, including its pan delegate, momentum and scroll
++/// indicator. Let the profile take a downward drag at the top of the grid.
++final class XGramGiftScrollView: UIScrollView {
++    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
++        let pan = self.panGestureRecognizer
++        if gestureRecognizer === pan, XGramGiftScrollLayout.yieldToProfile(
++            offset: self.contentOffset.y + self.adjustedContentInset.top,
++            translation: pan.translation(in: self),
++            velocity: pan.velocity(in: self)
++        ) {
++            return false
++        }
++        return super.gestureRecognizerShouldBegin(gestureRecognizer)
++    }
++
++    override func touchesShouldCancel(in view: UIView) -> Bool {
++        return true
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
