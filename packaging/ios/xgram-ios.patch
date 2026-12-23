@@ -6968,10 +6968,10 @@ index 0000000000000000000000000000000000000000..24b63f46df43f7a5dd5a58490af0dbe4
 +}
 diff --git a/build-system/xgram/HubArchiveChecks.swift b/build-system/xgram/HubArchiveChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..ab543f988192f9120127eff58960215a3de92fc8
+index 0000000000000000000000000000000000000000..dd79b43ba3ef1bc7a74eb9facabe4b38af4fe8e7
 --- /dev/null
 +++ b/build-system/xgram/HubArchiveChecks.swift
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,149 @@
 +import CoreGraphics
 +import CryptoKit
 +import Foundation
@@ -6985,6 +6985,21 @@ index 0000000000000000000000000000000000000000..ab543f988192f9120127eff58960215a
 +    }
 +
 +    static func main() throws {
++        // Select halfway down the profile, pin the tabs, relayout, finish,
++        // then pull the profile back into view. Selection owns every pan
++        // even while a layout still reports the old, unpinned position.
++        let selectionSteps: [(Bool, Bool, XGramGiftScrollLayout.Mode)] = [
++            (true, false, .profile),
++            (true, true, .selection),
++            (false, true, .selection),
++            (true, true, .selection),
++            (false, false, .grid),
++            (true, false, .profile)
++        ]
++        for (locked, selecting, expected) in selectionSteps {
++            precondition(XGramGiftScrollLayout.mode(lockedAtTop: locked, selecting: selecting) == expected)
++        }
++
 +        // A swipe up into the grid must work both at its start and after returning.
 +        let up = CGPoint(x: 2, y: -16)
 +        let down = CGPoint(x: -3, y: 22)
@@ -7511,10 +7526,10 @@ index 0000000000000000000000000000000000000000..76417abf6faa02796aece323c6c026b3
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
 diff --git a/build-system/xgram/test_gift_scroll.py b/build-system/xgram/test_gift_scroll.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b06907b72efbb1a7ddf118ef6754bc1cfa21df79
+index 0000000000000000000000000000000000000000..825d50a820fbc7e2d8282ed76700a14aae9f7a5a
 --- /dev/null
 +++ b/build-system/xgram/test_gift_scroll.py
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,63 @@
 +from pathlib import Path
 +import subprocess
 +import sys
@@ -7525,6 +7540,25 @@ index 0000000000000000000000000000000000000000..b06907b72efbb1a7ddf118ef6754bc1c
 +
 +
 +class GiftScrollIntegrationTests(unittest.TestCase):
++    def test_selecting_from_a_partially_visible_grid_pins_before_unlocking(self):
++        profile = SOURCES.parents[1] / "ProfileScreen/Sources"
++        selection = (profile / "Actions/ProfileSelection.swift").read_text(encoding="utf-8")
++        begin = selection.split("func beginGiftSelection(", 1)[1].split("\n    }", 1)[0]
++        # A scroll flight started before the selection layout gets cancelled by holdsTabs.
++        self.assertNotIn("self.pinTabs?()", begin)
++        page = (profile / "ProfileScreenComponent.swift").read_text(encoding="utf-8")
++        layout = page.split("self.core.setContentSize(contentSize)", 1)[1].split("self.updatePaneContainer(", 1)[0]
++        self.assertIn("isSelectingGifts", layout)
++        self.assertIn("self.pageScroller.setOffset(pinnedOffset, notifies: false)", layout)
++
++    def test_selection_rechecks_scroll_on_entry_exit_and_layout(self):
++        pane = (SOURCES / "PeerInfoGiftsPaneNode.swift").read_text(encoding="utf-8")
++        for signature in ("private func beginGiftSelection(", "public func endGiftSelection(", "public func update(size:"):
++            method = pane.split(signature, 1)[1].split("\n    }", 1)[0]
++            self.assertIn("self.updateScrollMode()", method, signature)
++        self.assertIn("lockedAtTop: params.isScrollingLockedAtTop, selecting: self.selectionPanel != nil", pane)
++        self.assertIn("scroll.isScrollEnabled = mode != .profile", pane)
++
 +    def test_scroll_view_owns_the_grid_pan(self):
 +        pane = (SOURCES / "PeerInfoGiftsPaneNode.swift").read_text(encoding="utf-8")
 +        self.assertTrue("XGramGiftScrollView(" in pane)
@@ -7549,10 +7583,10 @@ index 0000000000000000000000000000000000000000..b06907b72efbb1a7ddf118ef6754bc1c
 +            SOURCES / "XGramGiftScrollLayout.swift", SOURCES / "XGramGiftScrollView.swift",
 +        ], check=True, timeout=120)
 +
-+    def test_first_row_leaves_status_bar_taps_to_the_profile(self):
++    def test_first_row_leaves_status_bar_taps_to_the_profile_outside_selection(self):
 +        pane = (SOURCES / "PeerInfoGiftsPaneNode.swift").read_text(encoding="utf-8")
 +        handler = pane.split("public func scrollToTop() -> Bool {", 1)[1].split("\n    }", 1)[0]
-+        self.assertIn("return false", handler)
++        self.assertIn("else { return self.selectionPanel != nil }", handler)
 +
 +    def test_filter_strip_does_not_intercept_page_scroll(self):
 +        bar = (SOURCES / "XGramGiftFilterBar.swift").read_text(encoding="utf-8")
@@ -20166,7 +20200,7 @@ index 7dcf0dc078351fe5d565bbcfeb611a12b2f7aead..ea1276b704a8867a790d3992a5810d6b
          var canAddMembers = false
          if case let .legacyGroup(group) = data.peer {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
-index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..125230b25941ed87f50a4e97e97d0578b3d0498d 100644
+index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f809f53c3 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 @@ -165,6 +165,8 @@ enum PeerInfoContextSubject {
@@ -20288,7 +20322,33 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..125230b25941ed87f50a4e97e97d0578
              
              contentHeight += headerHeight
              if !((self.isSettings || self.isMyProfile) && self.state.isEditing) {
-@@ -6189,7 +6241,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6072,7 +6124,13 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+         if self.isSettings {
+             self.scrollNode.view.contentInset = UIEdgeInsets(top: 0.0, left: 0.0, bottom: layout.intrinsicInsets.bottom, right: 0.0)
+         }
+-        if let restoreContentOffset = restoreContentOffset {
++        if self.giftSelectionPane != nil {
++            // Keep the action panel visible if a card above the tabs changes height.
++            let target = CGPoint(x: 0.0, y: paneContainerFrame.minY - navigationHeight)
++            if self.scrollNode.view.contentOffset != target {
++                transition.updateBounds(node: self.scrollNode, bounds: CGRect(origin: target, size: self.scrollNode.bounds.size))
++            }
++        } else if let restoreContentOffset = restoreContentOffset {
+             self.scrollNode.view.contentOffset = restoreContentOffset
+         }
+                 
+@@ -6167,7 +6225,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+             
+             let paneAreaExpansionDistance: CGFloat = 32.0
+             let effectiveAreaExpansionFraction: CGFloat
+-            if self.state.isEditing {
++            if self.giftSelectionPane != nil {
++                effectiveAreaExpansionFraction = 1.0
++            } else if self.state.isEditing {
+                 effectiveAreaExpansionFraction = 0.0
+             } else if self.isSettings {
+                 effectiveAreaExpansionFraction = 0.0
+@@ -6189,7 +6249,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              }
              
              var disableTabSwitching = false
@@ -20297,7 +20357,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..125230b25941ed87f50a4e97e97d0578
                  disableTabSwitching = true
              }
                          
-@@ -6229,7 +6281,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6229,7 +6289,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              navigationFlags.channelCanPostStories = true
          }
          navigationFlags.paneKey = self.paneContainerNode.currentPaneKey
@@ -20306,7 +20366,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..125230b25941ed87f50a4e97e97d0578
          navigationFlags.hasSavedMessageTags = self.data?.hasSavedMessageTags ?? false
          if let data = self.data, data.hasBotPreviewItems, case let .user(user) = data.peer, let botInfo = user.botInfo, botInfo.flags.contains(.canEdit) {
              navigationFlags.canEditBotPreviews = true
-@@ -6559,6 +6611,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6559,6 +6619,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
          self.paneContainerNode.updateSelectedStoryIds(self.state.selectedStoryIds, animated: true)
      }
      
@@ -20321,7 +20381,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..125230b25941ed87f50a4e97e97d0578
      func togglePaneIsReordering(isReordering: Bool) {
          self.expandTabs(animated: true)
          
-@@ -6616,7 +6676,8 @@ public enum PeerInfoSwitchToGiftsTarget {
+@@ -6616,7 +6684,8 @@ public enum PeerInfoSwitchToGiftsTarget {
      case collection(Int64)
  }
  
@@ -20331,7 +20391,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..125230b25941ed87f50a4e97e97d0578
      let context: AccountContext
      let updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)?
      public let peerId: EnginePeer.Id
-@@ -6994,14 +7055,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -6994,14 +7063,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
                  return (presentationData.strings.Settings_Title, accountTabBarAvatar?.0 ?? icon, accountTabBarAvatar?.1 ?? icon, hasWarning ? "!" : otherAccountsBadge, hasWarning ? presentationData.strings.VoiceOver_TabBar_AttentionRequired : nil, accountTabBarAvatar != nil, presentationData.reduceMotion)
              }
              
@@ -20353,7 +20413,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..125230b25941ed87f50a4e97e97d0578
                      strongSelf.tabBarItem.accessibilityValue = badgeAccessibilityValue
                  }
              })
-@@ -7302,8 +7364,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7302,8 +7372,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          })
      }
      
@@ -20369,7 +20429,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..125230b25941ed87f50a4e97e97d0578
          
          DispatchQueue.main.async { [weak self] in
              self?.didAppear = true
-@@ -7389,6 +7458,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7389,6 +7466,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          let strings = self.presentationData.strings
          
          var items: [ContextMenuItem] = []
@@ -20377,7 +20437,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..125230b25941ed87f50a4e97e97d0578
          items.append(.action(ContextMenuActionItem(text: strings.Settings_AddAccount, icon: { theme in
              return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Add"), color: theme.contextMenu.primaryColor)
          }, action: { [weak self] _, f in
-@@ -7402,8 +7472,21 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7402,8 +7480,21 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          
          //let avatarSize = CGSize(width: 28.0, height: 28.0)
          
@@ -20401,7 +20461,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..125230b25941ed87f50a4e97e97d0578
          }), true))
          
          /*items.append(.action(ContextMenuActionItem(text: primary.1.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder), icon: { _ in nil }, iconSource: ContextMenuActionItemIconSource(size: avatarSize, signal: peerAvatarCompleteImage(account: primary.0.account, peer: primary.1, size: avatarSize)), action: { _, f in
-@@ -7503,6 +7586,10 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7503,6 +7594,10 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
      public func togglePaneIsReordering(isReordering: Bool) {
          self.controllerNode.togglePaneIsReordering(isReordering: isReordering)
      }
@@ -21461,7 +21521,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
      }
          
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf2930cd79 100644
+index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce287bf71360 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 @@ -97,7 +97,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
@@ -21532,7 +21592,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
          
          if let tabSelectorView = self.tabSelector.view {
              self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
-@@ -247,6 +284,53 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -247,6 +284,66 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          }
      }
      
@@ -21542,6 +21602,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
 +              self.giftsListView.beginProfileSelection(gift, canManage: canManage) else { return }
 +        let panel = GiftSelectionPanel(context: self.context, list: self.giftsListView, canManage: canManage)
 +        self.selectionPanel = panel
++        self.updateScrollMode()
 +        self.selectionGesture?.isEnabled = true
 +        panel.refresh = { [weak self] in
 +            self?.updateSelectionPanel(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .easeInOut(duration: 0.18))
@@ -21555,6 +21616,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
 +        guard let panel = self.selectionPanel else { return }
 +        self.selectionPanel = nil
 +        self.selectionGesture?.isEnabled = false
++        self.updateScrollMode()
 +        self.giftsListView.endProfileSelection()
 +        panel.isUserInteractionEnabled = false
 +        panel.accessibilityElementsHidden = true
@@ -21567,6 +21629,17 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
 +            }
 +        })
 +        self.updateScrolling(transition: transition)
++    }
++
++    private func updateScrollMode() {
++        guard let params = self.currentParams else { return }
++        let mode = XGramGiftScrollLayout.mode(lockedAtTop: params.isScrollingLockedAtTop, selecting: self.selectionPanel != nil)
++        let scroll = self.scrollNode.view
++        (scroll as? XGramGiftScrollView)?.mode = mode
++        scroll.isScrollEnabled = mode != .profile
++        if mode == .profile && scroll.contentOffset != .zero {
++            scroll.contentOffset = .zero
++        }
 +    }
 +
 +    private func updateSelectionPanel(transition: ComponentTransition) {
@@ -21586,11 +21659,11 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
      private func item(at point: CGPoint) -> (AnyHashable, ComponentView<Empty>)? {
          return self.giftsListView.item(at: self.giftsListView.convert(point, from: self.view))
      }
-@@ -372,14 +456,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -372,14 +469,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
      }
      
      public func scrollToTop() -> Bool {
-+        guard self.scrollNode.view.contentOffset.y > 0.5 else { return false }
++        guard self.scrollNode.view.contentOffset.y > 0.5 else { return self.selectionPanel != nil }
          self.scrollNode.view.setContentOffset(.zero, animated: true)
          return true
      }
@@ -21608,7 +21681,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
      public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
          cancelContextGestures(view: scrollView)
      }
-@@ -431,6 +519,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -431,6 +532,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          guard self.currentCollection != collection else {
              return
          }
@@ -21618,7 +21691,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
          var animateRight = false
          if case let .collection(currentId) = self.currentCollection {
              if case let .collection(nextId) = collection {
-@@ -601,7 +692,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -601,7 +705,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.parentController?.presentInGlobalOverlay(contextController)
      }
      
@@ -21627,7 +21700,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
          if let params = self.currentParams {
              let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
                  
-@@ -753,6 +844,15 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -753,6 +857,15 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  })
              }
              
@@ -21643,7 +21716,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
              var contentHeight = self.giftsListView.updateScrolling(topInset: topInset, visibleBounds: visibleBounds, transition: transition)
              
              var bottomScrollInset: CGFloat = 0.0
-@@ -770,7 +870,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -770,7 +883,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              if !self.canGift || self.resultsAreEmpty {
                  panelVisibility = 0.0
              }
@@ -21653,7 +21726,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
              
              if let current = self.panelContentContainer {
                  panelContentContainer = current
-@@ -780,6 +881,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -780,6 +894,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  self.panelContentContainer = panelContentContainer
              }
              
@@ -21661,7 +21734,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
              let panelTransition: ComponentTransition = .immediate
              if let current = self.panelEdgeEffectView {
                  panelEdgeEffectView = current
-@@ -947,26 +1049,44 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -947,26 +1062,44 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              
              ComponentTransition.spring(duration: 0.4).setSublayerTransform(view: panelContentContainer, transform: CATransform3DMakeTranslation(0.0, bottomPanelHeight * (1.0 - panelVisibility), 0.0))
              
@@ -21717,7 +21790,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
      @objc private func buttonPressed() {
          if self.peerId == self.context.account.peerId || self.canManage {
              if case let .collection(id) = self.currentCollection {
-@@ -1211,6 +1331,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1211,6 +1344,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              }
          }
          
@@ -21735,6 +21808,18 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..69e5f302ddfe06bcb91470c6d0acb2cf
          if case let .unique(gift) = gift.gift {
              let link = "https://t.me/nft/\(gift.slug)"
              
+@@ -1529,10 +1673,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         let contentHeight = self.giftsListView.update(size: size, sideInset: sideInset, bottomInset: bottomInset, deviceMetrics: deviceMetrics, visibleHeight: visibleHeight - self.frame.minY, isScrollingLockedAtTop: isScrollingLockedAtTop, expandProgress: expandProgress, presentationData: presentationData, synchronous: synchronous, visibleBounds: visibleBounds, transition: transition)
+         transition.updateFrame(view: self.giftsListView, frame: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: max(size.height, contentHeight))))
+         
+-        if isScrollingLockedAtTop {
+-            self.scrollNode.view.contentOffset = .zero
+-        }
+-        self.scrollNode.view.isScrollEnabled = !isScrollingLockedAtTop
++        self.updateScrollMode()
+ 
+         self.updateScrolling(transition: ComponentTransition(transition))
+ 
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..dea3ec8b63330a8b5fd40bad9f7a323da32585af
@@ -21977,14 +22062,25 @@ index 0000000000000000000000000000000000000000..25ef31427c820140ff758a5c01d16cd3
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..435351dd81c8e615704337f07c844286ee40512f
+index 0000000000000000000000000000000000000000..cc8d97cebce8d29151234805f210d9dd3852da74
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,39 @@
 +import CoreGraphics
 +import Foundation
 +
 +enum XGramGiftScrollLayout {
++    enum Mode {
++        case profile
++        case grid
++        case selection
++    }
++
++    static func mode(lockedAtTop: Bool, selecting: Bool) -> Mode {
++        if selecting { return .selection }
++        return lockedAtTop ? .profile : .grid
++    }
++
 +    // At the top, only a pull down belongs to the outer profile. UIKit can
 +    // ask before the first translation when the touch caught a moving list.
 +    static func yieldToProfile(offset: CGFloat, translation: CGPoint, velocity: CGPoint) -> Bool {
@@ -22011,18 +22107,20 @@ index 0000000000000000000000000000000000000000..435351dd81c8e615704337f07c844286
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollView.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..76ff63645c0c3d7539b1d6c4443fe37335d3aa80
+index 0000000000000000000000000000000000000000..21e4d98ebdad551f54d218e9805378641f47564c
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollView.swift
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,23 @@
 +import UIKit
 +
 +/// Keep UIKit's scroll view, including its pan delegate, momentum and scroll
 +/// indicator. Let the profile take a downward drag at the top of the grid.
 +final class XGramGiftScrollView: UIScrollView {
++    var mode: XGramGiftScrollLayout.Mode = .profile
++
 +    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
 +        let pan = self.panGestureRecognizer
-+        if gestureRecognizer === pan, XGramGiftScrollLayout.yieldToProfile(
++        if gestureRecognizer === pan, self.mode == .grid, XGramGiftScrollLayout.yieldToProfile(
 +            offset: self.contentOffset.y + self.adjustedContentInset.top,
 +            translation: pan.translation(in: self),
 +            velocity: pan.velocity(in: self)
@@ -22077,7 +22175,7 @@ index 58fa87d317b910892d6b2bb13dcee38cfa1ec424..d0aed4beeea282fef94be7e5b0b54a18
          return ProfileMenuItemAppearance(text: strings.MyProfile_UsernameActionCopy, icon: contextIcon("Copy"), actsAfterDismissal: true)
      case .copyBirthday:
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSelection.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSelection.swift
-index 566f1a53f86b07a12f6fb8cd572196a6a77b560c..0be3339df1a1e5fd239bdb8d0ca5ba2afd9e85a4 100644
+index 566f1a53f86b07a12f6fb8cd572196a6a77b560c..5c6ca894d5dac84d45b2745bb2cad4c1ad558591 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSelection.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSelection.swift
 @@ -10,6 +10,7 @@ import PresentationDataUtils
@@ -22096,23 +22194,31 @@ index 566f1a53f86b07a12f6fb8cd572196a6a77b560c..0be3339df1a1e5fd239bdb8d0ca5ba2a
      /// A tab reorders its items (today's `paneIsReordering`).
      private(set) var isReordering = false
      /// The page lays out again (the panel and the tabs' bottom inset follow the selection).
-@@ -41,13 +43,13 @@ final class ProfileSelection: ProfileActionHandler {
- 
-     /// Messages or stories selected: the bar's Done.
-     var isSelectingItems: Bool {
--        return self.selectedIds != nil || self.selectedStoryIds != nil
-+        return self.selectedIds != nil || self.selectedStoryIds != nil || self.giftSelectionPane != nil
+@@ -39,15 +41,18 @@ final class ProfileSelection: ProfileActionHandler {
+         return self.selectedIds != nil
      }
  
-     /// Stories selected or a tab reordering hold the page at the tabs: the page does not scroll and the tabs do not
-     /// switch (today's).
+-    /// Messages or stories selected: the bar's Done.
++    var isSelectingGifts: Bool {
++        return self.giftSelectionPane != nil
++    }
++
++    /// Messages, stories or gifts selected: the bar's Done.
+     var isSelectingItems: Bool {
+-        return self.selectedIds != nil || self.selectedStoryIds != nil
++        return self.selectedIds != nil || self.selectedStoryIds != nil || self.isSelectingGifts
+     }
+ 
+-    /// Stories selected or a tab reordering hold the page at the tabs: the page does not scroll and the tabs do not
+-    /// switch (today's).
++    /// Keep the page pinned and prevent switching tabs during selection or reordering.
      var holdsTabs: Bool {
 -        return self.selectedStoryIds != nil || self.isReordering
-+        return self.selectedStoryIds != nil || self.isReordering || self.giftSelectionPane != nil
++        return self.selectedStoryIds != nil || self.isReordering || self.isSelectingGifts
      }
  
      private var context: AccountContext {
-@@ -83,6 +85,12 @@ final class ProfileSelection: ProfileActionHandler {
+@@ -83,6 +88,12 @@ final class ProfileSelection: ProfileActionHandler {
  
      /// Done: the selection ends, and with it a story selection and a reordering (today's `.selectionDone`).
      func done() {
@@ -22125,12 +22231,11 @@ index 566f1a53f86b07a12f6fb8cd572196a6a77b560c..0be3339df1a1e5fd239bdb8d0ca5ba2a
          let endsStories = self.selectedStoryIds != nil || self.isReordering
          self.selectedStoryIds = nil
          self.isReordering = false
-@@ -93,6 +101,12 @@ final class ProfileSelection: ProfileActionHandler {
+@@ -93,6 +104,11 @@ final class ProfileSelection: ProfileActionHandler {
          }
      }
  
 +    func beginGiftSelection(in pane: PeerInfoGiftsPaneNode) {
-+        self.pinTabs?()
 +        self.giftSelectionPane = pane
 +        self.updated?(UIAccessibility.isReduceMotionEnabled ? .immediate : .animated(duration: 0.35, curve: .spring))
 +    }
@@ -22226,10 +22331,29 @@ index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..a745bc6ca2160d0ac34ea6e8f3ac5d78
      public func togglePaneIsReordering(isReordering: Bool) {
          self.selection.beginReordering()
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
-index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..19a9a9d21714f4dda1f5009f9fef4130cf3ab882 100644
+index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..63401be18fcc45289e273f72da666e14a710a6c7 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
-@@ -1358,7 +1358,42 @@ final class ProfileScreenComponent: Component {
+@@ -1170,6 +1170,7 @@ final class ProfileScreenComponent: Component {
+             let previousViewportSize = self.pageScroller.bounds.size
+             let previousOffset = self.pageScroller.offset
+             let previousPinnedOffset = self.pinnedOffset()
++            let isSelectingGifts = self.controller?.selection.isSelectingGifts == true
+ 
+             if let data = component.data {
+                 let context = component.context
+@@ -1256,9 +1257,7 @@ final class ProfileScreenComponent: Component {
+                         self.motion.set(.expand, 1.0)
+                     }
+                 }
+-                if (self.isPhotoExpanded || abs(self.motion.value(.expand)) > 0.0005) && (!hasPhoto || !profilePhotoExpansionFits(containerSize: availableSize, bandWidth: bandWidth)) {
+-                    // Rotation, a split resize, a photo removed — also mid-collapse: no half-expanded state is left
+-                    // (Review Focus 3).
++                if (self.isPhotoExpanded || abs(self.motion.value(.expand)) > 0.0005) && (isSelectingGifts || !hasPhoto || !profilePhotoExpansionFits(containerSize: availableSize, bandWidth: bandWidth)) {
+                     self.collapsePhoto(animated: false, relayout: false, pass: false)
+                 }
+                 // The look over the photo, before the colours and the bar's glass are built: the photo-path open lays out
+@@ -1358,7 +1357,42 @@ final class ProfileScreenComponent: Component {
                  }
                  // The rows' text is built in the sentinel colours, the same in both looks; the cards draw it in `cardColors`
                  // as layers whose colours animate on the look switch (`ProfileInfoRowView.tinted`).
@@ -22273,6 +22397,27 @@ index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..19a9a9d21714f4dda1f5009f9fef4130
                  var infoInteractions = Dictionary(infoRows.map { ($0.row.id, $0.interaction) }, uniquingKeysWith: { first, _ in first })
                  let infoRowHeights = self.infoCardView.measure(rows: infoRows.map(\.row), width: cardWidth, context: component.context, theme: theme, colors: cardColors, transition: transition)
                  let encryptionKeyImage = component.data?.encryptionKeyFingerprint.flatMap { secretChatKeyImage($0, size: CGSize(width: 24.0, height: 24.0)) }
+@@ -1811,6 +1845,20 @@ final class ProfileScreenComponent: Component {
+             self.pageScroller.accessibilityVisibleInsets = UIEdgeInsets(top: environment.navigationHeight, left: 0.0, bottom: max(keyboardInset, environment.safeInsets.bottom), right: 0.0)
+             if self.isEditing {
+                 self.keepFocusedEditFieldVisible(force: false, transition: transition)
++            } else if isSelectingGifts, let pinnedOffset {
++                // Disabling the page pan cancels an in-flight scroll. Commit the pin
++                // in this layout so the grid unlocks even if the animation is interrupted.
++                let delta = self.pageScroller.offset - pinnedOffset
++                if delta != 0.0 {
++                    self.isUpdating = true
++                    self.pageScroller.setOffset(pinnedOffset, notifies: false)
++                    self.isUpdating = false
++                    if !transition.animation.isImmediate && !UIAccessibility.isReduceMotionEnabled {
++                        let from = CGPoint(x: 0.0, y: delta)
++                        transition.animateBoundsOrigin(view: self.pageScroller.contentView, from: from, to: .zero, additive: true)
++                        transition.animatePosition(view: self.pocketView, from: from, to: .zero, additive: true)
++                    }
++                }
+             } else if previousViewportSize.width > 0.0, previousViewportSize != availableSize || previousPinnedOffset != pinnedOffset, !self.pinsToInitialPane, !self.isLentToExpansion {
+                 let offset = profileContentOffsetAfterRelayout(offset: previousOffset, previousPinnedOffset: previousPinnedOffset, pinnedOffset: pinnedOffset, maxOffset: contentHeight - availableSize.height)
+                 if abs(offset - self.pageScroller.offset) > CGFloat.ulpOfOne {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSnapshotAdapter.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSnapshotAdapter.swift
 index 9b2cd44384d19bd985d97f72062aca6a61a267ce..81334c3acc402aa7b68776ab222af6ce3ef7dd79 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSnapshotAdapter.swift
