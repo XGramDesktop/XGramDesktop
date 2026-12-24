@@ -6968,10 +6968,10 @@ index 0000000000000000000000000000000000000000..24b63f46df43f7a5dd5a58490af0dbe4
 +}
 diff --git a/build-system/xgram/HubArchiveChecks.swift b/build-system/xgram/HubArchiveChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..dd79b43ba3ef1bc7a74eb9facabe4b38af4fe8e7
+index 0000000000000000000000000000000000000000..ee9a85022550845dcc42029b5652c8d3557dc645
 --- /dev/null
 +++ b/build-system/xgram/HubArchiveChecks.swift
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,205 @@
 +import CoreGraphics
 +import CryptoKit
 +import Foundation
@@ -6982,6 +6982,56 @@ index 0000000000000000000000000000000000000000..dd79b43ba3ef1bc7a74eb9facabe4b38
 +    struct Entry: Codable, Equatable {
 +        let id: Int64
 +        let text: String
++    }
++
++    static func checkGiftIndex() {
++        let index = XGramGiftFilterIndex()
++        var extracts = 0
++        let empty = XGramGiftFilter()
++        func facets(_ i: Int) -> XGramGiftFacets {
++            extracts += 1
++            return XGramGiftFacets(collection: "Set \(i % 151)", model: "Model \(i % 5301)", backdrop: "Color \(i % 11)")
++        }
++        for end in stride(from: 100, through: 50000, by: 100) {
++            index.update(count: end, appendedCount: 100, filter: empty, facetAt: facets)
++        }
++        precondition(extracts == 50000)
++        precondition(index.options[.collection]?.count == 151)
++        precondition(index.options[.model]?.count == 5301)
++        precondition(index.options[.backdrop]?.count == 11)
++        precondition(index.options[.model]?[2] == "Model 2")
++        let revision = index.revision
++        index.update(count: 50000, appendedCount: 0, filter: empty, facetAt: facets)
++        precondition(extracts == 50000 && index.revision == revision)
++        // Even a same-sized edit invalidates every old value.
++        index.update(count: 50000, appendedCount: nil, filter: empty, facetAt: { _ in
++            XGramGiftFacets(collection: "New", model: nil, backdrop: nil)
++        })
++        precondition(index.options == [.collection: ["New"]])
++        var late = XGramGiftFilter()
++        late[.model] = "Late"
++        index.update(count: 1, appendedCount: nil, filter: late, facetAt: facets)
++        precondition(index.matches.isEmpty && index.options[.model]?.contains("Late") == true)
++        index.update(count: 2, appendedCount: 1, filter: late, facetAt: { i in
++            precondition(i == 1)
++            return XGramGiftFacets(collection: "Other", model: "Late", backdrop: "Blue")
++        })
++        precondition(index.matches == [1] && index.options[.collection] == ["Other"])
++        func checkGroups(_ range: Range<Int>) {
++            let groups = XGramGiftFilterIndex.menuRanges(range)
++            precondition(groups.count <= 48 && groups.first?.lowerBound == range.lowerBound && groups.last?.upperBound == range.upperBound)
++            if groups.count == 1 {
++                precondition(range.count <= 96)
++            } else {
++                var previous = range.lowerBound
++                for group in groups {
++                    precondition(group.lowerBound == previous && !group.isEmpty)
++                    checkGroups(group)
++                    previous = group.upperBound
++                }
++            }
++        }
++        for count in [0, 1, 96, 97, 500, 5301, 50000] { checkGroups(0 ..< count) }
 +    }
 +
 +    static func main() throws {
@@ -7039,17 +7089,23 @@ index 0000000000000000000000000000000000000000..dd79b43ba3ef1bc7a74eb9facabe4b38
 +            XGramGiftFacets(collection: "Rose", model: nil, backdrop: nil)
 +        ]
 +        var filter = XGramGiftFilter()
++        let optionIndex = XGramGiftFilterIndex()
 +        precondition(gifts.allSatisfy { filter.matches($0) })
 +        filter[.collection] = "Star"
-+        precondition(filter.options(for: .model, in: gifts) == ["Gold", "Silver"])
++        optionIndex.update(count: gifts.count, appendedCount: nil, filter: filter, facetAt: { gifts[$0] })
++        precondition(optionIndex.options[.model] == ["Gold", "Silver"])
 +        filter[.model] = "Gold"
-+        precondition(filter.options(for: .backdrop, in: gifts) == ["Mint"])
++        optionIndex.update(count: gifts.count, appendedCount: 0, filter: filter, facetAt: { gifts[$0] })
++        precondition(optionIndex.options[.backdrop] == ["Mint"])
++        precondition(optionIndex.options[.collection] == ["Rose", "Star"])
++        precondition(optionIndex.matches == [0])
 +        precondition(gifts.filter { filter.matches($0) } == [gifts[0]])
 +        filter[.collection] = nil
 +        filter[.backdrop] = "Sky"
 +        precondition(gifts.filter { filter.matches($0) } == [gifts[2]])
 +        filter[.model] = "Silver"
 +        precondition(gifts.filter { filter.matches($0) } == [gifts[1]])
++        checkGiftIndex()
 +        precondition(XGramContactIndicator.resolve(mutual: true, isContact: true, canShare: false, conflict: false) == .mutual)
 +        precondition(XGramContactIndicator.resolve(mutual: false, isContact: false, canShare: true, conflict: false) == .incoming)
 +        precondition(XGramContactIndicator.resolve(mutual: false, isContact: true, canShare: true, conflict: false) == nil)
@@ -7526,10 +7582,10 @@ index 0000000000000000000000000000000000000000..76417abf6faa02796aece323c6c026b3
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
 diff --git a/build-system/xgram/test_gift_scroll.py b/build-system/xgram/test_gift_scroll.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..825d50a820fbc7e2d8282ed76700a14aae9f7a5a
+index 0000000000000000000000000000000000000000..bb1b7635a8a9b64d0a4edd2b6ebf8ce874b86472
 --- /dev/null
 +++ b/build-system/xgram/test_gift_scroll.py
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,77 @@
 +from pathlib import Path
 +import subprocess
 +import sys
@@ -7540,6 +7596,20 @@ index 0000000000000000000000000000000000000000..825d50a820fbc7e2d8282ed76700a14a
 +
 +
 +class GiftScrollIntegrationTests(unittest.TestCase):
++    def test_menu_opens_from_index_and_limits_action_creation(self):
++        bar = (SOURCES / "XGramGiftFilterBar.swift").read_text(encoding="utf-8")
++        self.assertNotIn(".giftFacets", bar)
++        self.assertIn("list.giftOptions[field]", bar)
++        self.assertIn("XGramGiftFilterIndex.menuRanges", bar)
++        self.assertLess(bar.index("completion(self.items("), bar.index("list?.requestGiftOptions()"))
++
++    def test_indexing_stays_off_the_ui_queue(self):
++        grid = (SOURCES / "GiftsListView.swift").read_text(encoding="utf-8")
++        self.assertNotIn("state.filteredGifts.map { $0.xgramFacets }", grid)
++        self.assertLess(grid.index("deliverOn(indexQueue)"), grid.index("index.update("))
++        self.assertIn("state.xgramAppendedCount", grid)
++        self.assertIn("loadMoreForGiftFilter()", grid)
++
 +    def test_selecting_from_a_partially_visible_grid_pins_before_unlocking(self):
 +        profile = SOURCES.parents[1] / "ProfileScreen/Sources"
 +        selection = (profile / "Actions/ProfileSelection.swift").read_text(encoding="utf-8")
@@ -7644,6 +7714,38 @@ index 0000000000000000000000000000000000000000..5c49a12930acb2c904c62dd06a6bb092
 +                "build-system/xgram/HubArchiveChecks.swift", "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
+diff --git a/build-system/xgram/test_profile_metadata.py b/build-system/xgram/test_profile_metadata.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c37a586f65fee6108f2fda8d98fb6b9d6804a82
+--- /dev/null
++++ b/build-system/xgram/test_profile_metadata.py
+@@ -0,0 +1,26 @@
++from pathlib import Path
++import unittest
++
++
++PEER = Path(__file__).resolve().parents[2] / "submodules/TelegramUI/Components/PeerInfo"
++
++
++class ProfileCopyTests(unittest.TestCase):
++    def test_profile_menu_copies_the_visible_value(self):
++        component = (PEER / "ProfileScreen/Sources/ProfileScreenComponent.swift").read_text(encoding="utf-8")
++        for key, source in [("xGramPeerId", "peerId"), ("xGramRegistrationMonth", "registration")]:
++            row = component.split(f'id: "{key}"', 1)[1].split("metadataRows.append", 1)[0]
++            self.assertIn("hasMenu: true", row)
++            self.assertIn(f"menu: copyMenu({source}.value)", row)
++        self.assertIn("tap: .perform(.copyProfileValue(peerId.value))", component)
++        handler = (PEER / "ProfileScreen/Sources/Actions/ProfileSharingHandler.swift").read_text(encoding="utf-8")
++        self.assertIn("case let .copyProfileValue(value):\n            UIPasteboard.general.string = value", handler)
++
++    def test_classic_profile_uses_extracted_row_copy_action(self):
++        source = (PEER / "PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift").read_text(encoding="utf-8")
++        self.assertIn("PeerInfoContextExtractedContentSource", source)
++        self.assertIn("Conversation_ContextMenuCopy", source)
++        self.assertIn("UIPasteboard.general.string = value", source)
++        for name in ("registration", "peerId"):
++            self.assertIn(f"showCopyMenu({name}.value, node: node, gesture: gesture)", source)
++        self.assertEqual(source.count("contextAction: { node, gesture, _ in"), 2)
 diff --git a/build-system/xgram/test_range_selection.py b/build-system/xgram/test_range_selection.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..a98599e496b593ab738fa2a0fff22edc5fa1f0e7
@@ -16847,7 +16949,7 @@ index 7feca91713dd0f921c592c1fe53338911f510605..0b16f4c9396d152870a9dfe315deb2c9
          
          public func updateStoriesArePinned(peerId: EnginePeer.Id, ids: [Int32: EngineStoryItem], isPinned: Bool) -> Signal<Never, UpdateStoriesArePinnedError> {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
-index 1a515ef41386939f69fafb402421ef4ca581a44b..068bd79ddda8c934a71ff8877a1bf69aa77899b7 100644
+index 1a515ef41386939f69fafb402421ef4ca581a44b..254856db8664001f21eb8233564d68a865d0bb29 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
 @@ -2161,6 +2161,27 @@ func giftsEntryId(peerId: EnginePeer.Id, collectionId: Int32?) -> ItemCacheEntry
@@ -16907,6 +17009,26 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..068bd79ddda8c934a71ff8877a1bf69a
      }
      
      func reload() {
+@@ -2238,7 +2267,7 @@ private final class ProfileGiftsContextImpl {
+         self.loadMore(reload: true)
+     }
+     
+-    func loadMore(reload: Bool = false) {
++    func loadMore(reload: Bool = false, forGiftFilter: Bool = false) {
+         let peerId = self.peerId
+         let collectionId = self.collectionId
+         let accountPeerId = self.account.peerId
+@@ -2246,8 +2275,8 @@ private final class ProfileGiftsContextImpl {
+         let postbox = self.account.postbox
+         let filter = self.filter
+         let sorting = self.sorting
+-        let limit = self.limit
+-        
++        let limit: Int32 = forGiftFilter ? 100 : self.limit
++
+         let isFiltered = self.filter != .All || self.sorting != .date
+         if !isFiltered {
+             self.filteredGifts = []
 @@ -2264,6 +2293,7 @@ private final class ProfileGiftsContextImpl {
          self.loadGeneration &+= 1
          let loadGeneration = self.loadGeneration
@@ -16924,6 +17046,15 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..068bd79ddda8c934a71ff8877a1bf69a
                  if isPeerColorFilter, case .loading = self.filteredDataState {
                      let gifts = correctedGifts.filter({ gift in
                          if case let .unique(uniqueGift) = gift.gift, let _ = uniqueGift.peerColor {
+@@ -2318,7 +2348,7 @@ private final class ProfileGiftsContextImpl {
+             self.dataState = .loading
+         }
+         if !reload {
+-            self.pushState()
++            self.pushState(appendedCount: initialNextOffset == nil ? nil : 0)
+         }
+         
+         let signal: Signal<([ProfileGiftsContext.State.StarGift], Int32, String?, Bool?), NoError> = self.account.postbox.transaction { transaction -> Api.InputPeer? in
 @@ -2397,7 +2427,8 @@ private final class ProfileGiftsContextImpl {
              guard let self, self.loadGeneration == loadGeneration else {
                  return
@@ -16934,7 +17065,12 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..068bd79ddda8c934a71ff8877a1bf69a
              self.confirmedGiftUpdatesDuringLoad.removeAll()
              let count = max(0, receivedCount - Int32(receivedGifts.count - gifts.count))
              if isFiltered {
-@@ -2433,6 +2464,62 @@ private final class ProfileGiftsContextImpl {
+@@ -2429,10 +2460,66 @@ private final class ProfileGiftsContextImpl {
+             }
+             
+             self.notificationsEnabled = notificationsEnabled
+-            self.pushState()
++            self.pushState(appendedCount: initialNextOffset != nil && !reload ? gifts.count : nil)
          }))
      }
      
@@ -16997,7 +17133,55 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..068bd79ddda8c934a71ff8877a1bf69a
      func updateStarGiftAddedToProfile(reference: StarGiftReference, added: Bool) {
          self.actionDisposable.set(
              _internal_updateStarGiftAddedToProfile(account: self.account, reference: reference, added: added).startStrict()
-@@ -3487,6 +3574,20 @@ public final class ProfileGiftsContext {
+@@ -3061,14 +3148,14 @@ private final class ProfileGiftsContextImpl {
+         self.loadMore()
+     }
+         
+-    private func pushState() {
++    private func pushState(appendedCount: Int? = nil) {
+         let useMainData = (self.filter == .All && self.sorting == .date) || self.filteredCount == nil
+         
+         let effectiveGifts = useMainData ? self.gifts : self.filteredGifts
+         let effectiveCount = useMainData ? self.count : self.filteredCount
+         let effectiveDataState = useMainData ? self.dataState : self.filteredDataState
+         
+-        let state = ProfileGiftsContext.State(
++        var state = ProfileGiftsContext.State(
+             filter: self.filter,
+             sorting: self.sorting,
+             gifts: self.gifts,
+@@ -3077,6 +3164,7 @@ private final class ProfileGiftsContextImpl {
+             dataState: effectiveDataState,
+             notificationsEnabled: self.notificationsEnabled
+         )
++        state.xgramAppendedCount = appendedCount
+         self._state = state
+         self.stateValue.set(.single(state))
+     }
+@@ -3433,6 +3521,9 @@ public final class ProfileGiftsContext {
+         public var sorting: Sorting
+         public var gifts: [ProfileGiftsContext.State.StarGift]
+         public var filteredGifts: [ProfileGiftsContext.State.StarGift]
++        // Only a continuation page guarantees an unchanged prefix. A refresh,
++        // reorder or in-place gift update invalidates the profile filter index.
++        public fileprivate(set) var xgramAppendedCount: Int? = nil
+         public var count: Int32?
+         public var dataState: ProfileGiftsContext.State.DataState
+         public var notificationsEnabled: Bool?
+@@ -3480,6 +3571,12 @@ public final class ProfileGiftsContext {
+             impl.loadMore()
+         }
+     }
++
++    public func loadMoreForGiftFilter() {
++        self.impl.with { impl in
++            impl.loadMore(forGiftFilter: true)
++        }
++    }
+     
+     public func reload() {
+         self.impl.with { impl in
+@@ -3487,6 +3584,20 @@ public final class ProfileGiftsContext {
          }
      }
      
@@ -20729,12 +20913,15 @@ index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..f049e70bec7de33eff31a3bdbf7f0390
              self.controller?.presentInGlobalOverlay(contextController)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e43ff9a8f989e56357ae978495b4232734c39d6c
+index 0000000000000000000000000000000000000000..7124bd73f9a787d8d07faf3937de9c1fc4142235
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,77 @@
++import AsyncDisplayKit
++import ContextUI
 +import Display
 +import PeerInfoData
++import SwiftSignalKit
 +import TelegramPresentationData
 +import UIKit
 +import UndoUI
@@ -20743,6 +20930,31 @@ index 0000000000000000000000000000000000000000..e43ff9a8f989e56357ae978495b42327
 +    guard let metadata = XGramProfileMetadata(data: data, strings: presentationData.strings) else {
 +        return []
 +    }
++    let copyValue: (String) -> Void = { [weak interaction] value in
++        UIPasteboard.general.string = value
++        interaction?.getController()?.present(UndoOverlayController(
++            presentationData: presentationData,
++            content: .copy(text: presentationData.strings.Conversation_TextCopied),
++            elevatedLayout: false,
++            animateInAsReplacement: false,
++            action: { _ in return false }
++        ), in: .current)
++    }
++    func showCopyMenu(_ value: String, node: ASDisplayNode, gesture: ContextGesture?) {
++        guard let source = node as? ContextExtractedContentContainingNode, let controller = interaction.getController() else {
++            gesture?.cancel()
++            return
++        }
++        let item = ContextMenuActionItem(text: presentationData.strings.Conversation_ContextMenuCopy, icon: { theme in
++            generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Copy"), color: theme.contextMenu.primaryColor)
++        }, action: { menu, _ in
++            menu?.dismiss { copyValue(value) }
++        })
++        let items = ContextController.Items(content: .list([.action(item)]))
++        let menu = makeContextController(presentationData: presentationData, source: .extracted(PeerInfoContextExtractedContentSource(sourceNode: source)), items: .single(items), gesture: gesture)
++        controller.present(menu, in: .window(.root))
++    }
++
 +    var items: [PeerInfoScreenItem] = []
 +    if let peerId = metadata.peerId {
 +        items.append(PeerInfoScreenLabeledValueItem(
@@ -20750,15 +20962,9 @@ index 0000000000000000000000000000000000000000..e43ff9a8f989e56357ae978495b42327
 +            label: peerId.label,
 +            text: peerId.value,
 +            textColor: .accent,
-+            action: { [weak interaction] _, _ in
-+                UIPasteboard.general.string = peerId.value
-+                interaction?.getController()?.present(UndoOverlayController(
-+                    presentationData: presentationData,
-+                    content: .copy(text: presentationData.strings.Conversation_TextCopied),
-+                    elevatedLayout: false,
-+                    animateInAsReplacement: false,
-+                    action: { _ in return false }
-+                ), in: .current)
++            action: { _, _ in copyValue(peerId.value) },
++            contextAction: { node, gesture, _ in
++                showCopyMenu(peerId.value, node: node, gesture: gesture)
 +            },
 +            requestLayout: { _ in }
 +        ))
@@ -20770,6 +20976,9 @@ index 0000000000000000000000000000000000000000..e43ff9a8f989e56357ae978495b42327
 +            label: registration.label,
 +            text: registration.value,
 +            action: nil,
++            contextAction: { node, gesture, _ in
++                showCopyMenu(registration.value, node: node, gesture: gesture)
++            },
 +            requestLayout: { _ in }
 +        ))
 +    }
@@ -21047,7 +21256,7 @@ index 0000000000000000000000000000000000000000..578ca13dfb8f7222ede9265b4b5ba4a3
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65ca6ff13e 100644
+index 08011565e1907ea542ed2db9f764b53ac20220a1..eb64eb4c39d230be2c386b890ca0d7e95a22c33d 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 @@ -28,6 +28,29 @@ import ButtonComponent
@@ -21102,42 +21311,80 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
      private var topInset: CGFloat?
      
      private var theme: PresentationTheme?
-@@ -85,9 +111,43 @@ final class GiftsListView: UIView {
+@@ -85,9 +111,80 @@ final class GiftsListView: UIView {
      private var filteredResultsAreEmpty = false
      
      var onContentUpdated: () -> Void = { }
+-    
 +
 +    private let giftFilterPromise = ValuePromise<XGramGiftFilter>(XGramGiftFilter(), ignoreRepeated: true)
++    private var requestedGiftFilter = XGramGiftFilter()
 +    private(set) var giftFilter = XGramGiftFilter()
-+    private(set) var giftFacets: [XGramGiftFacets] = []
++    private(set) var giftOptions: [XGramGiftFilter.Field: [String]] = [:]
 +    private(set) var filterRevision = 0
++    private(set) var optionsRevision = 0
 +    private(set) var filterHasMore = false
-+    private(set) var hasGiftOptions = false
-+    private var wantsGiftOptions = false
++    var showsGiftFilters: Bool {
++        return !self.giftOptions.isEmpty || !self.giftFilter.isEmpty || (self.filterHasMore && self.starsProducts?.isEmpty == false)
++    }
 +    private var lastFilterOffset: String?
 +
 +    func setGiftFilter(_ value: XGramGiftFilter) {
-+        guard value != self.giftFilter else { return }
-+        self.wantsGiftOptions = !value.isEmpty
++        guard value != self.requestedGiftFilter else { return }
++        self.requestedGiftFilter = value
 +        self.giftFilterPromise.set(value)
 +    }
 +
++    // One page per request. A visible menu or a short filtered grid can
++    // request the next one. Dismissing a menu stops speculative loading.
 +    func requestGiftOptions() {
-+        self.wantsGiftOptions = true
-+        self.loadNextFilterPage()
-+    }
-+
-+    // Load only after a menu opens. A filter may match gifts beyond the first
-+    // page even when the visible grid is too short to scroll.
-+    private func loadNextFilterPage() {
-+        guard self.wantsGiftOptions, !self.isReordering, self.window != nil,
++        guard !self.isReordering, self.window != nil,
 +              let state = self.profileGifts.currentState,
 +              case let .ready(true, offset?) = state.dataState,
 +              offset != self.lastFilterOffset else { return }
 +        self.lastFilterOffset = offset
-+        self.profileGifts.loadMore()
++        self.profileGifts.loadMoreForGiftFilter()
 +    }
-     
++
++    private struct GiftPage {
++        let state: ProfileGiftsContext.State
++        let filter: XGramGiftFilter
++        let products: [ProfileGiftsContext.State.StarGift]
++        let options: [XGramGiftFilter.Field: [String]]
++        let revision: Int
++        let pinned: [StarGiftReference]
++    }
++
++    private func giftPages(indexOptions: Bool) -> Signal<GiftPage, NoError> {
++        let states = self.profileGifts.state
++        if !indexOptions {
++            return states |> map { state in
++                return GiftPage(state: state, filter: XGramGiftFilter(), products: state.filteredGifts, options: [:], revision: 0, pinned: state.gifts.compactMap { $0.pinnedToTop ? $0.reference : nil })
++            }
++        }
++        let indexQueue = Queue(name: "XGram.GiftFilter", qos: .userInitiated)
++        let index = XGramGiftFilterIndex()
++        var receivedPage = false
++        let pages = states |> filter { state in
++            // The loading notification preceding an append contains the exact
++            // same gifts. Keep the first snapshot if opening mid-request.
++            if receivedPage && state.dataState == .loading && state.xgramAppendedCount == 0 {
++                return false
++            }
++            receivedPage = true
++            return true
++        }
++        return combineLatest(queue: Queue.mainQueue(), pages, self.giftFilterPromise.get())
++        |> deliverOn(indexQueue)
++        |> map { state, filter -> GiftPage in
++            let gifts = state.filteredGifts
++            index.update(count: gifts.count, appendedCount: state.xgramAppendedCount, filter: filter, facetAt: { gifts[$0].xgramFacets })
++            let products = filter.isEmpty ? gifts : index.matches.map { gifts[$0] }
++            return GiftPage(state: state, filter: filter, products: products, options: index.options, revision: index.revision, pinned: state.gifts.compactMap { $0.pinnedToTop ? $0.reference : nil })
++        }
++        |> deliverOnMainQueue
++    }
++
      private(set) var selectedItemIds = Set<AnyHashable>()
      private var selectedItemsMap: [AnyHashable: ProfileGiftsContext.State.StarGift] = [:]
 +    private var selectionFrames: [AnyHashable: CGRect] = [:]
@@ -21146,7 +21393,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
      var selectionUpdated: () -> Void = { }
      
      var displayUnpinScreen: ((ProfileGiftsContext.State.StarGift, (() -> Void)?) -> Void)?
-@@ -95,13 +155,10 @@ final class GiftsListView: UIView {
+@@ -95,13 +192,10 @@ final class GiftsListView: UIView {
      var selectedItems: [ProfileGiftsContext.State.StarGift] {
          var gifts: [ProfileGiftsContext.State.StarGift] = []
          var existingIds = Set<AnyHashable>()
@@ -21163,7 +21410,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
                  }
              }
          }
-@@ -112,6 +169,87 @@ final class GiftsListView: UIView {
+@@ -112,6 +206,87 @@ final class GiftsListView: UIView {
          }
          return gifts
      }
@@ -21251,7 +21498,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
      
      private(set) var pinnedReferences: [StarGiftReference] = []
      private var isReordering: Bool = false
-@@ -144,7 +282,7 @@ final class GiftsListView: UIView {
+@@ -144,7 +319,7 @@ final class GiftsListView: UIView {
          self.giftsCollections = giftsCollections
          self.canSelect = canSelect
          self.ignoreCollection = ignoreCollection
@@ -21260,50 +21507,49 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
                  
          if let value = context.currentAppConfiguration.with({ $0 }).data?["stargifts_pinned_to_top_limit"] as? Double {
              self.maxPinnedCount = Int(value)
-@@ -157,12 +295,34 @@ final class GiftsListView: UIView {
+@@ -156,13 +331,29 @@ final class GiftsListView: UIView {
+                                         
          self.dataDisposable = combineLatest(
              queue: Queue.mainQueue(),
-             profileGifts.state,
--            self.reorderedReferencesPromise.get()
+-            profileGifts.state,
++            self.giftPages(indexOptions: !canSelect),
+             self.reorderedReferencesPromise.get()
 -        ).startStrict(next: { [weak self] state, reorderedReferences in
-+            self.reorderedReferencesPromise.get(),
-+            self.giftFilterPromise.get()
-+        ).startStrict(next: { [weak self] state, reorderedReferences, filter in
-             guard let self else {
-                 return
-             }
-             let isFirstTime = self.starsProducts == nil
+-            guard let self else {
+-                return
+-            }
++        ).startStrict(next: { [weak self] page, reorderedReferences in
++            guard let self, self.requestedGiftFilter == page.filter else { return }
++            let state = page.state
++            let filter = page.filter
++            let filterChanged = self.giftFilter != filter
 +            self.giftFilter = filter
+             let isFirstTime = self.starsProducts == nil
 +            if !canSelect {
-+                let facets = state.filteredGifts.map { $0.xgramFacets }
-+                let hasMore: Bool
++                self.giftOptions = page.options
++                self.optionsRevision = page.revision
++                self.filterRevision &+= 1
 +                switch state.dataState {
 +                case .loading:
-+                    hasMore = true
++                    self.filterHasMore = true
 +                case let .ready(canLoadMore, _):
-+                    hasMore = canLoadMore
-+                    if !canLoadMore {
-+                        self.lastFilterOffset = nil
-+                        self.wantsGiftOptions = false
-+                    }
++                    self.filterHasMore = canLoadMore
 +                }
-+                if self.giftFacets != facets || hasMore != self.filterHasMore {
-+                    self.giftFacets = facets
-+                    self.filterHasMore = hasMore
-+                    self.hasGiftOptions = facets.contains { $0.collection != nil || $0.model != nil || $0.backdrop != nil }
-+                    self.filterRevision &+= 1
++                if !self.filterHasMore || state.xgramAppendedCount == nil {
++                    self.lastFilterOffset = nil
 +                }
 +            }
              let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
              self.statusPromise.set(.single(PeerInfoStatusData(text: presentationData.strings.SharedMedia_GiftCount(state.count ?? 0), isActivity: true, key: .gifts)))
              
-@@ -197,19 +357,21 @@ final class GiftsListView: UIView {
+@@ -197,19 +388,25 @@ final class GiftsListView: UIView {
                  self.starsProducts = stateItems
                  self.pinnedReferences = Array(stateItems.filter { $0.pinnedToTop }.compactMap { $0.reference })
              } else {
 -                self.starsProducts = state.filteredGifts
-+                self.starsProducts = filter.isEmpty ? state.filteredGifts : state.filteredGifts.filter { filter.matches($0.xgramFacets) }
-                 self.pinnedReferences = Array(state.gifts.filter { $0.pinnedToTop }.compactMap { $0.reference })
+-                self.pinnedReferences = Array(state.gifts.filter { $0.pinnedToTop }.compactMap { $0.reference })
++                self.starsProducts = page.products
++                self.pinnedReferences = page.pinned
              }
              
              self.resultsAreEmpty = state.filter == .All && state.gifts.isEmpty && state.dataState != .loading
@@ -21318,11 +21564,15 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
              }
              
 -            let _ = self.updateScrolling(transition: isFirstTime ? .immediate : .easeInOut(duration: 0.25))
-+            let _ = self.updateScrolling(transition: isFirstTime || UIAccessibility.isReduceMotionEnabled ? .immediate : .easeInOut(duration: 0.25))
++            // The pane lays out the new content size in onContentUpdated. Avoid
++            // an extra animated pass over existing cells for background pages.
++            if canSelect || isFirstTime || filterChanged || state.xgramAppendedCount == nil || self.isReordering {
++                self.updateScrolling(transition: isFirstTime || UIAccessibility.isReduceMotionEnabled ? .immediate : .easeInOut(duration: 0.25))
++            }
              
              if !self.deletedReferences.isEmpty {
                  self.deletedReferences = self.deletedReferences.filter { reference in
-@@ -217,8 +379,9 @@ final class GiftsListView: UIView {
+@@ -217,8 +414,8 @@ final class GiftsListView: UIView {
                  }
              }
              
@@ -21330,11 +21580,10 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
 -                self.onContentUpdated()
 +            Queue.mainQueue().justDispatch { [weak self] in
 +                self?.onContentUpdated()
-+                self?.loadNextFilterPage()
              }
          })
          
-@@ -335,6 +498,9 @@ final class GiftsListView: UIView {
+@@ -335,6 +532,9 @@ final class GiftsListView: UIView {
      func updateIsReordering(isReordering: Bool, animated: Bool) {
          if self.isReordering != isReordering {
              self.isReordering = isReordering
@@ -21344,7 +21593,20 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
              
              self.reorderRecognizer?.isEnabled = isReordering
              
-@@ -501,6 +667,11 @@ final class GiftsListView: UIView {
+@@ -451,7 +651,11 @@ final class GiftsListView: UIView {
+     }
+                     
+     func loadMore() {
+-        self.profileGifts.loadMore()
++        if self.giftFilter.isEmpty {
++            self.profileGifts.loadMore()
++        } else {
++            self.requestGiftOptions()
++        }
+     }
+     
+     private func playDustEffect(itemView: UIView) {
+@@ -501,6 +705,11 @@ final class GiftsListView: UIView {
          return super.point(inside: point, with: event)
      }
          
@@ -21356,7 +21618,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
      func updateScrolling(interactive: Bool = false, topInset: CGFloat, visibleBounds: CGRect, transition: ComponentTransition) -> CGFloat {
          self.topInset = topInset
          self.visibleBounds = visibleBounds
-@@ -519,17 +690,25 @@ final class GiftsListView: UIView {
+@@ -519,17 +728,25 @@ final class GiftsListView: UIView {
          
          let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)
                      
@@ -21392,7 +21654,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
                  let info: String
                  switch product.gift {
                  case let .generic(gift):
-@@ -540,7 +719,10 @@ final class GiftsListView: UIView {
+@@ -540,7 +757,10 @@ final class GiftsListView: UIView {
                  let stableId = product.reference?.stringValue ?? "\(index)"
                  let id = "\(stableId)_\(info)"
                  let itemId = AnyHashable(id)
@@ -21404,7 +21666,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
                  
                  var itemTransition = transition
                  let visibleItem: ComponentView<Empty>
-@@ -596,12 +778,10 @@ final class GiftsListView: UIView {
+@@ -596,12 +816,10 @@ final class GiftsListView: UIView {
                      }
                  }
                  
@@ -21420,7 +21682,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
                  
                  var itemAlpha: CGFloat = 1.0
                  if isAdded {
-@@ -622,7 +802,7 @@ final class GiftsListView: UIView {
+@@ -622,7 +840,7 @@ final class GiftsListView: UIView {
                              resellPrice: resellAmount?.amount.value,
                              resellPriceCurrency: resellAmount?.currency ?? .stars,
                              isHidden: !product.savedToProfile,
@@ -21429,7 +21691,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
                              isPinned: !self.canSelect && product.pinnedToTop,
                              isEditing: self.isReordering && !self.isCollection,
                              mode: self.canSelect && !isAdded ? .select : .profile,
-@@ -636,16 +816,14 @@ final class GiftsListView: UIView {
+@@ -636,16 +854,14 @@ final class GiftsListView: UIView {
                                      return
                                  }
                                  if self.canSelect {
@@ -21453,7 +21715,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
                                  } else if self.isReordering {
                                      if case .unique = product.gift, !product.pinnedToTop, let reference = product.reference, let items = self.starsProducts {
                                          if self.pinnedReferences.count >= self.maxPinnedCount {
-@@ -686,8 +864,11 @@ final class GiftsListView: UIView {
+@@ -686,8 +902,11 @@ final class GiftsListView: UIView {
                                          allSubjects: allSubjects,
                                          index: index,
                                          allSubjectsUpdates: self.profileGifts.state
@@ -21467,7 +21729,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
                                          },
                                          loadMoreSubjects: { [weak self] in
                                              self?.profileGifts.loadMore()
-@@ -835,12 +1016,6 @@ final class GiftsListView: UIView {
+@@ -835,12 +1054,6 @@ final class GiftsListView: UIView {
                      }
                  }
              }
@@ -21480,7 +21742,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
          }
          
          var removeIds: [AnyHashable] = []
-@@ -865,6 +1040,9 @@ final class GiftsListView: UIView {
+@@ -865,6 +1078,9 @@ final class GiftsListView: UIView {
          for id in removeIds {
              self.starsItems.removeValue(forKey: id)
          }
@@ -21490,7 +21752,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
          
          var contentHeight = ceil(CGFloat(starsProducts.count) / CGFloat(defaultItemsInRow)) * (starsOptionSize.height + optionSpacing) - optionSpacing + topInset + 16.0
          
-@@ -1020,7 +1198,11 @@ final class GiftsListView: UIView {
+@@ -1020,7 +1236,11 @@ final class GiftsListView: UIView {
                              guard let self else {
                                  return
                              }
@@ -21503,7 +21765,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
                          },
                          animateScale: false
                      )
-@@ -1104,7 +1286,7 @@ final class GiftsListView: UIView {
+@@ -1104,7 +1324,7 @@ final class GiftsListView: UIView {
          
          fadeTransition.setAlpha(view: self.emptyResultsClippingView, alpha: emptyResultsAreVisible ? 1.0 : 0.0)
          
@@ -21512,7 +21774,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
              let footerText: ComponentView<Empty>
              if let current = self.footerText {
                  footerText = current
-@@ -1141,6 +1323,7 @@ final class GiftsListView: UIView {
+@@ -1141,6 +1361,7 @@ final class GiftsListView: UIView {
              }
          }
                          
@@ -21521,7 +21783,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..712e64a4df39d5dbb7702da5e8012d65
      }
          
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce287bf71360 100644
+index ce92654c81f09ccc1e98c624d61632b92c682590..cc47133a48b890bcba441d35436f547d007b7263 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 @@ -97,7 +97,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
@@ -21552,7 +21814,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
          self.giftsListView = GiftsListView(context: context, peerId: peerId, profileGifts: profileGifts, giftsCollections: profileGiftsCollections, canSelect: false)
                  
          super.init()
-@@ -239,6 +243,39 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -239,6 +243,38 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.scrollNode.view.contentInsetAdjustmentBehavior = .never
          self.scrollNode.view.delegate = self
          self.scrollNode.view.scrollsToTop = false
@@ -21586,13 +21848,12 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
 +                  self.giftsListView.giftFilter != filter else { return }
 +            self.scrollNode.view.setContentOffset(.zero, animated: false)
 +            self.giftsListView.setGiftFilter(filter)
-+            self.updateScrolling(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .easeInOut(duration: 0.22))
 +        }
 +        self.scrollNode.view.addSubview(self.giftFilterBar)
          
          if let tabSelectorView = self.tabSelector.view {
              self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
-@@ -247,6 +284,66 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -247,6 +283,66 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          }
      }
      
@@ -21659,7 +21920,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
      private func item(at point: CGPoint) -> (AnyHashable, ComponentView<Empty>)? {
          return self.giftsListView.item(at: self.giftsListView.convert(point, from: self.view))
      }
-@@ -372,14 +469,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -372,14 +468,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
      }
      
      public func scrollToTop() -> Bool {
@@ -21681,7 +21942,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
      public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
          cancelContextGestures(view: scrollView)
      }
-@@ -431,6 +532,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -431,6 +531,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          guard self.currentCollection != collection else {
              return
          }
@@ -21691,7 +21952,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
          var animateRight = false
          if case let .collection(currentId) = self.currentCollection {
              if case let .collection(nextId) = collection {
-@@ -601,7 +705,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -601,7 +704,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.parentController?.presentInGlobalOverlay(contextController)
      }
      
@@ -21700,11 +21961,11 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
          if let params = self.currentParams {
              let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
                  
-@@ -753,6 +857,15 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -753,6 +856,15 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  })
              }
              
-+            let showFilters = !self.isReordering && (self.giftsListView.hasGiftOptions || !self.giftsListView.giftFilter.isEmpty || (self.giftsListView.filterHasMore && !self.giftsListView.giftFacets.isEmpty))
++            let showFilters = !self.isReordering && self.giftsListView.showsGiftFilters
 +            self.giftFilterBar.isHidden = !showFilters
 +            self.giftFilterBar.isUserInteractionEnabled = self.selectionPanel == nil
 +            if showFilters {
@@ -21716,7 +21977,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
              var contentHeight = self.giftsListView.updateScrolling(topInset: topInset, visibleBounds: visibleBounds, transition: transition)
              
              var bottomScrollInset: CGFloat = 0.0
-@@ -770,7 +883,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -770,7 +882,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              if !self.canGift || self.resultsAreEmpty {
                  panelVisibility = 0.0
              }
@@ -21726,7 +21987,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
              
              if let current = self.panelContentContainer {
                  panelContentContainer = current
-@@ -780,6 +894,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -780,6 +893,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  self.panelContentContainer = panelContentContainer
              }
              
@@ -21734,7 +21995,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
              let panelTransition: ComponentTransition = .immediate
              if let current = self.panelEdgeEffectView {
                  panelEdgeEffectView = current
-@@ -947,26 +1062,44 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -947,26 +1061,44 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              
              ComponentTransition.spring(duration: 0.4).setSublayerTransform(view: panelContentContainer, transform: CATransform3DMakeTranslation(0.0, bottomPanelHeight * (1.0 - panelVisibility), 0.0))
              
@@ -21790,7 +22051,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
      @objc private func buttonPressed() {
          if self.peerId == self.context.account.peerId || self.canManage {
              if case let .collection(id) = self.currentCollection {
-@@ -1211,6 +1344,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1211,6 +1343,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              }
          }
          
@@ -21808,7 +22069,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
          if case let .unique(gift) = gift.gift {
              let link = "https://t.me/nft/\(gift.slug)"
              
-@@ -1529,10 +1673,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1529,10 +1672,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          let contentHeight = self.giftsListView.update(size: size, sideInset: sideInset, bottomInset: bottomInset, deviceMetrics: deviceMetrics, visibleHeight: visibleHeight - self.frame.minY, isScrollingLockedAtTop: isScrollingLockedAtTop, expandProgress: expandProgress, presentationData: presentationData, synchronous: synchronous, visibleBounds: visibleBounds, transition: transition)
          transition.updateFrame(view: self.giftsListView, frame: CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: max(size.height, contentHeight))))
          
@@ -21822,10 +22083,10 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..df29ef6a9b7c28a4d3c9627ce4d3ce28
  
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..dea3ec8b63330a8b5fd40bad9f7a323da32585af
+index 0000000000000000000000000000000000000000..bc9c8e887aa176ab623d7c402a73170e228dfb7f
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,118 @@
 +import Foundation
 +
 +struct XGramGiftFacets: Equatable {
@@ -21858,30 +22119,98 @@ index 0000000000000000000000000000000000000000..dea3ec8b63330a8b5fd40bad9f7a323d
 +    func matches(_ gift: XGramGiftFacets) -> Bool {
 +        return self.values.allSatisfy { field, value in gift[field] == value }
 +    }
++}
 +
-+    // Constrain the menu by the other two buttons, so changing a value
-+    // doesn't require resetting its own button first.
-+    func options(for field: Field, in gifts: [XGramGiftFacets]) -> [String] {
-+        var other = self
-+        other[field] = nil
-+        var names = Set<String>()
-+        for gift in gifts where other.matches(gift) {
-+            if let value = gift[field], !value.isEmpty {
-+                names.insert(value)
++/// One instance per profile list, used only on its serial indexing queue.
++final class XGramGiftFilterIndex {
++    typealias Field = XGramGiftFilter.Field
++    private var count = 0
++    private var filter = XGramGiftFilter()
++    private var seen: [Field: Set<String>] = [:]
++    private(set) var options: [Field: [String]] = [:]
++    private(set) var matches: [Int] = []
++    private(set) var revision = 0
++
++    // A changed filter or a non-append update can remove options. Rebuild
++    // in those cases, including a replacement with an unchanged item count.
++    func update(count: Int, appendedCount: Int?, filter: XGramGiftFilter, facetAt: (Int) -> XGramGiftFacets) {
++        let extending = self.filter == filter && appendedCount == count - self.count && count >= self.count
++        if !extending {
++            self.filter = filter
++            self.count = 0
++            self.seen.removeAll(keepingCapacity: true)
++            self.options.removeAll(keepingCapacity: true)
++            self.matches.removeAll(keepingCapacity: true)
++            self.revision &+= 1
++        }
++
++        // Each menu is constrained by the other two fields, never by itself.
++        var newNames: [Field: [String]] = [:]
++        func include(_ field: Field, _ value: String?) {
++            if let value, !value.isEmpty, self.seen[field, default: []].insert(value).inserted {
++                newNames[field, default: []].append(value)
 +            }
 +        }
-+        if let selected = self[field] {
-+            names.insert(selected)
++        let collection = filter[.collection]
++        let model = filter[.model]
++        let backdrop = filter[.backdrop]
++        if !extending {
++            include(.collection, collection)
++            include(.model, model)
++            include(.backdrop, backdrop)
 +        }
-+        return names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
++        for i in self.count ..< count {
++            let gift = facetAt(i)
++            let c = collection == nil || collection == gift.collection
++            let m = model == nil || model == gift.model
++            let b = backdrop == nil || backdrop == gift.backdrop
++            if m && b { include(.collection, gift.collection) }
++            if c && b { include(.model, gift.model) }
++            if c && m { include(.backdrop, gift.backdrop) }
++            if !filter.isEmpty && c && m && b { self.matches.append(i) }
++        }
++        self.count = count
++        if !newNames.isEmpty {
++            self.revision &+= 1
++        }
++        for (field, names) in newNames {
++            guard var ordered = self.options[field] else {
++                self.options[field] = names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
++                continue
++            }
++            // Binary insertion avoids sorting the existing names on every page.
++            for name in names {
++                var low = 0
++                var high = ordered.count
++                while low < high {
++                    let mid = (low + high) / 2
++                    if ordered[mid].localizedStandardCompare(name) == .orderedAscending {
++                        low = mid + 1
++                    } else {
++                        high = mid
++                    }
++                }
++                ordered.insert(name, at: low)
++            }
++            self.options[field] = ordered
++        }
++    }
++
++    // Bound UIKit action creation at every level, including unusually large model lists.
++    static func menuRanges(_ range: Range<Int>) -> [Range<Int>] {
++        guard range.count > 96 else { return [range] }
++        let size = max(48, (range.count + 47) / 48)
++        return stride(from: range.lowerBound, to: range.upperBound, by: size).map {
++            $0 ..< min($0 + size, range.upperBound)
++        }
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilterBar.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilterBar.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..25ef31427c820140ff758a5c01d16cd3fab085b0
+index 0000000000000000000000000000000000000000..c8f1c3e21c7fe53c5b6641af53131ca2a1df28e3
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilterBar.swift
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,224 @@
 +import UIKit
 +import TelegramPresentationData
 +
@@ -21908,6 +22237,9 @@ index 0000000000000000000000000000000000000000..25ef31427c820140ff758a5c01d16cd3
 +    private var buttons: [Field: UIButton] = [:]
 +    private weak var list: GiftsListView?
 +    private var revision = -1
++    private var openField: Field?
++    private var displayedRevision = -1
++    private var lastRefresh: CFTimeInterval = 0
 +    private var filter = XGramGiftFilter()
 +    private var theme: PresentationTheme?
 +    private var russian = false
@@ -21929,8 +22261,20 @@ index 0000000000000000000000000000000000000000..25ef31427c820140ff758a5c01d16cd3
 +                    completion([])
 +                    return
 +                }
-+                list.requestGiftOptions()
++                self.openField = field
++                self.displayedRevision = list.optionsRevision
++                self.lastRefresh = CACurrentMediaTime()
 +                completion(self.items(field, list: list))
++                guard list.filterHasMore else { return }
++                DispatchQueue.main.async { [weak list] in
++                    list?.requestGiftOptions()
++                }
++                // A cached page can arrive before UIKit has presented its menu.
++                // Recheck once after presentation, without polling a dismissed menu.
++                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self, weak list] in
++                    guard let self, let list, self.list === list, self.openField == field else { return }
++                    self.refreshVisibleMenu(list: list)
++                }
 +            }])
 +            self.scroller.addSubview(button)
 +            self.buttons[field] = button
@@ -21958,11 +22302,12 @@ index 0000000000000000000000000000000000000000..25ef31427c820140ff758a5c01d16cd3
 +
 +    private func items(_ field: Field, list: GiftsListView) -> [UIMenuElement] {
 +        let filter = list.giftFilter
-+        let names = filter.options(for: field, in: list.giftFacets)
-+        func action(_ value: String?) -> UIAction {
-+            let label = value ?? (self.russian ? "Все" : "All")
++        let names = list.giftOptions[field] ?? []
++        let allTitle = self.russian ? "Все" : "All"
++        let action: (String?) -> UIAction = { [weak self, weak list] value in
++            let label = value ?? allTitle
 +            return UIAction(title: label, state: filter[field] == value ? .on : .off) { [weak self, weak list] _ in
-+                guard let self, let list, self.list === list, self.isUserInteractionEnabled else { return }
++                guard let self, let list, self.list === list, self.isUserInteractionEnabled, list.giftFilter == filter else { return }
 +                var next = list.giftFilter
 +                next[field] = value
 +                self.apply?(next)
@@ -21970,7 +22315,7 @@ index 0000000000000000000000000000000000000000..25ef31427c820140ff758a5c01d16cd3
 +        }
 +        var result: [UIMenuElement] = [action(nil)]
 +        if !names.isEmpty {
-+            result.append(UIMenu(options: .displayInline, children: names.map { action($0) }))
++            result.append(UIMenu(options: .displayInline, children: Self.choices(names, in: names.indices, action: action)))
 +        }
 +        if list.filterHasMore || names.isEmpty {
 +            let text = list.filterHasMore ? (self.russian ? "Загрузка…" : "Loading…") : (self.russian ? "Нет вариантов" : "No options")
@@ -21979,12 +22324,49 @@ index 0000000000000000000000000000000000000000..25ef31427c820140ff758a5c01d16cd3
 +        return result
 +    }
 +
++    private static func choices(_ names: [String], in range: Range<Int>, action: @escaping (String?) -> UIAction) -> [UIMenuElement] {
++        let groups = XGramGiftFilterIndex.menuRanges(range)
++        if groups.count == 1 {
++            return range.map { action(names[$0]) }
++        }
++        return groups.map { group in
++            let title = names[group.lowerBound] + " … " + names[group.upperBound - 1]
++            return UIMenu(title: title, children: [UIDeferredMenuElement.uncached { completion in
++                completion(Self.choices(names, in: group, action: action))
++            }])
++        }
++    }
++
++    private func refreshVisibleMenu(list: GiftsListView) {
++        guard let field = self.openField, let button = self.buttons[field] else { return }
++        button.contextMenuInteraction?.updateVisibleMenu { [weak self, weak list] menu in
++            guard let self, let list, self.list === list, self.openField == field else { return menu }
++            if list.filterHasMore {
++                DispatchQueue.main.async { [weak list] in list?.requestGiftOptions() }
++                // Identical options and closely spaced pages keep the current menu.
++                guard self.displayedRevision != list.optionsRevision, CACurrentMediaTime() - self.lastRefresh >= 0.6 else { return menu }
++            }
++            self.displayedRevision = list.optionsRevision
++            self.lastRefresh = CACurrentMediaTime()
++            return menu.replacingChildren(self.items(field, list: list))
++        }
++    }
++
 +    func update(list: GiftsListView, presentationData: PresentationData) {
 +        let russian = presentationData.strings.baseLanguageCode.hasPrefix("ru")
 +        let isNewList = self.list !== list
 +        let changed = self.filter != list.giftFilter
 +        let changedStyle = self.theme !== presentationData.theme || self.russian != russian
-+        guard isNewList || changed || changedStyle || self.revision != list.filterRevision else { return }
++        if !isNewList && !changed && !changedStyle {
++            if self.revision != list.filterRevision {
++                self.revision = list.filterRevision
++                self.refreshVisibleMenu(list: list)
++            }
++            return
++        }
++        if isNewList || changed {
++            self.openField = nil
++        }
 +        self.list = list
 +        self.revision = list.filterRevision
 +        self.russian = russian
@@ -21998,34 +22380,27 @@ index 0000000000000000000000000000000000000000..25ef31427c820140ff758a5c01d16cd3
 +            self.scroller.contentOffset = .zero
 +        }
 +        for (field, button) in self.buttons {
-+            if isNewList || changed || changedStyle {
-+                let value = self.filter[field]
-+                var style = UIButton.Configuration.filled()
-+                style.title = value ?? self.title(field)
-+                style.titleLineBreakMode = .byTruncatingTail
-+                style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-+                    var result = attributes
-+                    result.font = UIFont.systemFont(ofSize: 14.0, weight: .medium)
-+                    return result
-+                }
-+                style.cornerStyle = .capsule
-+                style.baseForegroundColor = value == nil ? colors.itemPrimaryTextColor : colors.itemCheckColors.foregroundColor
-+                style.baseBackgroundColor = value == nil ? colors.itemSecondaryTextColor.withAlphaComponent(0.13) : colors.itemCheckColors.fillColor
-+                style.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.0, weight: .semibold))
-+                style.imagePlacement = .trailing
-+                style.imagePadding = 5.0
-+                style.contentInsets = NSDirectionalEdgeInsets(top: 0.0, leading: 12.0, bottom: 0.0, trailing: 12.0)
-+                button.configuration = style
-+                button.accessibilityLabel = self.title(field)
-+                button.accessibilityValue = value
++            let value = self.filter[field]
++            var style = UIButton.Configuration.filled()
++            style.title = value ?? self.title(field)
++            style.titleLineBreakMode = .byTruncatingTail
++            style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
++                var result = attributes
++                result.font = UIFont.systemFont(ofSize: 14.0, weight: .medium)
++                return result
 +            }
-+            if !isNewList && !changed {
-+                button.contextMenuInteraction?.updateVisibleMenu { [weak self, weak list] menu in
-+                    guard let self, let list, self.list === list else { return menu }
-+                    return menu.replacingChildren(self.items(field, list: list))
-+                }
-+            }
++            style.cornerStyle = .capsule
++            style.baseForegroundColor = value == nil ? colors.itemPrimaryTextColor : colors.itemCheckColors.foregroundColor
++            style.baseBackgroundColor = value == nil ? colors.itemSecondaryTextColor.withAlphaComponent(0.13) : colors.itemCheckColors.fillColor
++            style.image = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.0, weight: .semibold))
++            style.imagePlacement = .trailing
++            style.imagePadding = 5.0
++            style.contentInsets = NSDirectionalEdgeInsets(top: 0.0, leading: 12.0, bottom: 0.0, trailing: 12.0)
++            button.configuration = style
++            button.accessibilityLabel = self.title(field)
++            button.accessibilityValue = value
 +        }
++        if changedStyle { self.refreshVisibleMenu(list: list) }
 +        self.setNeedsLayout()
 +        if changed && !isNewList && !presentationData.reduceMotion && !UIAccessibility.isReduceMotionEnabled {
 +            UIView.animate(withDuration: 0.22, delay: 0.0, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
@@ -22135,45 +22510,53 @@ index 0000000000000000000000000000000000000000..21e4d98ebdad551f54d218e980537864
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
-index 91b084cd4e74bc90e02711995793b914e43fe23c..241287e08bc394d240e666ccff05892e25e20f02 100644
+index 91b084cd4e74bc90e02711995793b914e43fe23c..8fa7a72a02350ed1617c5e1f02e9a89e6baffe58 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileAction.swift
 @@ -95,6 +95,7 @@ public enum ProfileAction: Equatable {
      case openPhoneCollectible
      case phoneCall
      case copyPhone
-+    case copyPeerId(String)
++    case copyProfileValue(String)
      case shareUsername
      case openAdditionalUsername(String)
      case copyUsername
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift
-index a45403477ecca00b4f29bbd516aae822cc9e1079..ef9add01ddec3dbb0d9432d058a6eb42e1db22ed 100644
+index a45403477ecca00b4f29bbd516aae822cc9e1079..ed765519d616cfff325290cfd557de74a8520d2a 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileModel/Sources/ProfileMenus.swift
-@@ -88,6 +88,8 @@ public enum ProfileMenuItemKind: Equatable {
+@@ -88,6 +88,9 @@ public enum ProfileMenuItemKind: Equatable {
      case telegramVideoCall
      case phoneCall
      case copyPhone
 +    case peerId(label: String, value: String)
 +    case registrationMonth(label: String, value: String)
++    case copyProfileValue
      case copyUsername
      case copyBirthday
      case copyBio
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
-index 58fa87d317b910892d6b2bb13dcee38cfa1ec424..d0aed4beeea282fef94be7e5b0b54a189812cec7 100644
+index 58fa87d317b910892d6b2bb13dcee38cfa1ec424..31fa9e98d0ec3fd52e7cfd105e0e41f404a688eb 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMenuAppearance.swift
-@@ -229,6 +229,10 @@ func profileMenuItemAppearance(_ item: ProfileMenuItem, strings: PresentationStr
+@@ -229,6 +229,8 @@ func profileMenuItemAppearance(_ item: ProfileMenuItem, strings: PresentationStr
          return ProfileMenuItemAppearance(text: strings.UserInfo_PhoneCall, icon: contextIcon("PhoneCall"), actsAfterDismissal: true)
      case .copyPhone:
          return ProfileMenuItemAppearance(text: strings.MyProfile_PhoneActionCopy, icon: contextIcon("Copy"), actsAfterDismissal: true)
-+    case let .peerId(label, value):
++    case let .peerId(label, value), let .registrationMonth(label, value):
 +        return ProfileMenuItemAppearance(text: "\(label) · \(value)", icon: contextIcon("Copy"), actsAfterDismissal: true)
-+    case let .registrationMonth(label, value):
-+        return ProfileMenuItemAppearance(text: "\(label) · \(value)", icon: noIcon, style: .title)
      case .copyUsername:
          return ProfileMenuItemAppearance(text: strings.MyProfile_UsernameActionCopy, icon: contextIcon("Copy"), actsAfterDismissal: true)
      case .copyBirthday:
+@@ -238,7 +240,7 @@ func profileMenuItemAppearance(_ item: ProfileMenuItem, strings: PresentationStr
+     case .copyDescription:
+         // Today's group or channel description (`PeerInfoScreenOpenBio.swift`).
+         return ProfileMenuItemAppearance(text: strings.ChannelProfile_AboutActionCopy, icon: contextIcon("Copy"), actsAfterDismissal: true)
+-    case .copyGroupLink:
++    case .copyGroupLink, .copyProfileValue:
+         return ProfileMenuItemAppearance(text: strings.Conversation_ContextMenuCopy, icon: contextIcon("Copy"), actsAfterDismissal: true)
+     case .copyNote:
+         return ProfileMenuItemAppearance(text: strings.PeerInfo_NoteActionCopy, icon: contextIcon("Copy"), actsAfterDismissal: true)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSelection.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSelection.swift
 index 566f1a53f86b07a12f6fb8cd572196a6a77b560c..5c6ca894d5dac84d45b2745bb2cad4c1ad558591 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSelection.swift
@@ -22244,14 +22627,14 @@ index 566f1a53f86b07a12f6fb8cd572196a6a77b560c..5c6ca894d5dac84d45b2745bb2cad4c1
      /// starts the selection, empty when deselecting), the page lays out and the tabs take the ids.
      func toggleStories(ids: [Int32], isSelected: Bool) {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSharingHandler.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSharingHandler.swift
-index c8fbef892a5544384a51d4cf9742f823abfddeca..67ed9eb5fabc3f57067077acd58950b7ac6a478c 100644
+index c8fbef892a5544384a51d4cf9742f823abfddeca..e7282816e5b8ec3a8ca3a2dc8fad49aed9525757 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSharingHandler.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileSharingHandler.swift
 @@ -50,6 +50,9 @@ final class ProfileSharingHandler: ProfileActionHandler {
              self.openPhoneCall()
          case .copyPhone:
              self.copyPhone()
-+        case let .copyPeerId(value):
++        case let .copyProfileValue(value):
 +            UIPasteboard.general.string = value
 +            self.copyToast(self.environment.presentationData.strings.Conversation_TextCopied)
          case .shareTopicLink:
@@ -22290,7 +22673,7 @@ index 31a5801d4e5928e2765aba3bc327c675a1aaf2c7..0f3db496adb62f24c7772c7cafd8b417
              }, contextAction: nil, hasTopStripe: false, hasTopGroupInset: false, noInsets: true, noCorners: true, displayDecorations: false)
          } else {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
-index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..a745bc6ca2160d0ac34ea6e8f3ac5d78fe9ef241 100644
+index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..1210569ff70d1c92cf588b0c97ff538df33dd8f4 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
 @@ -40,7 +40,7 @@ private let profileGiftsDebugChangeOnFling: Bool = ProcessInfo.processInfo.envir
@@ -22310,10 +22693,10 @@ index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..a745bc6ca2160d0ac34ea6e8f3ac5d78
 +        var entries = profileWidgetPageMenu(buttons: snapshot.buttons, notification: snapshot.notification, moreMenu: snapshot.moreMenu, buttonOpensApp: page.phase == .openApp, canAddToGroup: snapshot.bot?.worksWithGroups ?? false)
 +        if let data = self.currentData, let metadata = XGramProfileMetadata(data: data, strings: self.presentationData.strings) {
 +            if let registration = metadata.registration {
-+                entries.insert(.item(ProfileMenuItem(kind: .registrationMonth(label: registration.label, value: registration.value), action: nil)), at: 0)
++                entries.insert(.item(ProfileMenuItem(kind: .registrationMonth(label: registration.label, value: registration.value), action: .copyProfileValue(registration.value))), at: 0)
 +            }
 +            if let peerId = metadata.peerId {
-+                entries.insert(.item(ProfileMenuItem(kind: .peerId(label: peerId.label, value: peerId.value), action: .copyPeerId(peerId.value))), at: 0)
++                entries.insert(.item(ProfileMenuItem(kind: .peerId(label: peerId.label, value: peerId.value), action: .copyProfileValue(peerId.value))), at: 0)
 +            }
 +        }
          let _ = self.menuPresenter.present(.single(entries), tip: nil, anchor: .barButton(sourceView), gesture: gesture, overlay: .controller, passthroughTouchEvent: nil, dismissed: {})
@@ -22331,7 +22714,7 @@ index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..a745bc6ca2160d0ac34ea6e8f3ac5d78
      public func togglePaneIsReordering(isReordering: Bool) {
          self.selection.beginReordering()
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
-index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..63401be18fcc45289e273f72da666e14a710a6c7 100644
+index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..3c87a411c7f98f3f10c3e76dc2e7f6a22deedff1 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreenComponent.swift
 @@ -1170,6 +1170,7 @@ final class ProfileScreenComponent: Component {
@@ -22353,7 +22736,7 @@ index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..63401be18fcc45289e273f72da666e14
                      self.collapsePhoto(animated: false, relayout: false, pass: false)
                  }
                  // The look over the photo, before the colours and the bar's glass are built: the photo-path open lays out
-@@ -1358,7 +1357,42 @@ final class ProfileScreenComponent: Component {
+@@ -1358,7 +1357,49 @@ final class ProfileScreenComponent: Component {
                  }
                  // The rows' text is built in the sentinel colours, the same in both looks; the cards draw it in `cardColors`
                  // as layers whose colours animate on the look switch (`ProfileInfoRowView.tinted`).
@@ -22362,22 +22745,29 @@ index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..63401be18fcc45289e273f72da666e14
 +                if let data = component.data, let metadata = XGramProfileMetadata(data: data, strings: environment.strings) {
 +                    let colors = ProfileInfoCardView.Colors.textSentinels
 +                    var metadataRows: [(row: ProfileInfoCardView.Row, interaction: ProfileRowInteraction)] = []
++                    func copyMenu(_ value: String) -> [ProfileMenuEntry] {
++                        return [.item(ProfileMenuItem(kind: .copyProfileValue, action: .copyProfileValue(value)))]
++                    }
 +                    if let peerId = metadata.peerId {
 +                        metadataRows.append((row: ProfileInfoCardView.Row(
 +                            id: "xGramPeerId",
 +                            label: peerId.label,
 +                            value: NSAttributedString(string: peerId.value, attributes: ProfileInfoCardView.valueAttributes(color: colors.accentAction)),
 +                            hasTap: true,
-+                            accessibilityLabel: "\(peerId.label), \(peerId.value)"
-+                        ), interaction: ProfileRowInteraction(tap: .perform(.copyPeerId(peerId.value)), menu: [])))
++                            hasMenu: true,
++                            accessibilityLabel: "\(peerId.label), \(peerId.value)",
++                            accessibilityMoreLabel: environment.strings.Common_More
++                        ), interaction: ProfileRowInteraction(tap: .perform(.copyProfileValue(peerId.value)), menu: copyMenu(peerId.value))))
 +                    }
 +                    if let registration = metadata.registration {
 +                        metadataRows.append((row: ProfileInfoCardView.Row(
 +                            id: "xGramRegistrationMonth",
 +                            label: registration.label,
 +                            value: NSAttributedString(string: registration.value, attributes: ProfileInfoCardView.valueAttributes(color: colors.value)),
-+                            accessibilityLabel: "\(registration.label), \(registration.value)"
-+                        ), interaction: ProfileRowInteraction(tap: .none, menu: [])))
++                            hasMenu: true,
++                            accessibilityLabel: "\(registration.label), \(registration.value)",
++                            accessibilityMoreLabel: environment.strings.Common_More
++                        ), interaction: ProfileRowInteraction(tap: .none, menu: copyMenu(registration.value))))
 +                    }
 +                    if let contactStatus = metadata.contactStatus {
 +                        metadataRows.append((row: ProfileInfoCardView.Row(
@@ -22397,7 +22787,7 @@ index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..63401be18fcc45289e273f72da666e14
                  var infoInteractions = Dictionary(infoRows.map { ($0.row.id, $0.interaction) }, uniquingKeysWith: { first, _ in first })
                  let infoRowHeights = self.infoCardView.measure(rows: infoRows.map(\.row), width: cardWidth, context: component.context, theme: theme, colors: cardColors, transition: transition)
                  let encryptionKeyImage = component.data?.encryptionKeyFingerprint.flatMap { secretChatKeyImage($0, size: CGSize(width: 24.0, height: 24.0)) }
-@@ -1811,6 +1845,20 @@ final class ProfileScreenComponent: Component {
+@@ -1811,6 +1852,20 @@ final class ProfileScreenComponent: Component {
              self.pageScroller.accessibilityVisibleInsets = UIEdgeInsets(top: environment.navigationHeight, left: 0.0, bottom: max(keyboardInset, environment.safeInsets.bottom), right: 0.0)
              if self.isEditing {
                  self.keepFocusedEditFieldVisible(force: false, transition: transition)
