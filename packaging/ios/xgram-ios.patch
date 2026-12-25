@@ -6743,16 +6743,22 @@ index b692e0af6cf3a6e06a55c536cae9cbcc57a9e945..217159fd7503c9b0ca5afc037cc24596
  "NSLocationAlwaysUsageDescription" = "친구에게 회원님의 위치를 전송할 경우 위치를 지도에 표시하기 위해 텔레그램이 위치 정보에 접근할 수 있어야 합니다. 애플워치에 위치 전송을 위해서도 필요합니다.";
 diff --git a/build-system/xgram/AccountOrderChecks.swift b/build-system/xgram/AccountOrderChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b5e747e4d4fcfec0edf86b4e35c76f9657eac26a
+index 0000000000000000000000000000000000000000..d5fca66694169eb4c637cdfc24bb695a3ee31c84
 --- /dev/null
 +++ b/build-system/xgram/AccountOrderChecks.swift
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,49 @@
 +import CoreGraphics
 +import Foundation
 +
 +@main
 +struct AccountOrderChecks {
 +    static func main() {
++        precondition(XGramAccountOrder.holdAction(distance: 0, elapsed: 0.1) == .wait)
++        precondition(XGramAccountOrder.holdAction(distance: -5, elapsed: 0.3) == .preview)
++        precondition(XGramAccountOrder.holdAction(distance: -12, elapsed: 0.1) == .drag)
++        precondition(XGramAccountOrder.holdAction(distance: 12, elapsed: 0.3) == .drag)
++        precondition(XGramAccountOrder.moves(from: 0, count: 1).isEmpty)
++        precondition(XGramAccountOrder.moves(from: 9, count: 5).isEmpty)
 +        let slots: [CGFloat] = [25, 75, 125, 175]
 +        precondition(XGramAccountOrder.destination(y: 50, current: 0, slots: slots) == 0)
 +        precondition(XGramAccountOrder.destination(y: 50, current: 1, slots: slots) == 1)
@@ -6767,6 +6773,9 @@ index 0000000000000000000000000000000000000000..b5e747e4d4fcfec0edf86b4e35c76f96
 +        for count in 2 ... 25 {
 +            let ids = Array(0 ..< count)
 +            for from in ids {
++                let targets = XGramAccountOrder.moves(from: from, count: count).map { $0.index }
++                precondition(Set(targets).count == targets.count)
++                precondition(Set(targets) == Set([0, from - 1, from + 1, count - 1].filter { ids.contains($0) && $0 != from }))
 +                for to in ids {
 +                    var expected = ids
 +                    let moved = expected.remove(at: from)
@@ -7393,10 +7402,10 @@ index 0000000000000000000000000000000000000000..8ab8831607376f1406294f7235e864b3
 +    main()
 diff --git a/build-system/xgram/test_account_order.py b/build-system/xgram/test_account_order.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..46775971b5bfc6b1fbb4bce81b2c405bf8698fff
+index 0000000000000000000000000000000000000000..06f3ebb9f2a4bf6ef49373c315452c44346826af
 --- /dev/null
 +++ b/build-system/xgram/test_account_order.py
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,73 @@
 +from pathlib import Path
 +import platform
 +import subprocess
@@ -7422,6 +7431,34 @@ index 0000000000000000000000000000000000000000..46775971b5bfc6b1fbb4bce81b2c405b
 +        self.assertIn("gesture.externalEnded", drag)
 +        self.assertIn("displayLink?.invalidate()", drag)
 +        self.assertNotIn("addGestureRecognizer(", drag)
++
++    def test_stationary_hold_and_release_reach_the_same_preview(self):
++        drag = (SOURCES / "XGramAccountDrag.swift").read_text(encoding="utf-8")
++        self.assertIn("XGramAccountOrder.holdAction(", drag)
++        self.assertIn("self.finish(cancelled: false", drag)
++        self.assertIn("self.finish(cancelled: location == nil)", drag)
++        self.assertIn("if !cancelled { self.menu(", drag)
++        for path in ["PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift",
++                     "ProfileScreen/Sources/Settings/SettingsRowActions.swift"]:
++            code = (PEER / path).read_text(encoding="utf-8")
++            self.assertIn("XGramAccountPreview.make(", code)
++            self.assertNotIn("var selectedAccount: Account?", code)
++
++    def test_preview_uses_native_list_and_routes_only_on_tap(self):
++        code = (SOURCES / "XGramAccountPreview.swift").read_text(encoding="utf-8")
++        self.assertIn("passthroughTouches = true", code)
++        self.assertIn("makeChatListController(", code)
++        self.assertIn("previewing: true", code)
++        self.assertIn("setAccountUserInterfaceInUse(", code)
++        self.assertIn("usage.dispose()", code)
++        tap = code.split("interceptPeerSelection = {")[1].split("return menu")[0]
++        self.assertIn("dismiss(completion:", tap)
++        self.assertIn("navigateToChat(accountId: id, peerId: peerId, messageId: messageId)", tap)
++        self.assertNotIn("markAllChatsAsReadInteractively", tap)
++        self.assertNotIn("makeTempAccountContext", code)
++        for action in ["ContactList_Context_Select", "ChatList_Context_MarkAllAsRead",
++                       "Settings_Context_Logout", "XGramAccountDrag.move(", "pushItems(", "popItems()"]:
++            self.assertIn(action, code)
 +
 +    def test_reorder_only_updates_order_and_republishes_changes(self):
 +        drag = (SOURCES / "XGramAccountDrag.swift").read_text(encoding="utf-8")
@@ -20195,10 +20232,10 @@ index d252f02634377efe0f1569f357e7a9057e5a194c..432219298759448c593eefa4a45a99b9
                  availableWidth: size.width - sideInset - rightTextInset,
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f975785ce885aa
+index 0000000000000000000000000000000000000000..c8c92312223cb6f1a313b1bb8e8f64957ac8117c
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,246 @@
 +import UIKit
 +import AccountContext
 +import Display
@@ -20206,7 +20243,7 @@ index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f97578
 +import TelegramCore
 +
 +/// The row's existing ContextGesture has already won against taps, swipes and
-+/// scrolling. Moving it reorders, releasing without moving opens its menu.
++/// scrolling. Moving it reorders. A steady hold or release opens the preview.
 +public final class XGramAccountDrag: NSObject {
 +    private let context: AccountContext
 +    private weak var gesture: ContextGesture?
@@ -20223,7 +20260,8 @@ index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f97578
 +    private let insets: UIEdgeInsets
 +    private let scroll: (CGFloat) -> Void
 +    private let valid: () -> Bool
-+    private let menu: () -> Void
++    private let menu: (ContextGesture?) -> Void
++    private let startedAt = CACurrentMediaTime()
 +    private let background = UIView()
 +    private let feedback = UISelectionFeedbackGenerator()
 +    private var displayLink: CADisplayLink?
@@ -20231,7 +20269,7 @@ index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f97578
 +    private var moving = false
 +
 +    @discardableResult
-+    public static func begin(context: AccountContext, id: AccountRecordId, gesture: ContextGesture, host: UIView, ids: [AccountRecordId], rows: [UIView], insets: UIEdgeInsets, color: UIColor, scroll: @escaping (CGFloat) -> Void, valid: @escaping () -> Bool, menu: @escaping () -> Void) -> Bool {
++    public static func begin(context: AccountContext, id: AccountRecordId, gesture: ContextGesture, host: UIView, ids: [AccountRecordId], rows: [UIView], insets: UIEdgeInsets, color: UIColor, scroll: @escaping (CGFloat) -> Void, valid: @escaping () -> Bool, menu: @escaping (ContextGesture?) -> Void) -> Bool {
 +        guard ids.count > 1, ids.count == rows.count, Set(ids).count == ids.count,
 +              let source = ids.firstIndex(of: id), let container = rows.first?.superview,
 +              host.window != nil, container.isDescendant(of: host), valid(),
@@ -20244,7 +20282,7 @@ index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f97578
 +        return true
 +    }
 +
-+    private init(context: AccountContext, source: Int, gesture: ContextGesture, host: UIView, ids: [AccountRecordId], rows: [UIView], insets: UIEdgeInsets, scroll: @escaping (CGFloat) -> Void, valid: @escaping () -> Bool, menu: @escaping () -> Void) {
++    private init(context: AccountContext, source: Int, gesture: ContextGesture, host: UIView, ids: [AccountRecordId], rows: [UIView], insets: UIEdgeInsets, scroll: @escaping (CGFloat) -> Void, valid: @escaping () -> Bool, menu: @escaping (ContextGesture?) -> Void) {
 +        self.context = context
 +        self.gesture = gesture
 +        self.host = host
@@ -20273,7 +20311,7 @@ index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f97578
 +        gesture.externalUpdated = { [weak self] view, point in
 +            guard let self, let view, let host = self.host else { return }
 +            self.fingerY = view.convert(point, to: host).y
-+            if !self.moving && abs(self.fingerY - self.initialY) >= 5.0 {
++            if !self.moving && self.holdAction == .drag {
 +                self.lift()
 +            }
 +            if self.moving { self.place() }
@@ -20293,6 +20331,10 @@ index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f97578
 +        link.add(to: .main, forMode: .common)
 +        UIImpactFeedbackGenerator(style: .light).impactOccurred()
 +        self.feedback.prepare()
++    }
++
++    private var holdAction: XGramAccountOrder.HoldAction {
++        return XGramAccountOrder.holdAction(distance: self.fingerY - self.initialY, elapsed: CACurrentMediaTime() - self.startedAt)
 +    }
 +
 +    private func lift() {
@@ -20322,7 +20364,18 @@ index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f97578
 +            self.finish(cancelled: true)
 +            return
 +        }
-+        guard self.moving else { return }
++        if !self.moving {
++            switch self.holdAction {
++            case .wait:
++                return
++            case .preview:
++                gesture.endPressedAppearance()
++                self.finish(cancelled: false, continuing: gesture)
++                return
++            case .drag:
++                self.lift()
++            }
++        }
 +        let speed = XGramAccountOrder.velocity(y: self.fingerY, top: self.insets.top, bottom: self.size.height - self.insets.bottom)
 +        if (speed < 0 && self.target > 0) || (speed > 0 && self.target + 1 < self.rows.count) {
 +            let dt = min(1.0 / 30.0, link.targetTimestamp - link.timestamp)
@@ -20364,7 +20417,7 @@ index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f97578
 +        })
 +    }
 +
-+    private func finish(cancelled: Bool) {
++    private func finish(cancelled: Bool, continuing gesture: ContextGesture? = nil) {
 +        guard self.displayLink != nil else { return }
 +        self.displayLink?.invalidate()
 +        self.displayLink = nil
@@ -20376,22 +20429,19 @@ index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f97578
 +        }
 +        let cancelled = cancelled || host.window == nil || self.rows[self.source].window !== host.window
 +        guard self.moving else {
-+            if !cancelled { self.menu() }
++            if !cancelled { self.menu(gesture) }
 +            return
 +        }
 +        if cancelled { self.target = self.source }
 +        self.layoutRows(dropping: true)
-+        guard self.target != self.source else { return }
-+        var order = self.ids
-+        let id = order.remove(at: self.source)
-+        order.insert(id, at: self.target)
-+        Self.save(order, context: self.context)
++        Self.move(ids: self.ids, from: self.source, to: self.target, context: self.context)
 +    }
 +
-+    private static func save(_ ids: [AccountRecordId], context: AccountContext) {
++    static func move(ids original: [AccountRecordId], from: Int, to: Int, context: AccountContext) {
++        guard original.indices.contains(from), original.indices.contains(to), from != to else { return }
 +        let primary = context.account.id
 +        let _ = context.sharedContext.accountManager.transaction { transaction -> Void in
-+            guard transaction.getCurrent()?.0 == primary, !ids.contains(primary) else { return }
++            guard transaction.getCurrent()?.0 == primary, !original.contains(primary) else { return }
 +            var records: [(id: AccountRecordId, order: Int32)] = []
 +            for record in transaction.getRecords() {
 +                var value: Int32 = 0
@@ -20406,8 +20456,16 @@ index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f97578
 +                if !loggedOut { records.append((record.id, value)) }
 +            }
 +            records.sort { $0.order == $1.order ? $0.id < $1.id : $0.order < $1.order }
-+            guard let merged = XGramAccountOrder.merged(all: records.map { $0.id }, visible: ids) else { return }
 +            let normalize = Set(records.map { $0.order }).count != records.count
++            // A submenu can outlive a change of order. Equal sort keys are
++            // ambiguous on first use, so keep the order shown in Settings.
++            let visible = Set(original)
++            let all = records.map { $0.id }
++            guard normalize || all.filter({ visible.contains($0) }) == original else { return }
++            var ids = original
++            let moved = ids.remove(at: from)
++            ids.insert(moved, at: to)
++            guard let merged = XGramAccountOrder.merged(all: all, visible: ids) else { return }
 +            for (index, id) in merged.enumerated() {
 +                if !normalize && id == records[index].id { continue }
 +                let order = normalize ? Int32(index + 1) : records[index].order
@@ -20426,13 +20484,38 @@ index 0000000000000000000000000000000000000000..88d32f251005b349820bf9d0d3f97578
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountOrder.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountOrder.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c736d44d1150fc3bdb706be607ae0bf734071368
+index 0000000000000000000000000000000000000000..8a8f7f615fc09f3d6a3c66d91be56f4ed4b6cc9b
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountOrder.swift
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,73 @@
 +import CoreGraphics
 +
 +enum XGramAccountOrder {
++    enum HoldAction {
++        case wait, preview, drag
++    }
++
++    // The native long press has already fired. Allow some finger jitter while
++    // giving a deliberate drag a short head start over the context menu.
++    static func holdAction(distance: CGFloat, elapsed: Double) -> HoldAction {
++        if abs(distance) >= 9.0 { return .drag }
++        return elapsed >= 0.22 ? .preview : .wait
++    }
++
++    enum Move {
++        case first, up, down, last
++    }
++
++    static func moves(from index: Int, count: Int) -> [(move: Move, index: Int)] {
++        guard index >= 0, index < count else { return [] }
++        var result: [(Move, Int)] = []
++        if index > 1 { result.append((.first, 0)) }
++        if index > 0 { result.append((.up, index - 1)) }
++        if index + 1 < count { result.append((.down, index + 1)) }
++        if index + 2 < count { result.append((.last, count - 1)) }
++        return result
++    }
++
 +    // A small dead band at each boundary prevents flicker on direction changes.
 +    static func destination(y: CGFloat, current: Int, slots: [CGFloat]) -> Int {
 +        var index = current
@@ -20476,6 +20559,170 @@ index 0000000000000000000000000000000000000000..c736d44d1150fc3bdb706be607ae0bf7
 +            result[i] = id
 +        }
 +        return result
++    }
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..a1fdcff9022b6fa6a5f7bf59701c65cada7f9a92
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift
+@@ -0,0 +1,158 @@
++import UIKit
++import Display
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import AccountContext
++import ContextUI
++
++/// The preview uses the same account and chat list implementation as the full tab.
++private final class AccountPreviewSource: ContextControllerContentSource {
++    let controller: ViewController
++    let navigationController: NavigationController? = nil
++    let passthroughTouches = true
++    private weak var sourceView: UIView?
++    private let usage: Disposable
++
++    init(list: ChatListController, sourceView: UIView) {
++        self.controller = list
++        self.sourceView = sourceView
++        self.usage = list.context.sharedContext.setAccountUserInterfaceInUse(list.context.account.id)
++    }
++
++    deinit {
++        self.usage.dispose()
++    }
++
++    func transitionInfo() -> ContextControllerTakeControllerInfo? {
++        return ContextControllerTakeControllerInfo(
++            contentAreaInScreenSpace: CGRect(x: 0.0, y: 0.0, width: 10.0, height: 10.0),
++            sourceNode: { [weak sourceView = self.sourceView] in
++                guard let sourceView, sourceView.window != nil else { return nil }
++                return (sourceView, sourceView.bounds)
++            }
++        )
++    }
++
++    func animatedIn() {
++        self.controller.didAppearInContextPreview()
++    }
++}
++
++public enum XGramAccountPreview {
++    public static func make(
++        context: AccountContext,
++        accounts: [(AccountContext, EnginePeer, Int32)],
++        id: AccountRecordId,
++        sourceView: UIView,
++        gesture: ContextGesture?,
++        select: @escaping () -> Void,
++        logout: @escaping () -> Void
++    ) -> ContextController? {
++        let ids = accounts.map { $0.0.account.id }
++        guard sourceView.window != nil, let index = ids.firstIndex(of: id) else {
++            gesture?.cancel()
++            return nil
++        }
++        let (owner, peer, _) = accounts[index]
++        let shared = owner.sharedContext
++        let presentation = shared.currentPresentationData.with { $0 }
++        let list = shared.makeChatListController(
++            context: owner, location: .chatList(groupId: .root), controlsHistoryPreload: false,
++            hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false
++        )
++        let source = AccountPreviewSource(list: list, sourceView: sourceView)
++        let items = owner.engine.messages.unreadChatListPeerIds(groupId: .root, filterPredicate: nil)
++        |> deliverOnMainQueue
++        |> map { unread -> ContextController.Items in
++            let strings = presentation.strings
++            var actions: [ContextMenuItem] = []
++            actions.append(.custom(AccountPeerContextItem(context: owner, account: owner.account, peer: peer, action: { menu, _ in
++                menu.dismiss(completion: {
++                    shared.switchToAccount(id: id, fromSettingsController: nil, withChatListController: nil)
++                })
++            }), true))
++            actions.append(.separator)
++            actions.append(.action(ContextMenuActionItem(text: strings.ContactList_Context_Select, icon: { theme in
++                generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Select"), color: theme.contextMenu.primaryColor)
++            }, action: { menu, _ in
++                menu?.dismiss(completion: select)
++            })))
++            if ids.count > 1 {
++                actions.append(.action(ContextMenuActionItem(text: strings.baseLanguageCode.hasPrefix("ru") ? "Переместить" : "Move", icon: { theme in
++                    generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/ReorderItems"), color: theme.contextMenu.primaryColor)
++                }, action: { menu, _ in
++                    menu?.pushItems(items: .single(moveItems(context: context, strings: strings, ids: ids, index: index)))
++                })))
++            }
++            if !unread.isEmpty {
++                actions.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAllAsRead, icon: { theme in
++                    generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor)
++                }, action: { _, dismiss in
++                    let _ = (owner.engine.messages.markAllChatsAsReadInteractively(items: [(groupId: .root, filterPredicate: nil)])
++                    |> deliverOnMainQueue).startStandalone(completed: {
++                        dismiss(.default)
++                    })
++                })))
++            }
++            actions.append(.separator)
++            actions.append(.action(ContextMenuActionItem(text: strings.Settings_Context_Logout, textColor: .destructive, icon: { theme in
++                generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Logout"), color: theme.contextMenu.destructiveColor)
++            }, action: { menu, _ in
++                menu?.dismiss(completion: logout)
++            })))
++            return ContextController.Items(content: .list(actions))
++        }
++        let menu = makeContextController(presentationData: presentation, source: .controller(source), items: items, gesture: gesture)
++        list.interceptPeerSelection = { [weak menu] peerId, _, messageId in
++            // Consume the tap even while dismissing. The preview has no navigation stack.
++            menu?.dismiss(completion: {
++                let _ = (shared.activeAccountContexts
++                |> take(1)
++                |> deliverOnMainQueue).startStandalone(next: { primary, accounts, _ in
++                    guard primary?.account.id == id || accounts.contains(where: { $0.0 == id }) else { return }
++                    shared.navigateToChat(accountId: id, peerId: peerId, messageId: messageId)
++                })
++            })
++            return true
++        }
++        return menu
++    }
++
++    private static func moveItems(context: AccountContext, strings: PresentationStrings, ids: [AccountRecordId], index: Int) -> ContextController.Items {
++        let ru = strings.baseLanguageCode.hasPrefix("ru")
++        var actions: [ContextMenuItem] = []
++        actions.append(.action(ContextMenuActionItem(text: strings.Common_Back, icon: { theme in
++            generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Back"), color: theme.contextMenu.primaryColor)
++        }, iconPosition: .left, action: { menu, _ in
++            menu?.popItems()
++        })))
++        actions.append(.separator)
++        for option in XGramAccountOrder.moves(from: index, count: ids.count) {
++            let title: String
++            let symbol: String
++            switch option.move {
++            case .first:
++                title = ru ? "В начало" : "Move to Top"
++                symbol = "arrow.up.to.line"
++            case .up:
++                title = ru ? "Выше" : "Move Up"
++                symbol = "arrow.up"
++            case .down:
++                title = ru ? "Ниже" : "Move Down"
++                symbol = "arrow.down"
++            case .last:
++                title = ru ? "В конец" : "Move to Bottom"
++                symbol = "arrow.down.to.line"
++            }
++            actions.append(.action(ContextMenuActionItem(text: title, icon: { theme in
++                UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18.0, weight: .regular))?.withTintColor(theme.contextMenu.primaryColor, renderingMode: .alwaysOriginal)
++            }, action: { menu, _ in
++                menu?.dismiss(completion: {
++                    XGramAccountDrag.move(ids: ids, from: index, to: option.index, context: context)
++                })
++            })))
++        }
++        return ContextController.Items(content: .list(actions))
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift
@@ -21649,10 +21896,10 @@ index db6637da5cc38c958d886184f704d3809394be06..88e0a536aea9a1afaf2d8d1d4894713c
      items[.logout]!.append(PeerInfoScreenActionItem(id: ItemLogout, text: presentationData.strings.Settings_Logout, color: .destructive, alignment: .center, action: {
          interaction.openSettings(.logout)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
-index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..cd24745b0a362fe954cef15c95fa4d991bbc0bc9 100644
+index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..422911f83f2189a9b712614a7bcc51b7c38833a9 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
-@@ -13,9 +13,10 @@ import ComponentFlow
+@@ -13,54 +13,49 @@ import ComponentFlow
  import ComponentDisplayAdapters
  import EmojiStatusComponent
  import SettingsUI
@@ -21660,27 +21907,19 @@ index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..cd24745b0a362fe954cef15c95fa4d99
  
  extension PeerInfoScreenNode {
 -    func accountContextMenuItems(context: AccountContext, logout: @escaping () -> Void) -> Signal<[ContextMenuItem], NoError> {
-+    func accountContextMenuItems(context: AccountContext, select: @escaping () -> Void, logout: @escaping () -> Void) -> Signal<[ContextMenuItem], NoError> {
-         let strings = context.sharedContext.currentPresentationData.with({ $0 }).strings
-         return context.engine.messages.unreadChatListPeerIds(groupId: .root, filterPredicate: nil)
-         |> map { unreadChatListPeerIds -> [ContextMenuItem] in
-@@ -30,6 +31,12 @@ extension PeerInfoScreenNode {
-                 })))
-             }
-             
-+            items.append(.action(ContextMenuActionItem(text: strings.ContactList_Context_Select, icon: { theme in
-+                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Select"), color: theme.contextMenu.primaryColor)
-+            }, action: { _, dismiss in
-+                dismiss(.default)
-+                select()
-+            })))
-             items.append(.action(ContextMenuActionItem(text: strings.Settings_Context_Logout, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Logout"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
-                 logout()
-                 f(.default)
-@@ -40,6 +47,31 @@ extension PeerInfoScreenNode {
-     }
-     
-     func accountContextMenu(id: AccountRecordId, node: ASDisplayNode, gesture: ContextGesture?) {
+-        let strings = context.sharedContext.currentPresentationData.with({ $0 }).strings
+-        return context.engine.messages.unreadChatListPeerIds(groupId: .root, filterPredicate: nil)
+-        |> map { unreadChatListPeerIds -> [ContextMenuItem] in
+-            var items: [ContextMenuItem] = []
+-            
+-            if !unreadChatListPeerIds.isEmpty {
+-                items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAllAsRead, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor) }, action: { _, f in
+-                    let _ = (context.engine.messages.markAllChatsAsReadInteractively(items: [(groupId: .root, filterPredicate: nil)])
+-                    |> deliverOnMainQueue).startStandalone(completed: {
+-                        f(.default)
+-                    })
+-                })))
++    func accountContextMenu(id: AccountRecordId, node: ASDisplayNode, gesture: ContextGesture?) {
 +        guard self.selectedAccountIds == nil else {
 +            gesture?.cancel()
 +            return
@@ -21699,27 +21938,59 @@ index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..cd24745b0a362fe954cef15c95fa4d99
 +            }, valid: { [weak self] in
 +                guard let self, self.selectedAccountIds == nil, !self.state.isEditing else { return false }
 +                return self.data?.globalSettings?.accountsAndPeers.map { $0.0.account.id } == ids
-+            }, menu: { [weak self, weak node] in
++            }, menu: { [weak self, weak node] continuingGesture in
 +                guard let self, let node else { return }
-+                self.accountContextMenu(id: id, node: node, gesture: nil)
++                self.presentAccountPreview(id: id, node: node, gesture: continuingGesture)
 +            }) {
 +                return
-+            }
-+        }
-         var selectedAccount: Account?
-         let _ = (self.accountsAndPeers.get()
-         |> take(1)
-@@ -55,7 +87,9 @@ extension PeerInfoScreenNode {
-             let accountContext = self.context.sharedContext.makeTempAccountContext(account: selectedAccount)
-             let chatListController = accountContext.sharedContext.makeChatListController(context: accountContext, location: .chatList(groupId: EngineChatList.Group(.root)), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
-                     
+             }
+-            
+-            items.append(.action(ContextMenuActionItem(text: strings.Settings_Context_Logout, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Logout"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
+-                logout()
+-                f(.default)
+-            })))
+-            
+-            return items
+         }
++        self.presentAccountPreview(id: id, node: node, gesture: gesture)
+     }
+-    
+-    func accountContextMenu(id: AccountRecordId, node: ASDisplayNode, gesture: ContextGesture?) {
+-        var selectedAccount: Account?
+-        let _ = (self.accountsAndPeers.get()
+-        |> take(1)
+-        |> deliverOnMainQueue).startStandalone(next: { accountsAndPeers in
+-            for (account, _, _) in accountsAndPeers {
+-                if account.account.id == id {
+-                    selectedAccount = account.account
+-                    break
+-                }
+-            }
+-        })
+-        if let selectedAccount = selectedAccount {
+-            let accountContext = self.context.sharedContext.makeTempAccountContext(account: selectedAccount)
+-            let chatListController = accountContext.sharedContext.makeChatListController(context: accountContext, location: .chatList(groupId: EngineChatList.Group(.root)), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
+-                    
 -            let contextController = makeContextController(presentationData: self.presentationData, source: .controller(ContextControllerContentSourceImpl(controller: chatListController, sourceNode: node)), items: accountContextMenuItems(context: accountContext, logout: { [weak self] in
-+            let contextController = makeContextController(presentationData: self.presentationData, source: .controller(ContextControllerContentSourceImpl(controller: chatListController, sourceNode: node)), items: accountContextMenuItems(context: accountContext, select: { [weak self] in
-+                self?.updateAccountSelection(.begin(id))
-+            }, logout: { [weak self] in
-                 self?.logoutAccount(id: id)
-             }) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
-             self.controller?.presentInGlobalOverlay(contextController)
+-                self?.logoutAccount(id: id)
+-            }) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
+-            self.controller?.presentInGlobalOverlay(contextController)
+-        } else {
++
++    private func presentAccountPreview(id: AccountRecordId, node: ASDisplayNode, gesture: ContextGesture?) {
++        guard self.selectedAccountIds == nil, let accounts = self.data?.globalSettings?.accountsAndPeers else {
+             gesture?.cancel()
++            return
++        }
++        if let menu = XGramAccountPreview.make(context: self.context, accounts: accounts, id: id, sourceView: node.view, gesture: gesture, select: { [weak self] in
++            self?.updateAccountSelection(.begin(id))
++        }, logout: { [weak self] in
++            self?.logoutAccount(id: id)
++        }) {
++            self.controller?.presentInGlobalOverlay(menu)
+         }
+     }
+ 
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..7124bd73f9a787d8d07faf3937de9c1fc4142235
@@ -23743,10 +24014,18 @@ index c1d9806f7e04a458c033bb919111b10b3ec3c66c..a8cd8fe6e8037ea75d0280018f0808d1
                  guard let self else {
                      return
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
-index 83cf8fda967fea2e64dee609393222f0de26c953..fd84de50603eb9606f6b55bceb097665cbb16c88 100644
+index 83cf8fda967fea2e64dee609393222f0de26c953..1ee83911ff581e2292effb32a2f95fb5626cdfde 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
-@@ -19,6 +19,16 @@ extension SettingsScreen {
+@@ -6,6 +6,7 @@ import TelegramCore
+ import TelegramPresentationData
+ import PresentationDataUtils
+ import AccountContext
++import AccountPeerContextItem
+ import ContextUI
+ import SettingsUI
+ import WebUI
+@@ -19,6 +20,16 @@ extension SettingsScreen {
          switch action {
          case let .open(destination):
              self.openSettings(destination)
@@ -23763,37 +24042,73 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..fd84de50603eb9606f6b55bceb097665
          case let .switchAccount(id):
              #if DEBUG
              if settingsV2DebugFakeRows && id == self.context.account.id {
-@@ -66,6 +76,8 @@ extension SettingsScreen {
-         let chatListController = accountContext.sharedContext.makeChatListController(context: accountContext, location: .chatList(groupId: EngineChatList.Group(.root)), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
-         let items = settingsAccountMenuItems(context: accountContext, logout: { [weak self] in
-             self?.logoutAccount(id: id)
-+        }, select: { [weak self] in
+@@ -46,29 +57,19 @@ extension SettingsScreen {
+         self.context.sharedContext.switchToAccount(id: id, fromSettingsController: nil, withChatListController: nil)
+     }
+ 
+-    /// Today's account menu: that account's chat list as the preview; Mark All As Read while it has unread chats, Log Out.
+     func openAccountMenu(id: AccountRecordId, sourceView: UIView, gesture: ContextGesture?) {
+-        var selectedAccount: Account?
+-        let _ = (self.accountsAndPeers.get()
+-        |> take(1)
+-        |> deliverOnMainQueue).startStandalone(next: { accountsAndPeers in
+-            for (account, _, _) in accountsAndPeers.1 where account.account.id == id {
+-                selectedAccount = account.account
+-                break
+-            }
+-        })
+-        guard let selectedAccount else {
++        guard let page = self.pageView, page.selectedAccountIds == nil,
++              let accounts = page.component?.data?.globalSettings?.accountsAndPeers else {
+             gesture?.cancel()
+             return
+         }
+-        let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
+-        let accountContext = self.context.sharedContext.makeTempAccountContext(account: selectedAccount)
+-        let chatListController = accountContext.sharedContext.makeChatListController(context: accountContext, location: .chatList(groupId: EngineChatList.Group(.root)), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
+-        let items = settingsAccountMenuItems(context: accountContext, logout: { [weak self] in
++        if let menu = XGramAccountPreview.make(context: self.context, accounts: accounts, id: id, sourceView: sourceView, gesture: gesture, select: { [weak self] in
 +            self?.pageView?.beginAccountSelection(id: id)
-         })
-         let contextController = makeContextController(presentationData: presentationData, source: .controller(ProfilePreviewContentSource(controller: chatListController, sourceView: sourceView)), items: items |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
-         self.presentInGlobalOverlay(contextController)
-@@ -227,7 +239,7 @@ extension SettingsScreen {
++        }, logout: { [weak self] in
+             self?.logoutAccount(id: id)
+-        })
+-        let contextController = makeContextController(presentationData: presentationData, source: .controller(ProfilePreviewContentSource(controller: chatListController, sourceView: sourceView)), items: items |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
+-        self.presentInGlobalOverlay(contextController)
++        }) {
++            self.presentInGlobalOverlay(menu)
++        }
+     }
+ 
+     /// Today's confirmation (its text from `logoutConfirmationText`), then the log out.
+@@ -226,28 +227,6 @@ extension SettingsScreen {
+     }
  }
  
- /// Today's account menu items (`accountContextMenuItems`).
+-/// Today's account menu items (`accountContextMenuItems`).
 -private func settingsAccountMenuItems(context: AccountContext, logout: @escaping () -> Void) -> Signal<[ContextMenuItem], NoError> {
-+private func settingsAccountMenuItems(context: AccountContext, logout: @escaping () -> Void, select: @escaping () -> Void) -> Signal<[ContextMenuItem], NoError> {
-     let strings = context.sharedContext.currentPresentationData.with({ $0 }).strings
-     return context.engine.messages.unreadChatListPeerIds(groupId: .root, filterPredicate: nil)
-     |> map { unreadChatListPeerIds -> [ContextMenuItem] in
-@@ -240,6 +252,12 @@ private func settingsAccountMenuItems(context: AccountContext, logout: @escaping
-                 })
-             })))
-         }
-+        items.append(.action(ContextMenuActionItem(text: strings.ContactList_Context_Select, icon: { theme in
-+            generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Select"), color: theme.contextMenu.primaryColor)
-+        }, action: { _, dismiss in
-+            dismiss(.default)
-+            select()
-+        })))
-         items.append(.action(ContextMenuActionItem(text: strings.Settings_Context_Logout, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Logout"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
-             logout()
-             f(.default)
+-    let strings = context.sharedContext.currentPresentationData.with({ $0 }).strings
+-    return context.engine.messages.unreadChatListPeerIds(groupId: .root, filterPredicate: nil)
+-    |> map { unreadChatListPeerIds -> [ContextMenuItem] in
+-        var items: [ContextMenuItem] = []
+-        if !unreadChatListPeerIds.isEmpty {
+-            items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAllAsRead, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor) }, action: { _, f in
+-                let _ = (context.engine.messages.markAllChatsAsReadInteractively(items: [(groupId: .root, filterPredicate: nil)])
+-                |> deliverOnMainQueue).startStandalone(completed: {
+-                    f(.default)
+-                })
+-            })))
+-        }
+-        items.append(.action(ContextMenuActionItem(text: strings.Settings_Context_Logout, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Logout"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
+-            logout()
+-            f(.default)
+-        })))
+-        return items
+-    }
+-}
+-
+ /// Today's `PeerInfoScreenImpl.openPeer`, for a link opened from a bot app.
+ func settingsOpenPeer(context: AccountContext, peerId: EnginePeer.Id, navigation: ChatControllerInteractionNavigateToPeer, navigationController: NavigationController) {
+     let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift
 index d1f97fdcacb2f734aa90cc8e54dad622a4a4709c..638fc18737552a64c2cd8179b7eccd7f144c1616 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift
@@ -23996,7 +24311,7 @@ index e7cec918b759ea3ea2b456e97a93cfd885c64b74..504ffd01d5f4ff74c22ac60fa311519a
          if !other.isEmpty {
              items.append(.separator)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
-index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..9bcd57276223dc34349c99d208989d1238e15752 100644
+index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..89447e09d69539ee5fcccba47dbe7a3fd0a06000 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
 @@ -18,6 +18,7 @@ import ItemListPeerItem
@@ -24045,9 +24360,9 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..9bcd57276223dc34349c99d208989d12
 +                    }, valid: { [weak self] in
 +                        guard let self, self.selectedAccountIds == nil, !self.isEditing else { return false }
 +                        return self.component?.data?.globalSettings?.accountsAndPeers.map { $0.0.account.id } == ids
-+                    }, menu: { [weak self, weak extracted] in
++                    }, menu: { [weak self, weak extracted] continuingGesture in
 +                        guard let self, let extracted else { return }
-+                        self.controller?.openAccountMenu(id: accountId, sourceView: extracted, gesture: nil)
++                        self.controller?.openAccountMenu(id: accountId, sourceView: extracted, gesture: continuingGesture)
 +                    }) {
 +                        return
 +                    }
