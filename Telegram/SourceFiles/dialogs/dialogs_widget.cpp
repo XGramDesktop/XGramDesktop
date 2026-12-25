@@ -11,9 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_chat_filters.h"
 #include "apiwrap.h"
 #include "ayu/ui/account_hub.h"
-#include "ayu/ui/batch_actions.h"
 #include "ayu/ui/crypto_ticker.h"
-#include "ayu/ui/xgram_feature_text.h"
 
 #include "base/call_delayed.h"
 #include "base/qt/qt_key_modifiers.h"
@@ -94,6 +92,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
 #include "ui/painter.h"
+#include "ui/qt_object_factory.h"
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
 #include "ui/ui_utility.h"
@@ -114,6 +113,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_window.h"
 
 #include <QtCore/QMimeData>
+#include <QtGui/QShortcut>
 #include <QtGui/QTextBlock>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QTextEdit>
@@ -348,79 +348,15 @@ Widget::Widget(
 			_childListPeerId.value(),
 			_childListShown.value(),
 			makeChildListShown)));
-	_chatBatchActions = Ui::CreateChild<Ui::RpWidget>(this);
-	_chatBatchActions->hide();
-	const auto batchBar = _chatBatchActions;
-	batchBar->paintRequest() | rpl::on_next([=](QRect clip) {
-		auto p = QPainter(batchBar);
-		p.fillRect(clip, st::dialogsBg);
-		p.fillRect(0, 0, batchBar->width(), st::lineWidth, st::windowShadowFg);
-	}, batchBar->lifetime());
-	using BatchAction = XGram::ChatAction;
-	const auto addBatchAction = [=](
-			QString text,
-			const style::RoundButton &style,
-			Fn<void()> callback) {
-		const auto button = Ui::CreateChild<Ui::RoundButton>(
-			batchBar, rpl::single(std::move(text)), style);
-		button->setFullRadius(true);
-		button->setClickedCallback(std::move(callback));
-		return button;
-	};
-	const auto apply = [=](BatchAction action) {
-		if (_accountHub && !_accountHub->isHidden() && _accountHub->selecting()) {
-			_accountHub->applyChatAction(action);
-			return;
-		}
-		XGram::ApplyChatAction(controller, action, _inner->selectedChatIds(),
-			crl::guard(this, [=] { _inner->clearChatBatchSelection(); }));
-	};
-	const auto done = addBatchAction(
-		XGram::FeatureText(u"Done"_q, u"Готово"_q),
-		st::defaultBoxButton,
+	_inner->setupSelection(
+		this,
+		_searchControls,
 		[=] {
-			if (_accountHub && !_accountHub->isHidden()) {
-				_accountHub->clearSelection();
-			} else {
-				_inner->clearChatBatchSelection();
+			if (_inner->selecting()) {
+				setInnerFocus(true);
 			}
+			updateForceDisplayWide();
 		});
-	const auto read = addBatchAction(
-		XGram::FeatureText(u"Read"_q, u"Прочитать"_q),
-		st::defaultBoxButton,
-		[=] { apply(BatchAction::Read); });
-	const auto archive = addBatchAction(
-		XGram::FeatureText(u"Archive"_q, u"В архив"_q),
-		st::defaultBoxButton,
-		[=] { apply(BatchAction::Archive); });
-	const auto remove = addBatchAction(
-		XGram::FeatureText(u"Delete"_q, u"Удалить"_q),
-		st::attentionBoxButton,
-		[=] { apply(BatchAction::Delete); });
-	batchBar->widthValue() | rpl::on_next([=](int width) {
-		const auto buttons = std::array{ done, read, archive, remove };
-		const auto columns = (width >= style::ConvertScale(300)) ? 4 : 2;
-		const auto gap = st::dialogsFilterPadding.x();
-		const auto buttonWidth = std::max(1, (width - (columns + 1) * gap) / columns);
-		const auto rowHeight = done->height() + gap;
-		for (auto i = 0; i != buttons.size(); ++i) {
-			buttons[i]->setFullWidth(buttonWidth);
-			buttons[i]->moveToLeft(gap + (i % columns) * (buttonWidth + gap),
-				gap + (i / columns) * rowHeight);
-		}
-		batchBar->resize(width, gap + (int(buttons.size()) / columns) * rowHeight);
-	}, batchBar->lifetime());
-	_chatBatchActionCount.value() | rpl::on_next([=](int count) {
-		for (const auto button : { read, archive, remove }) {
-			button->setDisabled(!count);
-		}
-	}, batchBar->lifetime());
-	rpl::merge(
-		_inner->chatBatchCountValue() | rpl::to_empty,
-		_inner->chatBatchModeValue() | rpl::to_empty
-	) | rpl::on_next([=] {
-		updateChatBatchActions();
-	}, batchBar->lifetime());
 	controller->activeChatsFilter(
 	) | rpl::on_next([=](FilterId id) {
 		switchToChatsFilter(id);
@@ -673,22 +609,25 @@ Widget::Widget(
 			auto snapshot = (shown != wasHub && outgoing->isVisible()
 				&& !anim::Disabled()) ? Ui::GrabWidget(outgoing) : QPixmap();
 			if (shown) {
-				_inner->clearChatBatchSelection();
+				_inner->clearChatSelection();
 			} else if (_accountHub) {
 				_accountHub->clearSelection();
 			}
 			if (shown && !_accountHub) {
-				_accountHub = Ui::CreateChild<XGram::AccountHub>(this, controller);
+				_accountHub = Ui::CreateChild<XGram::AccountHub>(
+					this,
+					_searchControls.data(),
+					controller,
+					[=] {
+						if (_accountHub && _accountHub->selecting()) {
+							setInnerFocus(true);
+						}
+						updateForceDisplayWide();
+					});
 				if (const auto query = _accountHub->query(); !query.isEmpty()) {
 					setSearchQuery(query);
 					_cancelSearch->toggle(true, anim::type::instant);
 				}
-				rpl::merge(
-					_accountHub->selectingValue() | rpl::to_empty,
-					_accountHub->selectedCountValue() | rpl::to_empty
-				) | rpl::on_next([=] {
-					updateChatBatchActions();
-				}, _accountHub->lifetime());
 			}
 			if (_accountHub) {
 				updateControlsVisibility(true);
@@ -916,7 +855,7 @@ void Widget::setupSwipeBack() {
 		_swipeBackIconMirrored = false;
 		_swipeBackMirrored = false;
 		_swipeSearchTabs = false;
-		if (_childListShown.current()) {
+		if (_childListShown.current() || selectingChats()) {
 			return Ui::Controls::SwipeHandlerFinishData();
 		}
 		const auto isRightToLeft = data.direction == Qt::RightToLeft;
@@ -1108,7 +1047,8 @@ void Widget::chosenRow(const ChosenRow &row) {
 		if (row.newWindow) {
 			controller()->showInNewWindow(
 				Window::SeparateId(topic),
-				row.message.fullId.msg);
+				row.message.fullId.msg,
+				params.highlight);
 		} else {
 			session().data().saveViewAsMessages(topic->forum(), false);
 			controller()->showThread(topic, row.message.fullId.msg, params);
@@ -1199,7 +1139,7 @@ void Widget::chosenRow(const ChosenRow &row) {
 			Window::SectionShow::Way::ClearStack);
 		params.highlight = Window::SearchHighlightId(_searchState.query);
 		if (row.newWindow) {
-			controller()->showInNewWindow(peer, showAtMsgId);
+			controller()->showInNewWindow(peer, showAtMsgId, params.highlight);
 			closeSuggestions();
 		} else {
 			controller()->showThread(history, showAtMsgId, params);
@@ -1992,6 +1932,24 @@ void Widget::trackScroll(not_null<Ui::RpWidget*> widget) {
 }
 
 void Widget::setupShortcuts() {
+	const auto install = [=](not_null<QWidget*> target) {
+		const auto shortcut = Ui::CreateChild<QShortcut>(target);
+		shortcut->setKey(QKeySequence(Qt::SHIFT | Qt::Key_Space));
+		shortcut->setContext(Qt::WidgetShortcut);
+		shortcut->setAutoRepeat(false);
+		QObject::connect(
+			shortcut,
+			&QShortcut::activated,
+			this,
+			[=] { toggleChatByKey(Qt::ShiftModifier); });
+		return shortcut;
+	};
+	install(this);
+	const auto searchShortcut = install(_search->rawTextEdit());
+	_search->changes() | rpl::on_next([=] {
+		searchShortcut->setEnabled(_search->getLastText().isEmpty());
+	}, _search->lifetime());
+
 	Shortcuts::Requests(
 	) | rpl::filter([=] {
 		return isActiveWindow()
@@ -2002,7 +1960,20 @@ void Widget::setupShortcuts() {
 	}) | rpl::on_next([=](not_null<Shortcuts::Request*> request) {
 		using Command = Shortcuts::Command;
 
-		if (!controller()->activeChatCurrent()) {
+		const auto active = controller()->activeChatCurrent();
+		if (!active || selectingChats()) {
+			request->check(Command::ShowChatMenu, 1)
+			&& request->handle([=] {
+				Window::ActivateWindow(controller());
+				if (const auto hub = visibleHub()) {
+					hub->showMenu();
+				} else {
+					_inner->showPeerMenu();
+				}
+				return true;
+			});
+		}
+		if (!active) {
 			request->check(Command::Search) && request->handle([=] {
 				if (const auto forum = _openedForum) {
 					const auto history = forum->history();
@@ -2025,13 +1996,6 @@ void Widget::setupShortcuts() {
 					return true;
 				}
 				return false;
-			});
-			request->check(Command::ShowChatMenu, 1) && request->handle([=] {
-				if (_inner) {
-					Window::ActivateWindow(controller());
-					_inner->showPeerMenu();
-				}
-				return true;
 			});
 			request->check(Command::ShowChatPreview, 1)
 			&& request->handle([=] {
@@ -2077,9 +2041,11 @@ void Widget::updateControlsVisibility(bool fast) {
 		&& !_openedFolder && !_openedForum && !_openedCommunity;
 	_scroll->setVisible(!hub && !suggestionsCoverList() && _hidingSuggestions.empty());
 	if (_accountHub) {
+		if (!hub && _accountHub->selecting()) {
+			_accountHub->clearSelection();
+		}
 		_accountHub->setVisible(hub);
 	}
-	updateChatBatchActions();
 	updateStoriesVisibility(fast
 		? anim::type::instant
 		: anim::type::normal);
@@ -2134,19 +2100,6 @@ void Widget::updateControlsVisibility(bool fast) {
 		setInnerFocus();
 	}
 	updateTopBarActionsPosition();
-}
-
-void Widget::updateChatBatchActions() {
-	const auto hub = _accountHub && !_accountHub->isHidden();
-	const auto selecting = hub ? _accountHub->selecting() : _inner->chatBatchMode();
-	_chatBatchActionCount = hub ? _accountHub->selectedCount() : _inner->selectedChatCount();
-	if (_chatBatchActions->isHidden() == selecting) {
-		_chatBatchActions->setVisible(selecting);
-		if (selecting) {
-			_chatBatchActions->raise();
-		}
-		updateControlsGeometry();
-	}
 }
 
 void Widget::transitionAccountHub(QPixmap outgoing) {
@@ -2208,6 +2161,12 @@ void Widget::updateHasFocus(not_null<QWidget*> focused) {
 		|| (focused == _search->rawTextEdit());
 	if (_searchHasFocus != has) {
 		_searchHasFocus = has;
+		if (has) {
+			if (const auto hub = visibleHub()) {
+				hub->clearSelection();
+			}
+			_inner->clearChatSelection();
+		}
 		if (_postponeProcessSearchFocusChange) {
 			return;
 		} else if (has) {
@@ -3274,12 +3233,12 @@ void Widget::escape() {
 }
 
 void Widget::escape(CancelSearchOptions options) {
-	if (_accountHub && !_accountHub->isHidden() && _accountHub->selecting()) {
-		_accountHub->clearSelection();
+	if (const auto hub = visibleHub(); hub && hub->selecting()) {
+		hub->clearSelection();
 		return;
 	}
-	if (_inner->chatBatchMode()) {
-		_inner->clearChatBatchSelection();
+	if (_inner->selecting()) {
+		_inner->clearChatSelection();
 		return;
 	}
 	if (!cancelSearch(options)) {
@@ -3316,11 +3275,8 @@ void Widget::escape(CancelSearchOptions options) {
 }
 
 void Widget::submit() {
-	if (_inner->chatBatchMode()) {
-		return;
-	}
-	if (_accountHub && !_accountHub->isHidden()) {
-		_accountHub->openFirst();
+	if (const auto hub = visibleHub()) {
+		hub->submit();
 		return;
 	}
 	if (suggestionsCoverList()) {
@@ -3451,6 +3407,7 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 			process->nextRate = 0;
 			process->full = false;
 			_migratedProcess.full = false;
+			_migratedProcess.lastId = 0;
 			cancelSearchRequest();
 			searchReceived(fromStartType, i->second, process, true);
 			result = true;
@@ -3473,6 +3430,7 @@ bool Widget::search(bool inCache, SearchRequestDelay delay) {
 		process->nextRate = 0;
 		process->full = false;
 		_migratedProcess.full = false;
+		_migratedProcess.lastId = 0;
 		cancelSearchRequest();
 		if (inPeer) {
 			const auto topic = searchInTopic();
@@ -3795,6 +3753,7 @@ void Widget::searchMore() {
 					searchReceived(type, result, process);
 					if (weak && _historiesRequest == historiesRequest) {
 						_historiesRequest = 0;
+						listScrollUpdated();
 					}
 					finish();
 				}).fail([=](const MTP::Error &error) {
@@ -3853,6 +3812,7 @@ void Widget::searchMore() {
 				searchReceived(type, result, &_migratedProcess);
 				if (weak && _historiesRequest == historiesRequest) {
 					_historiesRequest = 0;
+					listScrollUpdated();
 				}
 				finish();
 			}).fail([=](const MTP::Error &error) {
@@ -4106,8 +4066,7 @@ void Widget::dragEnterEvent(QDragEnterEvent *e) {
 
 	const auto data = e->mimeData();
 	_dragInScroll = false;
-	_dragForward = !controller()->adaptive().isOneColumn()
-		&& data->hasFormat(u"application/x-td-forward"_q);
+	_dragForward = data->hasFormat(u"application/x-td-forward"_q);
 	if (_dragForward) {
 		e->setDropAction(Qt::CopyAction);
 		e->accept();
@@ -4219,7 +4178,8 @@ void Widget::dragLeaveEvent(QDragLeaveEvent *e) {
 }
 
 void Widget::updateDragInScroll(bool inScroll) {
-	if (_dragInScroll != inScroll) {
+	if (!controller()->adaptive().isOneColumn()
+		&& _dragInScroll != inScroll) {
 		_dragInScroll = inScroll;
 		if (_dragInScroll) {
 			controller()->content()->showDragForwardInfo();
@@ -4336,9 +4296,6 @@ QString Widget::validateSearchQuery() {
 }
 
 void Widget::applySearchUpdate() {
-	if (!validateSearchQuery().isEmpty()) {
-		_inner->clearChatBatchSelection();
-	}
 	if (_accountHub && XGram::AccountHubShown()
 			&& !_openedFolder && !_openedForum && !_openedCommunity) {
 		const auto query = validateSearchQuery();
@@ -4366,12 +4323,29 @@ void Widget::applySearchUpdate() {
 	_lastSearchText = _searchState.query;
 }
 
+XGram::AccountHub *Widget::visibleHub() const {
+	return (_accountHub && !_accountHub->isHidden()) ? _accountHub : nullptr;
+}
+
+bool Widget::selectingChats() const {
+	const auto hub = visibleHub();
+	return hub ? hub->selecting() : _inner->selecting();
+}
+
+bool Widget::toggleChatByKey(Qt::KeyboardModifiers modifiers) {
+	const auto hub = visibleHub();
+	return hub
+		? hub->toggleChatByKey(modifiers)
+		: _inner->toggleChatByKey(modifiers);
+}
+
 void Widget::updateForceDisplayWide() {
 	if (_childList) {
 		_childList->updateForceDisplayWide();
 		return;
 	}
 	controller()->setChatsForceDisplayWide(_searchHasFocus
+		|| selectingChats()
 		|| (_subsectionTopBar && _subsectionTopBar->searchHasFocus())
 		|| _searchSuggestionsLocked
 		|| !_searchState.query.isEmpty()
@@ -5159,10 +5133,6 @@ void Widget::updateControlsGeometry() {
 	putBottomButton(_updateTelegram);
 	putBottomButton(_downloadBar);
 	putBottomButton(_loadMoreChats);
-	if (!_chatBatchActions->isHidden()) {
-		_chatBatchActions->resize(barw, _chatBatchActions->height());
-	}
-	putBottomButton(_chatBatchActions);
 	if (_connecting) {
 		_connecting->setBottomSkip(bottomSkip);
 	}
@@ -5330,7 +5300,8 @@ void Widget::keyPressEvent(QKeyEvent *e) {
 		_suggestions->selectJump(
 			(e->key() == Qt::Key_PageDown) ? Qt::Key_Down : Qt::Key_Up,
 			_scroll->height());
-	} else if (_inner->processKeyDispatch(e)) {
+	} else if (const auto hub = visibleHub()
+			; hub ? hub->processKeyDispatch(e) : _inner->processKeyDispatch(e)) {
 	} else if (redirectKeyToSearch(e)) {
 		// This delay in search focus processing allows us not to create
 		// _suggestions in case the event inserts some non-whitespace search
@@ -5355,6 +5326,16 @@ void Widget::inputMethodEvent(QInputMethodEvent *e) {
 
 	if (!isGettingInput || _postponeProcessSearchFocusChange) {
 		Window::AbstractSectionWidget::inputMethodEvent(e);
+		return;
+	}
+
+	if (e->commitString() == u" "_q
+		&& e->preeditString().isEmpty()
+		&& cursor.block().layout()->preeditAreaText().isEmpty()
+		&& !e->replacementLength()
+		&& (base::IsShiftPressed() || selectingChats())
+		&& toggleChatByKey(QGuiApplication::keyboardModifiers())) {
+		e->accept();
 		return;
 	}
 

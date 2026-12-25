@@ -1,8 +1,8 @@
-name: XGram 7.5.4 Windows dependencies
+name: XGram 7.5.4 Windows x64
 
 on:
   push:
-    branches: [experimental/xgram-7.5.4]
+    branches: [build/xgram-7.5.4-win64]
 
 permissions:
   contents: read
@@ -106,3 +106,78 @@ jobs:
         with:
           key: ${{ steps.version.outputs.key }}
           path: ${{ matrix.paths }}
+
+  windows:
+    name: Compile and package XGram.exe
+    runs-on: windows-2025
+    needs: dependencies
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: src
+          submodules: recursive
+          persist-credentials: false
+      - name: Set up the Windows build environment
+        shell: pwsh
+        run: |
+          & ./src/.github/scripts/xgram-runner.ps1 -RunnerKind '${{ runner.environment }}'
+          "DEPS_HASH=${{ hashFiles('src/Telegram/build/prepare/**', 'src/Telegram/build/qt_version.py', 'src/.github/scripts/xgram-prepare.py') }}" >> $env:GITHUB_ENV
+      - uses: actions/cache/restore@v5
+        with:
+          key: xgram-win64-v1-media-${{ env.DEPS_HASH }}
+          fail-on-cache-miss: true
+          path: |
+            Libraries/win64
+            ThirdParty
+      - uses: actions/cache/restore@v5
+        with:
+          key: xgram-win64-v1-qt-${{ env.DEPS_HASH }}
+          fail-on-cache-miss: true
+          path: |
+            Libraries/win64/Qt-6.12.1
+            Libraries/win64/tg_angle/include
+            Libraries/win64/tg_angle/out/Release/tg_angle.lib
+      - uses: actions/cache/restore@v5
+        with:
+          key: xgram-win64-v1-rust-${{ env.DEPS_HASH }}
+          fail-on-cache-miss: true
+          path: |
+            Libraries/win64/tdesktop_rust/out
+      - name: Install Rust sources for TelegramWidgetHelper
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.96.1 --profile minimal --component rust-src --no-self-update
+          if ($LASTEXITCODE) { throw 'Missing Rust standard library sources' }
+          'RUSTUP_TOOLCHAIN=1.96.1' >> $env:GITHUB_ENV
+      - name: Configure XGram
+        shell: cmd
+        run: |
+          call src\.github\scripts\xgram-msvc.cmd || exit /b 1
+          set "PATH=%CD%\ThirdParty\python\Scripts;%CD%\ThirdParty\NuGet;%CD%\ThirdParty\msys64\ucrt64\bin;%PATH%"
+          cmake -S src -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT:STRING= -DTDESKTOP_API_TEST=ON -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON -DDESKTOP_APP_ENABLE_LTO=OFF
+      - name: Compile the client
+        shell: cmd
+        run: |
+          call src\.github\scripts\xgram-msvc.cmd || exit /b 1
+          set "PATH=%CD%\ThirdParty\python\Scripts;%CD%\ThirdParty\NuGet;%CD%\ThirdParty\msys64\ucrt64\bin;%PATH%"
+          set "CL=/FS"
+          cmake --build out --target Telegram --parallel 4 -- -k 0
+      - name: Verify the Windows executable
+        shell: pwsh
+        run: |
+          $file = Get-Item -LiteralPath 'out/XGram.exe'
+          $file.VersionInfo | Format-List FileVersion,ProductName
+          if ($file.Length -lt 20MB) { throw 'Unexpected executable size' }
+          if ($file.VersionInfo.FileVersion -notmatch '7[.,] *5[.,] *4') { throw 'Unexpected file version' }
+          $helper = Get-Item -LiteralPath 'out/modules/x64/TelegramWidgetHelper.exe'
+          Get-FileHash $file.FullName, $helper.FullName -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v6
+        with:
+          name: XGram-7.5.4-win64-test-only
+          path: |
+            out/XGram.exe
+            out/modules/x64/TelegramWidgetHelper.exe
+            out/modules/x64/d3d/d3dcompiler_47.dll
+          if-no-files-found: error
+          retention-days: 7

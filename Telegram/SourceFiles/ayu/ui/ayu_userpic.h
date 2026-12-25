@@ -33,7 +33,6 @@ void PaintDetox(QPainter &p, const QRectF &rect);
 
 void ApplyFrameRounding(
 	::Media::Streaming::FrameRequest &request,
-	std::array<QImage, 4> &cornersCache,
 	QImage &ellipseCache,
 	QSize size);
 

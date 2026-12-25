@@ -1,13 +1,7 @@
 #include "ayu/ui/batch_actions.h"
 
 #include "ayu/ui/xgram_feature_text.h"
-#include "apiwrap.h"
-#include "base/weak_ptr.h"
 #include "core/application.h"
-#include "data/data_histories.h"
-#include "data/data_session.h"
-#include "data/data_user.h"
-#include "history/history.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
@@ -15,28 +9,12 @@
 #include "styles/style_layers.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/painter.h"
-#include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 
 #include <QtGui/QMouseEvent>
 #include <QtWidgets/QWidget>
 
 namespace XGram {
-namespace {
-
-[[nodiscard]] bool CanDeleteForBoth(not_null<PeerData*> peer) {
-	return !peer->session().frozen()
-		&& peer->isUser()
-		&& peer->canRevokeFullHistory();
-}
-
-[[nodiscard]] PeerData *ResolveChatTarget(const ChatTarget &target) {
-	const auto session = target.session.get();
-	return session ? session->data().peerLoaded(PeerId(target.peerId)) : nullptr;
-}
-
-} // namespace
-
 void ConfirmAccountLogout(
 		not_null<Window::SessionController*> controller,
 		std::vector<uint64> ids,
@@ -68,130 +46,6 @@ void ConfirmAccountLogout(
 		.confirmText = rpl::single(action),
 		.confirmStyle = &st::attentionBoxButton,
 	}));
-}
-
-void ApplyChatAction(
-		not_null<Window::SessionController*> controller,
-		ChatAction action,
-		std::vector<uint64> ids,
-		Fn<void()> done) {
-	if (ids.empty()) {
-		return;
-	}
-	if (action == ChatAction::Delete && controller->showFrozenError()) {
-		return;
-	}
-	const auto session = base::make_weak(&controller->session());
-	auto targets = std::vector<ChatTarget>();
-	targets.reserve(ids.size());
-	for (const auto id : ids) {
-		targets.push_back({ session, id });
-	}
-	ApplyChatAction(controller, action, std::move(targets), std::move(done));
-}
-
-void ApplyChatAction(
-		not_null<Window::SessionController*> controller,
-		ChatAction action,
-		std::vector<ChatTarget> targets,
-		Fn<void()> done) {
-	if (targets.empty()) {
-		return;
-	}
-	if (action != ChatAction::Delete) {
-		for (const auto &target : targets) {
-			const auto peer = ResolveChatTarget(target);
-			if (!peer) {
-				continue;
-			}
-			auto &session = peer->session();
-			const auto history = session.data().history(peer);
-			if (action == ChatAction::Read) {
-				session.data().histories().readInbox(history);
-			} else if (!history->folder() && Window::CanArchive(history, peer)) {
-				session.api().toggleHistoryArchived(history, true, nullptr);
-			}
-		}
-		done();
-		return;
-	}
-	const auto count = targets.size();
-	auto eligible = std::move(targets);
-	std::erase_if(eligible, [](const ChatTarget &target) {
-		const auto peer = ResolveChatTarget(target);
-		return !peer || !CanDeleteForBoth(peer);
-	});
-	if (eligible.empty()) {
-		controller->showToast(FeatureText(
-			u"Telegram does not allow deleting these chats for both sides."_q,
-			u"Telegram не разрешает удалить выбранные чаты у обеих сторон."_q));
-		return;
-	}
-	const auto weak = base::make_weak(controller.get());
-	controller->show(Ui::MakeConfirmBox({
-		.text = rpl::single(FeatureText(
-			u"Delete %1 of %2 selected chats for both sides?"_q,
-			u"Удалить у обеих сторон %1 из %2 выбранных чатов?"_q)
-			.arg(eligible.size()).arg(count)),
-		.confirmed = [weak, eligible = std::move(eligible), done = std::move(done)] {
-			if (!weak) {
-				return;
-			}
-			done();
-			for (const auto &target : eligible) {
-				if (const auto peer = ResolveChatTarget(target);
-					peer && CanDeleteForBoth(peer)) {
-					peer->session().api().deleteConversation(peer, true);
-				}
-			}
-		},
-		.confirmText = rpl::single(FeatureText(u"Delete for both"_q, u"Удалить у обоих"_q)),
-		.confirmStyle = &st::attentionBoxButton,
-	}));
-}
-
-int ChatSelectionOffset(float64 shown) {
-	const auto gutter = st::dialogsUnreadHeight
-		+ 2 * st::defaultDialogRow.padding.left();
-	return anim::interpolate(0, gutter, shown);
-}
-
-void PaintChatSelectionCheck(
-		QPainter &p,
-		int width,
-		int height,
-		int offset,
-		float64 shown,
-		float64 checked) {
-	if (shown <= 0.) {
-		return;
-	}
-	p.save();
-	{
-		auto hq = PainterHighQualityEnabler(p);
-		const auto diameter = st::dialogsUnreadHeight;
-		const auto circle = QRectF(style::rtlrect(
-			(offset - diameter) / 2,
-			(height - diameter) / 2,
-			diameter, diameter, width));
-		auto fill = st::windowBgActive->c;
-		fill.setAlphaF(checked);
-		p.setOpacity(shown);
-		p.setPen(QPen(anim::color(
-			st::windowSubTextFg, st::windowBgActive, checked),
-			st::lineWidth));
-		p.setBrush(fill);
-		p.drawEllipse(circle);
-		p.setOpacity(shown * checked);
-		auto check = QPainterPath();
-		check.moveTo(circle.left() + diameter * .26, circle.top() + diameter * .52);
-		check.lineTo(circle.left() + diameter * .43, circle.top() + diameter * .69);
-		check.lineTo(circle.left() + diameter * .75, circle.top() + diameter * .34);
-		p.setPen(QPen(st::windowFgActive->c, st::lineWidth * 1.6,
-			Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-		p.drawPath(check);
-	}
-	p.restore();
 }
 
 void PaintSelectionRing(QPainter &p, QRectF avatar, float64 shown) {

@@ -89,6 +89,7 @@ class FakeRow;
 class IndexedList;
 class ListViews;
 class SearchTags;
+class Selection;
 class SearchEmpty;
 class ChatSearchIn;
 class CommunityRequestableList;
@@ -159,12 +160,6 @@ public:
 
 	void clearSelection();
 	[[nodiscard]] bool hasSelection() const;
-	[[nodiscard]] bool chatBatchMode() const;
-	[[nodiscard]] rpl::producer<bool> chatBatchModeValue() const;
-	[[nodiscard]] rpl::producer<int> chatBatchCountValue() const;
-	[[nodiscard]] std::vector<uint64> selectedChatIds() const;
-	[[nodiscard]] int selectedChatCount() const { return _chatBatchCount.current(); }
-	void clearChatBatchSelection();
 
 	void changeOpenedFolder(Data::Folder *folder);
 	void changeOpenedForum(Data::Forum *forum);
@@ -248,6 +243,15 @@ public:
 
 	~InnerWidget();
 
+	void setupSelection(
+		not_null<Ui::RpWidget*> parent,
+		not_null<Ui::RpWidget*> header,
+		Fn<void()> modeChanged);
+	[[nodiscard]] bool selecting() const;
+	void clearChatSelection();
+	void forEachVisibleChat(Fn<void(History*)> callback) const;
+	bool toggleChatByKey(Qt::KeyboardModifiers modifiers);
+
 	void parentGeometryChanged();
 	void checkActivation();
 
@@ -280,7 +284,12 @@ public:
 	int accessibilityChildColumnCount(int row) const override;
 	QAccessible::Role accessibilityChildSubItemRole() const override;
 	QString accessibilityChildSubItemName(int row, int column) const override;
-	QString accessibilityChildSubItemValue(int row, int column) const override;
+	QString accessibilityChildSubItemDescription(
+		int row,
+		int column) const override;
+	QString accessibilityChildSubItemIdentifier(
+		int row,
+		int column) const override;
 	bool accessibilityChildSupportsActions(int index) const override;
 	quintptr accessibilityChildIdentity(int index) const override;
 	int accessibilityChildIndexByIdentity(quintptr identity) const override;
@@ -356,6 +365,9 @@ private:
 	Main::Session &session() const;
 
 	void dialogRowReplaced(Row *oldRow, Row *newRow);
+	void replaceFilterResult(
+		std::vector<FilterResult>::iterator first,
+		Row *newRow);
 
 	void setState(WidgetState state);
 	void editOpenedFilter();
@@ -377,9 +389,8 @@ private:
 	void closeMenuForRemovedRow();
 
 	void clearMouseSelection(bool clearSelection = false);
-	void startChatBatchSelection(not_null<History*> history);
-	void setChatBatchSelected(uint64 id, bool selected);
 	void deselectAllRows();
+	[[nodiscard]] bool canSelectChat(History *history) const;
 	void mousePressReleased(
 		QPoint globalPosition,
 		Qt::MouseButton button,
@@ -401,6 +412,8 @@ private:
 		bool pressedTopicJump,
 		bool pressedRightButton);
 	void clearPressed();
+	[[nodiscard]] bool canDragSelect() const;
+	void updateDragSelection(QPoint globalPosition);
 	void setHashtagPressed(int pressed);
 	void setFilteredPressed(
 		int pressed,
@@ -547,8 +560,7 @@ private:
 	[[nodiscard]] bool archiveSearchActive() const;
 	[[nodiscard]] bool communitySearchActive() const;
 	void updateSearchIn();
-	void repaintSearchResult(int index);
-	void repaintPreviewResult(int index);
+	void repaintSearchResult(FakeRow *row, bool preview);
 
 	[[nodiscard]] bool computeSearchWithPostsPreview() const;
 
@@ -558,6 +570,9 @@ private:
 	Row *shownRowByKey(Key key);
 	[[nodiscard]] const std::vector<SubItem> &activeSubItems(
 		not_null<const Row*> row) const;
+	[[nodiscard]] std::optional<SubItem> accessibilitySubItemAt(
+		int row,
+		int column) const;
 	enum class AccessibilityCohort {
 		Hashtag,
 		Filtered,
@@ -690,6 +705,8 @@ private:
 	int _collapsedSelected = -1;
 	int _collapsedPressed = -1;
 	bool _skipTopDialog = false;
+	std::unique_ptr<Selection> _selection;
+	bool _selectionPress = false;
 	Row *_selected = nullptr;
 	Row *_pressed = nullptr;
 	MsgId _pressedTopicJumpRootId;
@@ -701,7 +718,7 @@ private:
 	bool _selectedRightButton = false;
 	bool _pressedRightButton = false;
 
-	Row *_qdragging = nullptr;
+	bool _qdragging = false;
 
 	Row *_dragging = nullptr;
 	int _draggingIndex = -1;
@@ -833,12 +850,6 @@ private:
 
 	RowDescriptor _chatPreviewRow;
 	bool _chatPreviewScheduled = false;
-	base::Timer _chatSelectionHold;
-	rpl::variable<bool> _chatBatchMode = false;
-	rpl::variable<int> _chatBatchCount = 0;
-	base::flat_set<uint64> _chatBatchSelected;
-	base::flat_map<uint64, std::unique_ptr<Ui::Animations::Simple>> _chatBatchFades;
-	Ui::Animations::Simple _chatBatchSlide;
 	std::optional<QPoint> _chatPreviewTouchGlobal;
 	base::Timer _touchDragPinnedTimer;
 	std::optional<QPoint> _touchDragStartGlobal;

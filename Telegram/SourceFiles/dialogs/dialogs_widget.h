@@ -266,7 +266,6 @@ private:
 	[[nodiscard]] bool showingSuggestionsDuringWidthAnimation() const;
 	[[nodiscard]] bool searchHidesTopBarContent() const;
 	void updateTopBarActionsVisibility(anim::type animated);
-	void updateChatBatchActions();
 	void transitionAccountHub(QPixmap outgoing);
 	void updateLockUnlockVisibility(
 		anim::type animated = anim::type::instant);
@@ -318,6 +317,9 @@ private:
 		SearchRequestType type,
 		not_null<SearchProcessState*> process);
 
+	[[nodiscard]] XGram::AccountHub *visibleHub() const;
+	[[nodiscard]] bool selectingChats() const;
+	bool toggleChatByKey(Qt::KeyboardModifiers modifiers);
 	void updateForceDisplayWide();
 	void scrollToDefault(bool verytop = false);
 	void scrollToDefaultChecked(bool verytop = false);
@@ -400,8 +402,6 @@ private:
 	object_ptr<Ui::ElasticScroll> _scroll;
 	Ui::VerticalLayout *_innerList = nullptr;
 	InnerWidget *_inner = nullptr;
-	Ui::RpWidget *_chatBatchActions = nullptr;
-	rpl::variable<int> _chatBatchActionCount = 0;
 	Ui::RpWidget *_hubTransition = nullptr;
 	Ui::Animations::Simple _hubTransitionFade;
 	QPixmap _hubTransitionImage;

@@ -12,8 +12,6 @@ class SessionController;
 
 namespace XGram {
 
-enum class ChatAction;
-
 [[nodiscard]] bool AccountHubShown();
 [[nodiscard]] rpl::producer<bool> AccountHubShownValue();
 void SetAccountHubShown(bool shown);
@@ -22,16 +20,19 @@ class AccountHubList;
 
 class AccountHub final : public Ui::RpWidget {
 public:
-	AccountHub(QWidget *parent, not_null<Window::SessionController*> controller);
+	AccountHub(
+		not_null<Ui::RpWidget*> parent,
+		not_null<Ui::RpWidget*> header,
+		not_null<Window::SessionController*> controller,
+		Fn<void()> modeChanged);
 	void setQuery(QString query);
 	[[nodiscard]] QString query() const;
-	void openFirst();
+	void submit();
 	[[nodiscard]] bool selecting() const;
-	[[nodiscard]] int selectedCount() const;
-	[[nodiscard]] rpl::producer<bool> selectingValue() const;
-	[[nodiscard]] rpl::producer<int> selectedCountValue() const;
 	void clearSelection();
-	void applyChatAction(ChatAction action);
+	void showMenu();
+	bool toggleChatByKey(Qt::KeyboardModifiers modifiers);
+	bool processKeyDispatch(QKeyEvent *event);
 
 protected:
 	void resizeEvent(QResizeEvent *event) override;

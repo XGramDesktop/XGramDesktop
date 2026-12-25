@@ -1,9 +1,9 @@
 #include "ayu/ui/account_hub.h"
 
-#include "ayu/ui/batch_actions.h"
+#include "dialogs/dialogs_selection.h"
+#include "ui/widgets/selecting_scroll.h"
 #include "ayu/ui/xgram_feature_text.h"
 #include "apiwrap.h"
-#include "base/timer.h"
 #include "base/weak_ptr.h"
 #include "core/application.h"
 #include "data/data_folder.h"
@@ -32,7 +32,8 @@
 #include "window/window_session_controller.h"
 
 #include <QtGui/QMouseEvent>
-#include <QtWidgets/QApplication>
+#include <QtGui/QKeyEvent>
+#include <unordered_map>
 
 #include <algorithm>
 
@@ -121,33 +122,35 @@ public:
 	AccountHubList(
 		not_null<Ui::ElasticScroll*> scroll,
 		not_null<Window::SessionController*> controller,
-		std::optional<HubViewport> viewport)
+		std::optional<HubViewport> viewport,
+		not_null<Ui::RpWidget*> parent,
+		not_null<Ui::RpWidget*> header,
+		Fn<void()> modeChanged)
 	: Ui::RpWidget(scroll)
 	, _controller(controller)
 	, _scroll(scroll)
 	, _query(viewport ? viewport->query : QString())
-	, _initialViewport(std::move(viewport)) {
+	, _initialViewport(std::move(viewport))
+	, _selection(
+		nullptr,
+		controller,
+		parent,
+		header,
+		[=](History *history) { return repaintCheck(history); },
+		std::move(modeChanged)) {
 		setMouseTracking(true);
-		new SelectionDrag(
-			this,
-			[=](QPoint position) -> uint64 {
-				const auto point = mapFromGlobal(position);
-				const auto index = visibleRegion().contains(point)
-					? indexAt(point.y())
-					: -1;
-				return index < 0 ? 0 : _rowTokenBase + index;
-			},
-			[=] { return _selecting.current(); },
-			[=](uint64 token) {
-				const auto index = token - _rowTokenBase;
-				return index < _rows.size() && _selection.contains(_rows[index].key());
-			},
-			[=](uint64 token, bool checked) {
-				const auto index = token - _rowTokenBase;
-				if (index < _rows.size()) {
-					check(_rows[index], checked);
-				}
-			});
+		Ui::SetupSelectingScroll(this, [=](int pixels) {
+			if (_pressed >= 0 && selecting()) {
+				_scroll->scrollToY(std::max(0, _scroll->scrollTop() + pixels));
+				updateDrag(mapFromGlobal(QCursor::pos()).y());
+			}
+		}, [=](QPoint global) {
+			return (_pressed >= 0 && selecting())
+				? Ui::SelectingScrollDelta(
+					QRect(0, _scroll->scrollTop(), width(), _scroll->height()),
+					mapFromGlobal(global).y())
+				: 0;
+		});
 		watchAccounts();
 		Core::App().domain().accountsChanges() | rpl::on_next([=] {
 			watchAccounts();
@@ -159,6 +162,7 @@ public:
 		if (_query == query) {
 			return;
 		}
+		clearSelection();
 		_query = std::move(query);
 		_initialViewport.reset();
 		rebuild(false);
@@ -175,7 +179,7 @@ public:
 	}
 
 	void open(int index) {
-		if (_selecting.current() || index < 0 || index >= int(_rows.size())) {
+		if (selecting() || index < 0 || index >= int(_rows.size())) {
 			return;
 		}
 		const auto entry = _rows[index];
@@ -201,31 +205,70 @@ public:
 		}
 	}
 
-	[[nodiscard]] bool selecting() const { return _selecting.current(); }
-	[[nodiscard]] int selectedCount() const { return _selectedCount.current(); }
-	[[nodiscard]] auto selectingValue() const { return _selecting.value(); }
-	[[nodiscard]] auto selectedCountValue() const { return _selectedCount.value(); }
+	[[nodiscard]] bool selecting() const { return _selection.active(); }
 
-	void clearSelection() {
-		if (!_selecting.current()) {
-			return;
-		}
-		_selection.clear();
-		_fades.clear();
-		_selectedCount = 0;
-		_selecting = false;
-		_slide.start([=] { update(); }, _slide.value(1.), 0.,
-			crl::time(155), anim::easeOutCubic);
+	void clearSelection(anim::type animated = anim::type::normal) {
+		_pressed = -1;
+		_selection.clear(animated);
 	}
 
-	void apply(ChatAction action) {
-		auto targets = std::vector<ChatTarget>();
-		targets.reserve(_selection.size());
-		for (const auto &[key, target] : _selection) {
-			targets.push_back(target);
+	void showMenu() {
+		if (selecting()) {
+			_selection.showMenu();
+		} else if (const auto index = currentIndex(); index >= 0) {
+			const auto &entry = _rows[index];
+			showRowMenu(index, mapToGlobal(QPoint(width() / 2,
+				entry.top + entry.height / 2)));
 		}
-		ApplyChatAction(_controller, action, std::move(targets),
-			crl::guard(this, [=] { clearSelection(); }));
+	}
+
+	bool toggleChatByKey(Qt::KeyboardModifiers modifiers) {
+		for (auto i = currentIndex(); i >= 0 && i < int(_rows.size()); ++i) {
+			const auto history = historyAt(i);
+			if (Dialogs::Selection::CanSelect(history)) {
+				focusRow(i);
+				_selection.toggle(rows(), history, _selection.contains(history)
+					? Qt::NoModifier
+					: modifiers);
+				break;
+			}
+		}
+		return true;
+	}
+
+	bool processKeyDispatch(QKeyEvent *event) {
+		const auto key = event->key();
+		if (key == Qt::Key_Space
+			&& (selecting() || event->modifiers() == Qt::ShiftModifier)) {
+			return event->isAutoRepeat() || toggleChatByKey(event->modifiers());
+		}
+		if (_rows.empty()) {
+			return false;
+		}
+		const auto last = int(_rows.size()) - 1;
+		const auto index = currentIndex();
+		auto next = index;
+		if (key == Qt::Key_Up || key == Qt::Key_Down) {
+			next += (_hovered < 0) ? 0 : (key == Qt::Key_Up) ? -1 : 1;
+		} else if (key == Qt::Key_Home || key == Qt::Key_End) {
+			next = (key == Qt::Key_Home) ? 0 : last;
+		} else if (key == Qt::Key_PageUp || key == Qt::Key_PageDown) {
+			const auto delta = (key == Qt::Key_PageUp) ? -1 : 1;
+			const auto y = _rows[index].top + delta * _scroll->height();
+			next = indexAt(std::clamp(y, 0, _rows.back().top));
+		} else {
+			return false;
+		}
+		focusRow(std::clamp(next, 0, last));
+		return true;
+	}
+
+	void submit() {
+		if (selecting()) {
+			toggleChatByKey(Qt::NoModifier);
+		} else {
+			open(std::max(0, _hovered));
+		}
 	}
 
 protected:
@@ -240,8 +283,6 @@ protected:
 				_query.isEmpty() ? u"Чаты ещё не загружены"_q : u"Ничего не найдено"_q));
 			return;
 		}
-		const auto shown = _slide.value(_selecting.current() ? 1. : 0.);
-		const auto offset = ChatSelectionOffset(shown);
 		for (auto i = std::max(0, indexAt(event->rect().top())); i != int(_rows.size()); ++i) {
 			const auto &entry = _rows[i];
 			if (entry.top > event->rect().bottom()) {
@@ -252,17 +293,16 @@ protected:
 				continue;
 			}
 			const auto &rowStyle = Dialogs::Row::ComputeSt(row->entry(), FilterId());
-			const auto chosen = _selection.contains(entry.key());
-			const auto active = _selecting.current() ? chosen : (i == _hovered);
+			const auto active = (i == _hovered);
 			const auto background = active ? st::dialogsBgOver : st::dialogsBg;
 			p.fillRect(0, entry.top, width(), entry.height, background);
 			p.save();
-			p.translate(rtl() ? 0 : offset, entry.top);
+			p.translate(0, entry.top);
 			Dialogs::Ui::RowPainter::Paint(p, row, nullptr, {
 				.st = &rowStyle,
 				.currentBg = background,
 				.now = crl::now(),
-				.width = width() - offset,
+				.width = width(),
 				.selected = active,
 				.paused = _controller->isGifPausedAtLeastFor(Window::GifPauseReason::Any),
 				.displayUnreadInfo = true,
@@ -271,49 +311,26 @@ protected:
 			p.setFont(st::normalFont);
 			const auto number = QString::number(entry.accountNumber);
 			const auto side = st::normalFont->height;
-			const auto badge = style::rtlrect(2 * side, entry.height - side - 3,
-				qMax(side, st::normalFont->width(number) + 4), side, width() - offset);
+			const auto badge = style::rtlrect(rowStyle.padding.left(), entry.height - side - 3,
+				qMax(side, st::normalFont->width(number) + 4), side, width());
 			p.setPen(Qt::NoPen);
 			p.setBrush(st::windowBgActive);
 			p.drawRoundedRect(badge, side / 2., side / 2.);
 			p.setPen(st::windowFgActive);
 			p.drawText(badge, Qt::AlignCenter, number);
-			p.restore();
-			if (shown > 0.) {
-				const auto fade = _fades.find(entry.key());
-				const auto value = chosen ? 1. : 0.;
-				const auto checked = (fade == end(_fades))
-					? value
-					: fade->second->value(value);
-				p.save();
-				p.translate(0, entry.top);
-				PaintChatSelectionCheck(p, width(), entry.height, offset, shown, checked);
-				p.restore();
+			if (_selection.visible()) {
+				_selection.paint(p, row->history(), width());
 			}
+			p.restore();
 		}
 	}
 
 	void mousePressEvent(QMouseEvent *event) override {
-		if (event->button() != Qt::LeftButton || _selecting.current()) {
+		if (event->button() != Qt::LeftButton) {
 			return;
 		}
-		const auto index = indexAt(event->pos().y());
-		if (index < 0) {
-			return;
-		}
-		const auto initial = event->globalPos();
-		const auto entry = _rows[index];
-		_selectionHold.setCallback([=] {
-			if ((QApplication::mouseButtons() & Qt::LeftButton)
-				&& (initial - QCursor::pos()).manhattanLength()
-					< QApplication::startDragDistance()) {
-				const auto line = indexAt(mapFromGlobal(initial).y());
-				if (line >= 0 && _rows[line].key() == entry.key()) {
-					startSelection(entry);
-				}
-			}
-		});
-		_selectionHold.callOnce(500);
+		_pressed = indexAt(event->pos().y());
+		_selectionPress = selecting() || (event->modifiers() & Qt::ShiftModifier);
 		event->accept();
 	}
 
@@ -324,36 +341,34 @@ protected:
 			setCursor(hovered >= 0 ? style::cur_pointer : style::cur_default);
 			update();
 		}
+		if (event->buttons() & Qt::LeftButton) {
+			updateDrag(event->pos().y());
+		}
 	}
 
 	void mouseReleaseEvent(QMouseEvent *event) override {
-		_selectionHold.cancel();
-		if (event->button() == Qt::LeftButton) {
-			open(indexAt(event->pos().y()));
+		if (event->button() != Qt::LeftButton) {
+			return;
+		}
+		const auto pressed = std::exchange(_pressed, -1);
+		if (_selection.dragging()) {
+			_selection.finishDrag();
+		} else if (pressed >= 0 && pressed == indexAt(event->pos().y())) {
+			if (_selectionPress) {
+				_selection.toggle(rows(), historyAt(pressed), event->modifiers());
+			} else {
+				open(pressed);
+			}
 		}
 	}
 
 	void contextMenuEvent(QContextMenuEvent *event) override {
-		_selectionHold.cancel();
-		if (_selecting.current()) {
-			event->accept();
-			return;
-		}
-		const auto index = indexAt(event->pos().y());
-		const auto row = (index >= 0) ? ResolveRow(_rows[index]) : nullptr;
-		const auto history = row ? row->history() : nullptr;
-		if (!history) {
-			return;
-		}
-		const auto entry = _rows[index];
-		const auto position = event->globalPos();
 		event->accept();
-		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuExpandedSeparator);
-		const auto addAction = Ui::Menu::CreateAddActionCallback(_menu);
-		addAction(FeatureText(u"Select chats"_q, u"Выбрать чаты"_q),
-			[=] { startSelection(entry); }, &st::menuIconSelect);
-		Window::FillAccountHubEntryMenu(_controller, history, addAction);
-		_menu->popup(position);
+		if (selecting()) {
+			_selection.showMenu(event->globalPos());
+		} else {
+			showRowMenu(indexAt(event->pos().y()), event->globalPos());
+		}
 	}
 
 	void leaveEventHook(QEvent *event) override {
@@ -384,38 +399,90 @@ private:
 		_scroll->scrollToY(top);
 	}
 
-	void startSelection(const HubRow &entry) {
-		if (!entry.session) {
-			return;
+	[[nodiscard]] History *historyAt(int index) const {
+		if (!base::in_range(index, 0, _rows.size())) {
+			return nullptr;
 		}
-		const auto from = _slide.value(_selecting.current() ? 1. : 0.);
-		_selecting = true;
-		check(entry, true);
-		_slide.start([=] { update(); }, from, 1., crl::time(190), anim::easeOutCubic);
+		const auto row = ResolveRow(_rows[index]);
+		return row ? row->history() : nullptr;
 	}
 
-	void check(const HubRow &entry, bool checked) {
-		const auto key = entry.key();
-		const auto changed = checked
-			? _selection.emplace(key, ChatTarget{ entry.session, entry.peerId.value }).second
-			: _selection.remove(key);
-		if (!changed) {
+	[[nodiscard]] int indexOf(History *history) const {
+		const auto i = _indices.find(history);
+		return (i == _indices.end()) ? -1 : i->second;
+	}
+
+	[[nodiscard]] Dialogs::Selection::Rows rows() const {
+		return {
+			.count = int(_rows.size()),
+			.at = [=](int index) { return historyAt(index); },
+			.index = [=](History *history) { return indexOf(history); },
+		};
+	}
+
+	[[nodiscard]] int currentIndex() const {
+		return _rows.empty() ? -1 : (_hovered >= 0) ? _hovered
+			: std::max(0, indexAt(_scroll->scrollTop()));
+	}
+
+	void focusRow(int index) {
+		const auto &row = _rows[index];
+		_hovered = index;
+		_scroll->scrollToY(row.top, row.top + row.height);
+		update();
+	}
+
+	bool repaintCheck(History *history) {
+		if (!history) {
+			update();
+			return true;
+		}
+		const auto index = indexOf(history);
+		if (index < 0) {
+			return false;
+		}
+		const auto &entry = _rows[index];
+		const auto top = _scroll->scrollTop();
+		if (entry.top + entry.height <= top || entry.top >= top + _scroll->height()) {
+			return false;
+		}
+		update(0, entry.top, width(), entry.height);
+		return true;
+	}
+
+	void updateDrag(int y) {
+		if (selecting() && _selectionPress && _pressed >= 0 && !_rows.empty()) {
+			const auto index = indexAt(std::clamp(y, 0, _rows.back().top));
+			_selection.updateDrag(rows(), _pressed, index);
+		}
+	}
+
+	void showRowMenu(int index, QPoint position) {
+		const auto history = historyAt(index);
+		if (!history) {
 			return;
 		}
-		auto &fade = _fades[key];
-		if (!fade) {
-			fade = std::make_unique<Ui::Animations::Simple>();
+		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuExpandedSeparator);
+		const auto addAction = Ui::Menu::CreateAddActionCallback(_menu);
+		if (Dialogs::Selection::CanSelect(history)) {
+			addAction(tr::lng_dialogs_select(tr::now), [=] {
+				if (indexOf(history) >= 0 && !selecting()) {
+					_selection.toggle(rows(), history);
+				}
+			}, &st::menuIconSelect);
 		}
-		fade->start([=] { update(); }, fade->value(checked ? 0. : 1.),
-			checked ? 1. : 0., crl::time(155), anim::easeOutCubic);
-		_selectedCount = int(_selection.size());
+		Window::FillAccountHubEntryMenu(_controller, history, addAction);
+		_menu->popup(position);
 	}
 
 	void watchAccounts() {
+		clearSelection(anim::type::instant);
 		_accounts.destroy();
 		_menu = nullptr;
 		for (const auto account : Core::App().domain().orderedAccounts()) {
 			account->sessionChanges() | rpl::on_next([=] {
+				clearSelection(anim::type::instant);
+				_menu = nullptr;
 				Ui::PostponeCall(this, [=] { watchAccounts(); });
 			}, _accounts);
 			if (const auto session = account->maybeSession()) {
@@ -444,7 +511,10 @@ private:
 		const auto viewport = (keepViewport && !_initialViewport && !_rows.empty())
 			? std::optional(captureViewport())
 			: std::nullopt;
-		_rowTokenBase += _rows.size() + 1;
+		const auto hovered = historyAt(_hovered);
+		const auto pressed = historyAt(_pressed);
+		auto previous = std::move(_indices);
+		_indices.clear();
 		_rows.clear();
 		auto accountNumber = 0;
 		for (const auto account : Core::App().domain().orderedAccounts()) {
@@ -483,7 +553,25 @@ private:
 			entry.top = height;
 			height += entry.height;
 		}
-		_hovered = -1;
+		_indices.reserve(_rows.size());
+		for (auto i = 0; i != int(_rows.size()); ++i) {
+			if (const auto history = historyAt(i)) {
+				_indices.emplace(history, i);
+			}
+		}
+		_hovered = indexOf(hovered);
+		_pressed = indexOf(pressed);
+		if (_selection.dragging() && previous != _indices) {
+			_selection.cancelDrag();
+			_pressed = -1;
+		}
+		if (_selection.visible()) {
+			for (const auto &[history, index] : previous) {
+				if (indexOf(history) < 0) {
+					_selection.remove(history);
+				}
+			}
+		}
 		resize(width(), qMax(height, st::dialogsRowHeight));
 		if (viewport) {
 			restoreViewport(*viewport);
@@ -506,22 +594,28 @@ private:
 	std::optional<HubViewport> _initialViewport;
 	rpl::lifetime _accounts;
 	base::unique_qptr<Ui::PopupMenu> _menu;
-	base::Timer _selectionHold;
-	Ui::Animations::Simple _slide;
-	rpl::variable<bool> _selecting = false;
-	rpl::variable<int> _selectedCount = 0;
-	base::flat_map<HubKey, ChatTarget> _selection;
-	base::flat_map<HubKey, std::unique_ptr<Ui::Animations::Simple>> _fades;
-	uint64 _rowTokenBase = 1;
+	std::unordered_map<History*, int> _indices;
+	Dialogs::Selection _selection;
+	int _pressed = -1;
+	bool _selectionPress = false;
 	int _hovered = -1;
 	bool _rebuildScheduled = false;
 };
 
-AccountHub::AccountHub(QWidget *parent, not_null<Window::SessionController*> controller)
+AccountHub::AccountHub(
+	not_null<Ui::RpWidget*> parent,
+	not_null<Ui::RpWidget*> header,
+	not_null<Window::SessionController*> controller,
+	Fn<void()> modeChanged)
 : Ui::RpWidget(parent)
 , _scroll(Ui::CreateChild<Ui::ElasticScroll>(this)) {
 	_list = _scroll->setOwnedWidget(object_ptr<AccountHubList>(
-		_scroll, controller, TakeHubViewport(controller))).data();
+		_scroll,
+		controller,
+		TakeHubViewport(controller),
+		parent,
+		header,
+		std::move(modeChanged))).data();
 	_scroll->scrollTopChanges() | rpl::on_next([=](int top) {
 		if (top + _scroll->height() < _scroll->scrollTopMax()) {
 			return;
@@ -542,32 +636,28 @@ QString AccountHub::query() const {
 	return _list->query();
 }
 
-void AccountHub::openFirst() {
-	_list->open(0);
+void AccountHub::submit() {
+	_list->submit();
 }
 
 bool AccountHub::selecting() const {
 	return _list->selecting();
 }
 
-int AccountHub::selectedCount() const {
-	return _list->selectedCount();
-}
-
-rpl::producer<bool> AccountHub::selectingValue() const {
-	return _list->selectingValue();
-}
-
-rpl::producer<int> AccountHub::selectedCountValue() const {
-	return _list->selectedCountValue();
-}
-
 void AccountHub::clearSelection() {
 	_list->clearSelection();
 }
 
-void AccountHub::applyChatAction(ChatAction action) {
-	_list->apply(action);
+void AccountHub::showMenu() {
+	_list->showMenu();
+}
+
+bool AccountHub::toggleChatByKey(Qt::KeyboardModifiers modifiers) {
+	return _list->toggleChatByKey(modifiers);
+}
+
+bool AccountHub::processKeyDispatch(QKeyEvent *event) {
+	return _list->processKeyDispatch(event);
 }
 
 void AccountHub::resizeEvent(QResizeEvent *event) {

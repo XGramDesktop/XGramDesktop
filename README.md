@@ -6,12 +6,12 @@ XGram is a desktop Telegram client focused on multi-account workflows, privacy c
 
 > XGram is under active development. Back up your local data before testing new builds.
 
-This branch integrates [Telegram Desktop 7.5.3](https://github.com/telegramdesktop/tdesktop/releases/tag/v7.5.3) and [AyuGram Desktop](https://github.com/AyuGram/AyuGramDesktop) with XGram.
+This branch integrates [Telegram Desktop 7.5.4](https://github.com/telegramdesktop/tdesktop/releases/tag/v7.5.4) and [AyuGram Desktop](https://github.com/AyuGram/AyuGramDesktop) with XGram.
 
 ## Highlights
 
 - XGram Preferences with per-feature controls
-- Account Hub for working with multiple accounts
+- Telegram Desktop chat selection in individual accounts and the combined Account Hub
 - Shared pins across accounts
 - Global and per-chat Ghost Mode
 - Deleted-message and expiring-media history

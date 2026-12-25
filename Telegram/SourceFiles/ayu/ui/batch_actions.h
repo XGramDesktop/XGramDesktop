@@ -6,47 +6,18 @@
 
 class QPainter;
 
-namespace Main {
-class Session;
-} // namespace Main
-
 namespace Window {
 class SessionController;
 } // namespace Window
 
 namespace XGram {
 
-enum class ChatAction { Read, Archive, Delete };
-
-struct ChatTarget {
-	base::weak_ptr<Main::Session> session;
-	uint64 peerId;
-};
-
-void ApplyChatAction(
-	not_null<Window::SessionController*> controller,
-	ChatAction action,
-	std::vector<uint64> ids,
-	Fn<void()> done);
-void ApplyChatAction(
-	not_null<Window::SessionController*> controller,
-	ChatAction action,
-	std::vector<ChatTarget> targets,
-	Fn<void()> done);
 void ConfirmAccountLogout(
 	not_null<Window::SessionController*> controller,
 	std::vector<uint64> ids,
 	Fn<void()> done);
 
 void PaintSelectionRing(QPainter &p, QRectF avatar, float64 shown);
-[[nodiscard]] int ChatSelectionOffset(float64 shown);
-void PaintChatSelectionCheck(
-	QPainter &p,
-	int width,
-	int height,
-	int offset,
-	float64 shown,
-	float64 checked);
 
 class SelectionDrag final : public QObject {
 public:

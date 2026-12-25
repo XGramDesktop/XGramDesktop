@@ -74,7 +74,8 @@ void FillDialogsEntryMenu(
 	not_null<SessionController*> controller,
 	Dialogs::EntryState request,
 	const PeerMenuCallback &addAction,
-	Fn<void()> restartBot = nullptr);
+	Fn<void()> restartBot = nullptr,
+	Fn<void()> selectChat = nullptr);
 void FillAccountHubEntryMenu(
 	not_null<SessionController*> controller,
 	not_null<History*> history,
@@ -159,6 +160,9 @@ struct ClearChat {
 struct ClearReply {
 	FullMsgId replyId;
 };
+void ShowBlockSelectedUserBox(
+	not_null<SessionController*> controller,
+	not_null<PeerData*> peer);
 void PeerMenuBlockUserBox(
 	not_null<Ui::GenericBox*> box,
 	not_null<Window::Controller*> window,
