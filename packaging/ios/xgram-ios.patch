@@ -7431,10 +7431,10 @@ index 0000000000000000000000000000000000000000..8ab8831607376f1406294f7235e864b3
 +    main()
 diff --git a/build-system/xgram/test_account_order.py b/build-system/xgram/test_account_order.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b4617f712eb3f282e0473a9025d5521ba1a22c4f
+index 0000000000000000000000000000000000000000..06c9a6bb6b54543696351a0d2165c09c84012136
 --- /dev/null
 +++ b/build-system/xgram/test_account_order.py
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,107 @@
 +from pathlib import Path
 +import platform
 +import subprocess
@@ -7504,6 +7504,22 @@ index 0000000000000000000000000000000000000000..b4617f712eb3f282e0473a9025d5521b
 +        self.assertNotIn("isScrollEnabled =", gesture)
 +        self.assertNotIn("logout", gesture)
 +        self.assertNotIn("switchToAccount", gesture)
++
++    def test_settings_selection_outlines_avatars_without_shifting_rows(self):
++        for path in ["PeerInfoScreen/Sources/ListItems/PeerInfoScreenMemberItem.swift",
++                     "ProfileScreen/Sources/ProfileMemberRowContent.swift"]:
++            with self.subTest(path=path):
++                row = (PEER / path).read_text(encoding="utf-8")
++                self.assertNotIn(".leftCheck", row)
++                self.assertNotIn("separatorInset += 40.0", row)
++                self.assertIn("updateAccountSelectionRing(color:", row)
++                self.assertIn("accountSelected == true ?", row)
++                self.assertIn("presentationData.theme.list.itemAccentColor : nil", row)
++                self.assertIn(".selected", row)
++        node = (ROOT / "submodules/ItemListPeerItem/Sources/ItemListPeerItem.swift").read_text(encoding="utf-8")
++        self.assertIn("avatarNode.layer.addSublayer(ring)", node)
++        self.assertIn("avatarNode.bounds.insetBy(", node)
++        self.assertIn("UIAccessibility.isReduceMotionEnabled", node)
 +
 +    def test_reorder_only_updates_order_and_republishes_changes(self):
 +        drag = (SOURCES / "XGramAccountDrag.swift").read_text(encoding="utf-8")
@@ -12065,6 +12081,64 @@ index 57ba58cb9078bf5774110a735b13a09b3f684210..3bd84a763be70fda646ecae6d8bcfb56
              if let adAttribute = adMessage.adAttribute {
                  if !self.reportedMessages.contains(adAttribute.opaqueId) {
                      self.reportedMessages.insert(adAttribute.opaqueId)
+diff --git a/submodules/ItemListPeerItem/Sources/ItemListPeerItem.swift b/submodules/ItemListPeerItem/Sources/ItemListPeerItem.swift
+index 598a996a730bebfdc4c6bc08edd0bfe4fa4a980c..73884a02d2ef8ac53d4fdc7d24116411bff633df 100644
+--- a/submodules/ItemListPeerItem/Sources/ItemListPeerItem.swift
++++ b/submodules/ItemListPeerItem/Sources/ItemListPeerItem.swift
+@@ -763,6 +763,7 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
+     
+     private let avatarShadowNode: ASImageNode
+     fileprivate let avatarNode: AvatarNode
++    private var accountSelectionRing: CALayer?
+     private var avatarIconComponent: EmojiStatusComponent?
+     private var avatarIconView: ComponentView<Empty>?
+     
+@@ -2129,6 +2130,45 @@ public class ItemListPeerItemNode: ItemListRevealOptionsItemNode, ItemListItemNo
+         self.updateIsHighlighted(transition: transition)
+     }
+     
++    /// Settings calls this after layout. The ring follows the avatar during swipes without taking up row space.
++    public func updateAccountSelectionRing(color: UIColor?) {
++        guard color != nil || self.accountSelectionRing != nil else {
++            return
++        }
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        defer { CATransaction.commit() }
++
++        let ring: CALayer
++        if let current = self.accountSelectionRing {
++            ring = current
++        } else {
++            ring = CALayer()
++            ring.borderWidth = 2.0
++            ring.opacity = 0.0
++            self.avatarNode.layer.addSublayer(ring)
++            self.accountSelectionRing = ring
++        }
++        ring.frame = self.avatarNode.bounds.insetBy(dx: -4.0, dy: -4.0)
++        ring.cornerRadius = ring.bounds.width * 0.5
++        if let color {
++            ring.borderColor = color.cgColor
++        }
++
++        let target: Float = color == nil ? 0.0 : 1.0
++        guard ring.opacity != target else { return }
++        let previous = ring.presentation()?.opacity ?? ring.opacity
++        ring.opacity = target
++        guard self.isNodeLoaded, self.view.window != nil, !UIAccessibility.isReduceMotionEnabled else {
++            ring.removeAllAnimations()
++            return
++        }
++        ring.animateAlpha(from: CGFloat(previous), to: CGFloat(target), duration: 0.15)
++        if target == 1.0 && previous == 0.0 {
++            ring.animateScale(from: 0.92, to: 1.0, duration: 0.2, timingFunction: kCAMediaTimingFunctionSpring)
++        }
++    }
++
+     private func updateAccessibilityTraits(item: ItemListPeerItem) {
+         var traits: UIAccessibilityTraits = []
+         if self.accessibilityActivateAction != nil || (item.action != nil && item.selectable) {
 diff --git a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift b/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
 index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..1a7e255a7eb4e2c7fe8986f164fe7d034d7c607f 100644
 --- a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
@@ -21344,7 +21418,7 @@ index 0000000000000000000000000000000000000000..22a49410999fd5b8edc10d80ef69c8e5
 +   See the License for the specific language governing permissions and
 +   limitations under the License.
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/ListItems/PeerInfoScreenMemberItem.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/ListItems/PeerInfoScreenMemberItem.swift
-index d6bd301be945fe1a8f2bc22c073ca998d3e9c816..317dde7e5229054a6628b4d6bd8d341c051b2fe0 100644
+index d6bd301be945fe1a8f2bc22c073ca998d3e9c816..e7bfb12cbdf8f5c56806986daae8f0284d466081 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/ListItems/PeerInfoScreenMemberItem.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/ListItems/PeerInfoScreenMemberItem.swift
 @@ -24,6 +24,7 @@ final class PeerInfoScreenMemberItem: PeerInfoScreenItem {
@@ -21385,14 +21459,15 @@ index d6bd301be945fe1a8f2bc22c073ca998d3e9c816..317dde7e5229054a6628b4d6bd8d341c
          }
          
 -        let peerItem = ItemListPeerItem(presentationData: ItemListPresentationData(presentationData), systemStyle: .glass, dateTimeFormat: presentationData.dateTimeFormat, nameDisplayOrder: presentationData.nameDisplayOrder, context: item.context, peer: item.member.peer, height: itemHeight, presence: item.member.presence.flatMap(EnginePeer.Presence.init), text: itemText, label: itemLabel, editing: ItemListPeerItemEditing(editable: !options.isEmpty, editing: false, revealed: nil), revealOptions: ItemListPeerItemRevealOptions(options: options), switchValue: nil, enabled: true, selectable: false, animateFirstAvatarTransition: !item.isAccount, sectionId: 0, action: nil, setPeerIdWithRevealedOptions: { lhs, rhs in
-+        let peerItem = ItemListPeerItem(presentationData: ItemListPresentationData(presentationData), systemStyle: .glass, dateTimeFormat: presentationData.dateTimeFormat, nameDisplayOrder: presentationData.nameDisplayOrder, context: item.context, peer: item.member.peer, height: itemHeight, presence: item.member.presence.flatMap(EnginePeer.Presence.init), text: itemText, label: itemLabel, editing: ItemListPeerItemEditing(editable: !options.isEmpty, editing: false, revealed: item.accountSelected.map { _ in false }), revealOptions: ItemListPeerItemRevealOptions(options: options), switchValue: item.accountSelected.map { ItemListPeerItemSwitch(value: $0, style: .leftCheck) }, enabled: true, selectable: false, animateFirstAvatarTransition: !item.isAccount, sectionId: 0, action: nil, setPeerIdWithRevealedOptions: { lhs, rhs in
++        let peerItem = ItemListPeerItem(presentationData: ItemListPresentationData(presentationData), systemStyle: .glass, dateTimeFormat: presentationData.dateTimeFormat, nameDisplayOrder: presentationData.nameDisplayOrder, context: item.context, peer: item.member.peer, height: itemHeight, presence: item.member.presence.flatMap(EnginePeer.Presence.init), text: itemText, label: itemLabel, editing: ItemListPeerItemEditing(editable: !options.isEmpty, editing: false, revealed: item.accountSelected.map { _ in false }), revealOptions: ItemListPeerItemRevealOptions(options: options), switchValue: nil, enabled: true, selectable: false, animateFirstAvatarTransition: !item.isAccount, sectionId: 0, action: nil, setPeerIdWithRevealedOptions: { lhs, rhs in
              
          }, removePeer: { _ in
              
-@@ -258,6 +261,11 @@ private final class PeerInfoScreenMemberItemNode: PeerInfoScreenItemNode {
+@@ -258,6 +261,12 @@ private final class PeerInfoScreenMemberItemNode: PeerInfoScreenItemNode {
          } else {
              itemNode.accessibilityActivateAction = nil
          }
++        itemNode.updateAccountSelectionRing(color: item.accountSelected == true ? presentationData.theme.list.itemAccentColor : nil)
 +        if item.accountSelected == true {
 +            itemNode.accessibilityTraits.insert(.selected)
 +        } else {
@@ -21401,16 +21476,6 @@ index d6bd301be945fe1a8f2bc22c073ca998d3e9c816..317dde7e5229054a6628b4d6bd8d341c
          
          let height = itemNode.contentSize.height
          
-@@ -279,6 +287,9 @@ private final class PeerInfoScreenMemberItemNode: PeerInfoScreenItemNode {
-         var separatorInset: CGFloat = sideInset
-         if bottomItem != nil {
-             separatorInset += 49.0
-+            if item.accountSelected != nil {
-+                separatorInset += 40.0
-+            }
-         }
-         
-         let separatorRightInset: CGFloat = 16.0
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
 index e0f1b15309fa5085288c94e7e197705745487762..fe3de6d736019a7f01b7387e14eff7327b8e74c6 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
@@ -23862,7 +23927,7 @@ index c8fbef892a5544384a51d4cf9742f823abfddeca..e7282816e5b8ec3a8ca3a2dc8fad49ae
              // Today's `openUsername(linkText, true)`: the link shared (a username's collectible info when it has one).
              if let link = self.topicLink {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMemberRowContent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMemberRowContent.swift
-index 31a5801d4e5928e2765aba3bc327c675a1aaf2c7..0f3db496adb62f24c7772c7cafd8b4170d7c99ca 100644
+index 31a5801d4e5928e2765aba3bc327c675a1aaf2c7..7d50788d66509fb6ff48a5cdb97971c1492e37d9 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMemberRowContent.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMemberRowContent.swift
 @@ -35,6 +35,7 @@ final class ProfileMemberRowContent: ProfileInfoRowCustomContent {
@@ -23884,15 +23949,23 @@ index 31a5801d4e5928e2765aba3bc327c675a1aaf2c7..0f3db496adb62f24c7772c7cafd8b417
      override var defersTaps: Bool {
          return (self.itemNode as? ItemListPeerItemNode)?.isRevealOptionsActive == true
      }
-@@ -176,7 +181,7 @@ final class ProfileMemberRowContent: ProfileInfoRowCustomContent {
-         let item: ItemListPeerItem
-         if let itemContext = state.itemContext {
-             let interaction = state.itemInteraction
--            item = ItemListPeerItem(presentationData: ItemListPresentationData(presentationData), systemStyle: .glass, dateTimeFormat: presentationData.dateTimeFormat, nameDisplayOrder: presentationData.nameDisplayOrder, context: itemContext, peer: state.member.peer, height: height, presence: nil, text: text, label: state.badge.flatMap { .badge($0) } ?? label, editing: ItemListPeerItemEditing(editable: !(interaction?.revealOptions.isEmpty ?? true), editing: false, revealed: nil), revealOptions: interaction.flatMap { ItemListPeerItemRevealOptions(options: $0.revealOptions) }, switchValue: nil, enabled: true, selectable: false, animateFirstAvatarTransition: false, sectionId: 0, action: nil, setPeerIdWithRevealedOptions: { _, _ in
-+            item = ItemListPeerItem(presentationData: ItemListPresentationData(presentationData), systemStyle: .glass, dateTimeFormat: presentationData.dateTimeFormat, nameDisplayOrder: presentationData.nameDisplayOrder, context: itemContext, peer: state.member.peer, height: height, presence: nil, text: text, label: state.badge.flatMap { .badge($0) } ?? label, editing: ItemListPeerItemEditing(editable: !(interaction?.revealOptions.isEmpty ?? true), editing: false, revealed: nil), revealOptions: interaction.flatMap { ItemListPeerItemRevealOptions(options: $0.revealOptions) }, switchValue: state.accountSelected.map { ItemListPeerItemSwitch(value: $0, style: .leftCheck) }, enabled: true, selectable: false, animateFirstAvatarTransition: false, sectionId: 0, action: nil, setPeerIdWithRevealedOptions: { _, _ in
-             }, removePeer: { _ in
-             }, contextAction: nil, hasTopStripe: false, hasTopGroupInset: false, noInsets: true, noCorners: true, displayDecorations: false)
-         } else {
+@@ -152,7 +157,7 @@ final class ProfileMemberRowContent: ProfileInfoRowCustomContent {
+             let theme = presentationData.theme
+             // An item that slides (Settings' account row, revealing Log Out) shows its own background: clear over a
+             // coloured card, so the card's colour shows behind it.
+-            let clearsBackground = state.itemInteraction != nil
++            let clearsBackground = state.itemContext != nil
+             if let cached = self.coloredTheme, cached.base === theme, cached.value == state.colors.value, cached.label == state.colors.label, cached.accent == state.colors.accentAction, cached.clearsBackground == clearsBackground {
+                 presentationData = presentationData.withUpdated(theme: cached.theme)
+             } else {
+@@ -217,6 +222,7 @@ final class ProfileMemberRowContent: ProfileInfoRowCustomContent {
+         guard let itemNode = self.itemNode else {
+             return 0.0
+         }
++        (itemNode as? ItemListPeerItemNode)?.updateAccountSelectionRing(color: state.accountSelected == true ? state.presentationData.theme.list.itemAccentColor : nil)
+         itemNode.visibility = .visible(1.0, .infinite)
+         let height_ = itemNode.contentSize.height
+         itemNode.frame = CGRect(x: 0.0, y: 0.0, width: width, height: height_)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
 index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..1210569ff70d1c92cf588b0c97ff538df33dd8f4 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
