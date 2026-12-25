@@ -6743,10 +6743,10 @@ index b692e0af6cf3a6e06a55c536cae9cbcc57a9e945..217159fd7503c9b0ca5afc037cc24596
  "NSLocationAlwaysUsageDescription" = "친구에게 회원님의 위치를 전송할 경우 위치를 지도에 표시하기 위해 텔레그램이 위치 정보에 접근할 수 있어야 합니다. 애플워치에 위치 전송을 위해서도 필요합니다.";
 diff --git a/build-system/xgram/AccountOrderChecks.swift b/build-system/xgram/AccountOrderChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d5fca66694169eb4c637cdfc24bb695a3ee31c84
+index 0000000000000000000000000000000000000000..96d98a7b1c485829dc1016cc05755992be2d8670
 --- /dev/null
 +++ b/build-system/xgram/AccountOrderChecks.swift
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,78 @@
 +import CoreGraphics
 +import Foundation
 +
@@ -6757,8 +6757,7 @@ index 0000000000000000000000000000000000000000..d5fca66694169eb4c637cdfc24bb695a
 +        precondition(XGramAccountOrder.holdAction(distance: -5, elapsed: 0.3) == .preview)
 +        precondition(XGramAccountOrder.holdAction(distance: -12, elapsed: 0.1) == .drag)
 +        precondition(XGramAccountOrder.holdAction(distance: 12, elapsed: 0.3) == .drag)
-+        precondition(XGramAccountOrder.moves(from: 0, count: 1).isEmpty)
-+        precondition(XGramAccountOrder.moves(from: 9, count: 5).isEmpty)
++        checkSelection()
 +        let slots: [CGFloat] = [25, 75, 125, 175]
 +        precondition(XGramAccountOrder.destination(y: 50, current: 0, slots: slots) == 0)
 +        precondition(XGramAccountOrder.destination(y: 50, current: 1, slots: slots) == 1)
@@ -6773,9 +6772,6 @@ index 0000000000000000000000000000000000000000..d5fca66694169eb4c637cdfc24bb695a
 +        for count in 2 ... 25 {
 +            let ids = Array(0 ..< count)
 +            for from in ids {
-+                let targets = XGramAccountOrder.moves(from: from, count: count).map { $0.index }
-+                precondition(Set(targets).count == targets.count)
-+                precondition(Set(targets) == Set([0, from - 1, from + 1, count - 1].filter { ids.contains($0) && $0 != from }))
 +                for to in ids {
 +                    var expected = ids
 +                    let moved = expected.remove(at: from)
@@ -6794,6 +6790,39 @@ index 0000000000000000000000000000000000000000..d5fca66694169eb4c637cdfc24bb695a
 +        precondition(XGramAccountOrder.merged(all: [1, 2, 3], visible: [3, 3]) == nil)
 +        precondition(XGramAccountOrder.merged(all: [1, 2, 3], visible: [4, 3]) == nil)
 +        precondition(XGramAccountOrder.merged(all: [1, 2, 3], visible: [3, 1]) == [3, 2, 1])
++    }
++
++    static func checkSelection() {
++        precondition(XGramAccountSelection.toggling(3, in: [3]) == nil)
++        precondition(XGramAccountSelection.toggling(3, in: [3, 1]) == [1])
++        precondition(XGramAccountSelection.toggling(3, in: [1]) == [1, 3])
++        let ids = [8, 3, 1, 7, 5]
++        let adding = ItemRangeSelection(anchor: 3, initial: Set([8]))
++        precondition(adding.selection(in: ids, through: 7) == [8, 3, 1, 7])
++        precondition(adding.selection(in: ids, through: 1) == [8, 3, 1])
++        let removing = ItemRangeSelection(anchor: 7, initial: Set([1, 7, 5]))
++        precondition(removing.selection(in: ids, through: 5) == [1])
++        let clear = ItemRangeSelection(anchor: 5, initial: removing.initial)
++        let cleared = clear.selection(in: ids, through: 1)!
++        precondition(cleared.isEmpty)
++        precondition(XGramAccountSelection.finished(cleared, initial: clear.initial, cancelled: false, available: ids) == nil)
++        precondition(XGramAccountSelection.finished(cleared, initial: clear.initial, cancelled: true, available: ids) == clear.initial)
++        precondition(XGramAccountSelection.finished(cleared, initial: clear.initial, cancelled: true, available: [1, 5]) == [1, 5])
++        precondition(XGramAccountSelection.rowIndex(y: 0, count: 0, bottom: { _ in 0 }) == nil)
++        let bottoms: [CGFloat] = [-10, 35, 91, 135, 187]
++        for y in -50 ... 220 {
++            let expected = bottoms.firstIndex(where: { $0 > CGFloat(y) }) ?? (bottoms.count - 1)
++            precondition(XGramAccountSelection.rowIndex(y: CGFloat(y), count: bottoms.count, bottom: { bottoms[$0] }) == expected)
++        }
++        var reads = 0
++        let index = XGramAccountSelection.rowIndex(y: 25000, count: 1000, bottom: { i in
++            reads += 1
++            return CGFloat((i + 1) * 50)
++        })
++        precondition(index == 500 && reads <= 10)
++        precondition(XGramAccountSelection.scrollDelta(-15, first: 12, last: 450, top: 20, bottom: 400) == -8)
++        precondition(XGramAccountSelection.scrollDelta(15, first: 12, last: 410, top: 20, bottom: 400) == 10)
++        precondition(XGramAccountSelection.scrollDelta(15, first: 20, last: 350, top: 20, bottom: 400) == 0)
 +    }
 +}
 diff --git a/build-system/xgram/ArchiveMediaChecks.swift b/build-system/xgram/ArchiveMediaChecks.swift
@@ -7402,10 +7431,10 @@ index 0000000000000000000000000000000000000000..8ab8831607376f1406294f7235e864b3
 +    main()
 diff --git a/build-system/xgram/test_account_order.py b/build-system/xgram/test_account_order.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..06f3ebb9f2a4bf6ef49373c315452c44346826af
+index 0000000000000000000000000000000000000000..b4617f712eb3f282e0473a9025d5521ba1a22c4f
 --- /dev/null
 +++ b/build-system/xgram/test_account_order.py
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,91 @@
 +from pathlib import Path
 +import platform
 +import subprocess
@@ -7456,9 +7485,25 @@ index 0000000000000000000000000000000000000000..06f3ebb9f2a4bf6ef49373c315452c44
 +        self.assertIn("navigateToChat(accountId: id, peerId: peerId, messageId: messageId)", tap)
 +        self.assertNotIn("markAllChatsAsReadInteractively", tap)
 +        self.assertNotIn("makeTempAccountContext", code)
-+        for action in ["ContactList_Context_Select", "ChatList_Context_MarkAllAsRead",
-+                       "Settings_Context_Logout", "XGramAccountDrag.move(", "pushItems(", "popItems()"]:
++        for action in ["ContactList_Context_Select", "ChatList_Context_MarkAllAsRead", "Settings_Context_Logout"]:
 +            self.assertIn(action, code)
++        for action in ["Переместить", "ReorderItems", "moveItems(", "pushItems(", "XGramAccountDrag.move("]:
++            self.assertNotIn(action, code)
++
++    def test_account_range_selection_on_both_settings_pages(self):
++        for path in ["PeerInfoScreen/Sources/PeerInfoScreen.swift",
++                     "ProfileScreen/Sources/Settings/SettingsScreenComponent.swift"]:
++            code = (PEER / path).read_text(encoding="utf-8")
++            self.assertIn("XGramAccountSelection.install(", code)
++            self.assertIn("XGramAccountSelection.toggling(", code)
++            self.assertIn("selectedAccountIds", code)
++        gesture = (SOURCES / "XGramAccountSelectionGesture.swift").read_text(encoding="utf-8")
++        self.assertIn("ItemRangeSelectionGesture(prepare:", gesture)
++        self.assertIn("pan.require(toFail: gesture)", gesture)
++        self.assertIn("XGramAccountSelection.finished(", gesture)
++        self.assertNotIn("isScrollEnabled =", gesture)
++        self.assertNotIn("logout", gesture)
++        self.assertNotIn("switchToAccount", gesture)
 +
 +    def test_reorder_only_updates_order_and_republishes_changes(self):
 +        drag = (SOURCES / "XGramAccountDrag.swift").read_text(encoding="utf-8")
@@ -7476,6 +7521,8 @@ index 0000000000000000000000000000000000000000..06f3ebb9f2a4bf6ef49373c315452c44
 +            subprocess.run([
 +                "xcrun", "swiftc", "-swift-version", "5", "-target", f"{platform.machine()}-apple-macosx13.0",
 +                "-warnings-as-errors", SOURCES / "XGramAccountOrder.swift",
++                SOURCES / "XGramAccountSelection.swift",
++                ROOT / "submodules/Display/Source/ItemRangeSelection.swift",
 +                ROOT / "build-system/xgram/AccountOrderChecks.swift", "-o", executable
 +            ], check=True, timeout=120)
 +            subprocess.run([executable], check=True, timeout=30)
@@ -20232,10 +20279,10 @@ index d252f02634377efe0f1569f357e7a9057e5a194c..432219298759448c593eefa4a45a99b9
                  availableWidth: size.width - sideInset - rightTextInset,
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c8c92312223cb6f1a313b1bb8e8f64957ac8117c
+index 0000000000000000000000000000000000000000..e5718b9cf2b74856dfb8da75d887752d6eabd063
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,245 @@
 +import UIKit
 +import AccountContext
 +import Display
@@ -20437,7 +20484,7 @@ index 0000000000000000000000000000000000000000..c8c92312223cb6f1a313b1bb8e8f6495
 +        Self.move(ids: self.ids, from: self.source, to: self.target, context: self.context)
 +    }
 +
-+    static func move(ids original: [AccountRecordId], from: Int, to: Int, context: AccountContext) {
++    private static func move(ids original: [AccountRecordId], from: Int, to: Int, context: AccountContext) {
 +        guard original.indices.contains(from), original.indices.contains(to), from != to else { return }
 +        let primary = context.account.id
 +        let _ = context.sharedContext.accountManager.transaction { transaction -> Void in
@@ -20457,8 +20504,7 @@ index 0000000000000000000000000000000000000000..c8c92312223cb6f1a313b1bb8e8f6495
 +            }
 +            records.sort { $0.order == $1.order ? $0.id < $1.id : $0.order < $1.order }
 +            let normalize = Set(records.map { $0.order }).count != records.count
-+            // A submenu can outlive a change of order. Equal sort keys are
-+            // ambiguous on first use, so keep the order shown in Settings.
++            // Equal sort keys are ambiguous on first use, so keep the order shown in Settings.
 +            let visible = Set(original)
 +            let all = records.map { $0.id }
 +            guard normalize || all.filter({ visible.contains($0) }) == original else { return }
@@ -20484,10 +20530,10 @@ index 0000000000000000000000000000000000000000..c8c92312223cb6f1a313b1bb8e8f6495
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountOrder.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountOrder.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..8a8f7f615fc09f3d6a3c66d91be56f4ed4b6cc9b
+index 0000000000000000000000000000000000000000..bf86cf94e1823a7899c7d1bb8f3433b42083518b
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountOrder.swift
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,59 @@
 +import CoreGraphics
 +
 +enum XGramAccountOrder {
@@ -20500,20 +20546,6 @@ index 0000000000000000000000000000000000000000..8a8f7f615fc09f3d6a3c66d91be56f4e
 +    static func holdAction(distance: CGFloat, elapsed: Double) -> HoldAction {
 +        if abs(distance) >= 9.0 { return .drag }
 +        return elapsed >= 0.22 ? .preview : .wait
-+    }
-+
-+    enum Move {
-+        case first, up, down, last
-+    }
-+
-+    static func moves(from index: Int, count: Int) -> [(move: Move, index: Int)] {
-+        guard index >= 0, index < count else { return [] }
-+        var result: [(Move, Int)] = []
-+        if index > 1 { result.append((.first, 0)) }
-+        if index > 0 { result.append((.up, index - 1)) }
-+        if index + 1 < count { result.append((.down, index + 1)) }
-+        if index + 2 < count { result.append((.last, count - 1)) }
-+        return result
 +    }
 +
 +    // A small dead band at each boundary prevents flicker on direction changes.
@@ -20563,10 +20595,10 @@ index 0000000000000000000000000000000000000000..8a8f7f615fc09f3d6a3c66d91be56f4e
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..a1fdcff9022b6fa6a5f7bf59701c65cada7f9a92
+index 0000000000000000000000000000000000000000..24c0713de95ea010f212706a51511261b2884ceb
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,111 @@
 +import UIKit
 +import Display
 +import SwiftSignalKit
@@ -20610,7 +20642,6 @@ index 0000000000000000000000000000000000000000..a1fdcff9022b6fa6a5f7bf59701c65ca
 +
 +public enum XGramAccountPreview {
 +    public static func make(
-+        context: AccountContext,
 +        accounts: [(AccountContext, EnginePeer, Int32)],
 +        id: AccountRecordId,
 +        sourceView: UIView,
@@ -20618,12 +20649,10 @@ index 0000000000000000000000000000000000000000..a1fdcff9022b6fa6a5f7bf59701c65ca
 +        select: @escaping () -> Void,
 +        logout: @escaping () -> Void
 +    ) -> ContextController? {
-+        let ids = accounts.map { $0.0.account.id }
-+        guard sourceView.window != nil, let index = ids.firstIndex(of: id) else {
++        guard sourceView.window != nil, let (owner, peer, _) = accounts.first(where: { $0.0.account.id == id }) else {
 +            gesture?.cancel()
 +            return nil
 +        }
-+        let (owner, peer, _) = accounts[index]
 +        let shared = owner.sharedContext
 +        let presentation = shared.currentPresentationData.with { $0 }
 +        let list = shared.makeChatListController(
@@ -20647,13 +20676,6 @@ index 0000000000000000000000000000000000000000..a1fdcff9022b6fa6a5f7bf59701c65ca
 +            }, action: { menu, _ in
 +                menu?.dismiss(completion: select)
 +            })))
-+            if ids.count > 1 {
-+                actions.append(.action(ContextMenuActionItem(text: strings.baseLanguageCode.hasPrefix("ru") ? "Переместить" : "Move", icon: { theme in
-+                    generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/ReorderItems"), color: theme.contextMenu.primaryColor)
-+                }, action: { menu, _ in
-+                    menu?.pushItems(items: .single(moveItems(context: context, strings: strings, ids: ids, index: index)))
-+                })))
-+            }
 +            if !unread.isEmpty {
 +                actions.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAllAsRead, icon: { theme in
 +                    generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor)
@@ -20687,42 +20709,128 @@ index 0000000000000000000000000000000000000000..a1fdcff9022b6fa6a5f7bf59701c65ca
 +        }
 +        return menu
 +    }
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelection.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelection.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f37164726d79ff80b8e10c9e8c8edb2ce810339
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelection.swift
+@@ -0,0 +1,41 @@
++import CoreGraphics
 +
-+    private static func moveItems(context: AccountContext, strings: PresentationStrings, ids: [AccountRecordId], index: Int) -> ContextController.Items {
-+        let ru = strings.baseLanguageCode.hasPrefix("ru")
-+        var actions: [ContextMenuItem] = []
-+        actions.append(.action(ContextMenuActionItem(text: strings.Common_Back, icon: { theme in
-+            generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Back"), color: theme.contextMenu.primaryColor)
-+        }, iconPosition: .left, action: { menu, _ in
-+            menu?.popItems()
-+        })))
-+        actions.append(.separator)
-+        for option in XGramAccountOrder.moves(from: index, count: ids.count) {
-+            let title: String
-+            let symbol: String
-+            switch option.move {
-+            case .first:
-+                title = ru ? "В начало" : "Move to Top"
-+                symbol = "arrow.up.to.line"
-+            case .up:
-+                title = ru ? "Выше" : "Move Up"
-+                symbol = "arrow.up"
-+            case .down:
-+                title = ru ? "Ниже" : "Move Down"
-+                symbol = "arrow.down"
-+            case .last:
-+                title = ru ? "В конец" : "Move to Bottom"
-+                symbol = "arrow.down.to.line"
-+            }
-+            actions.append(.action(ContextMenuActionItem(text: title, icon: { theme in
-+                UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18.0, weight: .regular))?.withTintColor(theme.contextMenu.primaryColor, renderingMode: .alwaysOriginal)
-+            }, action: { menu, _ in
-+                menu?.dismiss(completion: {
-+                    XGramAccountDrag.move(ids: ids, from: index, to: option.index, context: context)
-+                })
-+            })))
++public enum XGramAccountSelection {
++    // nil means Settings is back in normal mode. A live drag may temporarily
++    // have no checked rows while the user is reversing direction.
++    public static func toggling<Id: Hashable>(_ id: Id, in selected: Set<Id>) -> Set<Id>? {
++        var next = selected
++        if next.remove(id) == nil {
++            next.insert(id)
 +        }
-+        return ContextController.Items(content: .list(actions))
++        return next.isEmpty ? nil : next
++    }
++
++    static func finished<Id: Hashable>(_ selected: Set<Id>, initial: Set<Id>, cancelled: Bool, available: [Id]) -> Set<Id>? {
++        let next = (cancelled ? initial : selected).intersection(available)
++        return next.isEmpty ? nil : next
++    }
++
++    // At the scroll edges this lookup runs every frame. Read only the few
++    // live frames needed to locate the finger, including in very long lists.
++    static func rowIndex(y: CGFloat, count: Int, bottom: (Int) -> CGFloat) -> Int? {
++        guard count > 0 else { return nil }
++        var lower = 0
++        var upper = count - 1
++        while lower < upper {
++            let middle = lower + (upper - lower) / 2
++            if bottom(middle) > y {
++                upper = middle
++            } else {
++                lower = middle + 1
++            }
++        }
++        return lower
++    }
++
++    // Stop at the account section, even when more settings follow it.
++    static func scrollDelta(_ delta: CGFloat, first: CGFloat, last: CGFloat, top: CGFloat, bottom: CGFloat) -> CGFloat {
++        if delta < 0.0 { return max(delta, min(0.0, first - top)) }
++        return min(delta, max(0.0, last - bottom))
++    }
++}
+diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelectionGesture.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelectionGesture.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..da657593b688370288eca432aee11b242523d420
+--- /dev/null
++++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelectionGesture.swift
+@@ -0,0 +1,70 @@
++import UIKit
++import TelegramCore
++import Display
++
++public extension XGramAccountSelection {
++    static func install(
++        on host: UIView,
++        pan: UIPanGestureRecognizer,
++        viewport: @escaping () -> CGRect,
++        rows: @escaping () -> [(id: AccountRecordId, view: UIView)],
++        selection: @escaping () -> Set<AccountRecordId>?,
++        scroll: @escaping (CGFloat) -> Void,
++        apply: @escaping (Set<AccountRecordId>?) -> Void
++    ) {
++        // Both Settings pages keep the account rows mounted. Resolve their order
++        // once per stroke, then use live coordinates as the page scrolls.
++        var views: [UIView] = []
++        var order: [AccountRecordId] = []
++        var range: ItemRangeSelection<AccountRecordId>?
++        var last: AccountRecordId?
++
++        let gesture = ItemRangeSelectionGesture(prepare: { [weak host] point in
++            guard let host, let initial = selection() else { return nil }
++            let ordered = rows().map { row in
++                (id: row.id, view: row.view, frame: row.view.convert(row.view.bounds, to: host))
++            }.sorted { $0.frame.midY < $1.frame.midY }
++            guard let start = ordered.first(where: { $0.frame.contains(point) }) else { return nil }
++            views = ordered.map { $0.view }
++            order = ordered.map { $0.id }
++            range = ItemRangeSelection(anchor: start.id, initial: initial)
++            return point.x < max(viewport().minX, start.frame.minX) + 54.0 ? .check : .row
++        }, viewport: {
++            guard selection() != nil else { return .zero }
++            return viewport()
++        }, update: { [weak host] point in
++            guard let host, let range, let current = selection() else { return }
++            // Stay in the range if the finger drifts sideways or passes the first/last row.
++            guard let index = XGramAccountSelection.rowIndex(y: point.y, count: views.count, bottom: { i in
++                let row = views[i]
++                return row.convert(row.bounds, to: host).maxY
++            }) else { return }
++            let id = order[index]
++            guard last != id, let next = range.selection(in: order, through: id) else { return }
++            last = id
++            if next != current { apply(next) }
++        }, scroll: { [weak host] distance in
++            guard let host, let first = views.first, let last = views.last, selection() != nil else { return }
++            let frame = viewport()
++            guard !frame.isEmpty else { return }
++            let delta = XGramAccountSelection.scrollDelta(
++                distance, first: first.convert(first.bounds, to: host).minY,
++                last: last.convert(last.bounds, to: host).maxY, top: frame.minY, bottom: frame.maxY
++            )
++            if delta != 0.0 { scroll(delta) }
++        }, finish: { cancelled in
++            defer {
++                views.removeAll()
++                order.removeAll()
++                range = nil
++                last = nil
++            }
++            // A tap or a normal page swipe can prepare without ever starting a range.
++            guard last != nil, let drag = range, let current = selection() else { return }
++            let next = XGramAccountSelection.finished(current, initial: drag.initial, cancelled: cancelled, available: rows().map { $0.id })
++            if next != current { apply(next) }
++        })
++        host.addGestureRecognizer(gesture)
++        pan.require(toFail: gesture)
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift
@@ -21416,7 +21524,7 @@ index 7dcf0dc078351fe5d565bbcfeb611a12b2f7aead..ea1276b704a8867a790d3992a5810d6b
          var canAddMembers = false
          if case let .legacyGroup(group) = data.peer {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
-index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f809f53c3 100644
+index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..e48ae2032e2c0a7d5262b46aa8b09c51cb42f94d 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 @@ -165,6 +165,8 @@ enum PeerInfoContextSubject {
@@ -21469,7 +21577,17 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
                  strongSelf.state = strongSelf.state.withSelectedMessageIds(nil).withSelectedStoryIds(nil).withPaneIsReordering(false)
                  if let (layout, navigationHeight) = strongSelf.validLayout {
                      strongSelf.containerLayoutUpdated(layout: layout, navigationHeight: navigationHeight, transition: .animated(duration: 0.4, curve: .spring), additive: false)
-@@ -2881,6 +2896,13 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -2799,6 +2814,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+     
+     override func didLoad() {
+         super.didLoad()
++        if self.isSettings {
++            self.installAccountRangeSelection()
++        }
+                 
+         self.view.disablesInteractiveTransitionGestureRecognizerNow = { [weak self] in
+             if let strongSelf = self {
+@@ -2881,6 +2899,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              }
          }
          self.data = data
@@ -21478,15 +21596,41 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
 +            if data.peer != nil {
 +                availableAccountIds.insert(self.context.account.id)
 +            }
-+            self.selectedAccountIds = selectedAccountIds.intersection(availableAccountIds)
++            let remaining = selectedAccountIds.intersection(availableAccountIds)
++            self.selectedAccountIds = remaining.isEmpty && !selectedAccountIds.isEmpty ? nil : remaining
 +        }
          if previousData?.members?.membersContext !== data.members?.membersContext {
              if let peer = data.peer, let _ = data.members {
                  self.groupMembersSearchContext = GroupMembersSearchContext(context: self.context, peerId: peer.id)
-@@ -4703,6 +4725,36 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -4703,6 +4729,58 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
      private func requestLayout(animated: Bool = false) {
          self.headerNode.requestUpdateLayout?(animated)
      }
++
++    private func installAccountRangeSelection() {
++        XGramAccountSelection.install(on: self.view, pan: self.scrollNode.view.panGestureRecognizer, viewport: { [weak self] in
++            guard let self, !self.state.isEditing, self.searchDisplayController == nil,
++                  let (layout, navigationHeight) = self.validLayout else { return .zero }
++            return self.view.bounds.inset(by: UIEdgeInsets(top: navigationHeight, left: layout.safeInsets.left + 16.0, bottom: layout.intrinsicInsets.bottom, right: layout.safeInsets.right + 16.0))
++        }, rows: { [weak self] in
++            guard let section = self?.regularSections[SettingsSection.accounts] else { return [] }
++            return section.itemNodes.compactMap { key, node in
++                guard let id = key.base as? AccountRecordId else { return nil }
++                return (id, node.view)
++            }
++        }, selection: { [weak self] in
++            return self?.selectedAccountIds
++        }, scroll: { [weak self] delta in
++            guard let scroll = self?.scrollNode.view else { return }
++            let maximum = max(0.0, scroll.contentSize.height + scroll.contentInset.bottom - scroll.bounds.height)
++            scroll.contentOffset.y = min(maximum, max(0.0, scroll.contentOffset.y + delta))
++        }, apply: { [weak self] selected in
++            guard let self, self.selectedAccountIds != nil else { return }
++            self.logoutConfirmationDisposable.set(nil)
++            self.selectedAccountIds = selected
++            self.requestLayout(animated: selected == nil)
++        })
++    }
 +
 +    func updateAccountSelection(_ action: PeerInfoAccountSelectionAction) {
 +        guard self.isSettings else { return }
@@ -21496,12 +21640,9 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
 +            self.logoutConfirmationDisposable.set(nil)
 +            self.selectedAccountIds = id.map { Set([$0]) } ?? []
 +        case let .toggle(id):
-+            guard var selectedAccountIds = self.selectedAccountIds else { return }
++            guard let selectedAccountIds = self.selectedAccountIds else { return }
 +            self.logoutConfirmationDisposable.set(nil)
-+            if selectedAccountIds.remove(id) == nil {
-+                selectedAccountIds.insert(id)
-+            }
-+            self.selectedAccountIds = selectedAccountIds
++            self.selectedAccountIds = XGramAccountSelection.toggling(id, in: selectedAccountIds)
 +        case .finish:
 +            self.logoutConfirmationDisposable.set(nil)
 +            self.selectedAccountIds = nil
@@ -21520,7 +21661,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
      
      private func openDeletePeer() {
          let _ = (self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: self.peerId))
-@@ -5704,7 +5756,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -5704,7 +5782,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
          self.headerNode.customNavigationContentNode = self.paneContainerNode.currentPane?.node.navigationContentNode
          
          var isScrollEnabled = !self.isMediaOnly && self.headerNode.customNavigationContentNode == nil
@@ -21529,7 +21670,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
              isScrollEnabled = false
          }
          if self.scrollNode.view.isScrollEnabled != isScrollEnabled {
-@@ -5761,7 +5813,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -5761,7 +5839,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              insets.left += sideInsets.sectionLeft
              insets.right += sideInsets.sectionRight
              
@@ -21538,7 +21679,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
              
              contentHeight += headerHeight
              if !((self.isSettings || self.isMyProfile) && self.state.isEditing) {
-@@ -6072,7 +6124,13 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6072,7 +6150,13 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
          if self.isSettings {
              self.scrollNode.view.contentInset = UIEdgeInsets(top: 0.0, left: 0.0, bottom: layout.intrinsicInsets.bottom, right: 0.0)
          }
@@ -21553,7 +21694,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
              self.scrollNode.view.contentOffset = restoreContentOffset
          }
                  
-@@ -6167,7 +6225,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6167,7 +6251,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              
              let paneAreaExpansionDistance: CGFloat = 32.0
              let effectiveAreaExpansionFraction: CGFloat
@@ -21564,7 +21705,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
                  effectiveAreaExpansionFraction = 0.0
              } else if self.isSettings {
                  effectiveAreaExpansionFraction = 0.0
-@@ -6189,7 +6249,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6189,7 +6275,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              }
              
              var disableTabSwitching = false
@@ -21573,7 +21714,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
                  disableTabSwitching = true
              }
                          
-@@ -6229,7 +6289,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6229,7 +6315,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              navigationFlags.channelCanPostStories = true
          }
          navigationFlags.paneKey = self.paneContainerNode.currentPaneKey
@@ -21582,7 +21723,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
          navigationFlags.hasSavedMessageTags = self.data?.hasSavedMessageTags ?? false
          if let data = self.data, data.hasBotPreviewItems, case let .user(user) = data.peer, let botInfo = user.botInfo, botInfo.flags.contains(.canEdit) {
              navigationFlags.canEditBotPreviews = true
-@@ -6559,6 +6619,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6559,6 +6645,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
          self.paneContainerNode.updateSelectedStoryIds(self.state.selectedStoryIds, animated: true)
      }
      
@@ -21597,7 +21738,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
      func togglePaneIsReordering(isReordering: Bool) {
          self.expandTabs(animated: true)
          
-@@ -6616,7 +6684,8 @@ public enum PeerInfoSwitchToGiftsTarget {
+@@ -6616,7 +6710,8 @@ public enum PeerInfoSwitchToGiftsTarget {
      case collection(Int64)
  }
  
@@ -21607,7 +21748,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
      let context: AccountContext
      let updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)?
      public let peerId: EnginePeer.Id
-@@ -6994,14 +7063,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -6994,14 +7089,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
                  return (presentationData.strings.Settings_Title, accountTabBarAvatar?.0 ?? icon, accountTabBarAvatar?.1 ?? icon, hasWarning ? "!" : otherAccountsBadge, hasWarning ? presentationData.strings.VoiceOver_TabBar_AttentionRequired : nil, accountTabBarAvatar != nil, presentationData.reduceMotion)
              }
              
@@ -21629,7 +21770,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
                      strongSelf.tabBarItem.accessibilityValue = badgeAccessibilityValue
                  }
              })
-@@ -7302,8 +7372,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7302,8 +7398,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          })
      }
      
@@ -21645,7 +21786,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
          
          DispatchQueue.main.async { [weak self] in
              self?.didAppear = true
-@@ -7389,6 +7466,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7389,6 +7492,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          let strings = self.presentationData.strings
          
          var items: [ContextMenuItem] = []
@@ -21653,7 +21794,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
          items.append(.action(ContextMenuActionItem(text: strings.Settings_AddAccount, icon: { theme in
              return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Add"), color: theme.contextMenu.primaryColor)
          }, action: { [weak self] _, f in
-@@ -7402,8 +7480,21 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7402,8 +7506,21 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          
          //let avatarSize = CGSize(width: 28.0, height: 28.0)
          
@@ -21677,7 +21818,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..f5ac4308a31fe297de2bd48a3481ce8f
          }), true))
          
          /*items.append(.action(ContextMenuActionItem(text: primary.1.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder), icon: { _ in nil }, iconSource: ContextMenuActionItemIconSource(size: avatarSize, signal: peerAvatarCompleteImage(account: primary.0.account, peer: primary.1, size: avatarSize)), action: { _, f in
-@@ -7503,6 +7594,10 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7503,6 +7620,10 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
      public func togglePaneIsReordering(isReordering: Bool) {
          self.controllerNode.togglePaneIsReordering(isReordering: isReordering)
      }
@@ -21896,7 +22037,7 @@ index db6637da5cc38c958d886184f704d3809394be06..88e0a536aea9a1afaf2d8d1d4894713c
      items[.logout]!.append(PeerInfoScreenActionItem(id: ItemLogout, text: presentationData.strings.Settings_Logout, color: .destructive, alignment: .center, action: {
          interaction.openSettings(.logout)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
-index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..422911f83f2189a9b712614a7bcc51b7c38833a9 100644
+index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..7a9557a0b6b41c5d2e65e36ba32f31096d3a45e4 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
 @@ -13,54 +13,49 @@ import ComponentFlow
@@ -21982,7 +22123,7 @@ index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..422911f83f2189a9b712614a7bcc51b7
              gesture?.cancel()
 +            return
 +        }
-+        if let menu = XGramAccountPreview.make(context: self.context, accounts: accounts, id: id, sourceView: node.view, gesture: gesture, select: { [weak self] in
++        if let menu = XGramAccountPreview.make(accounts: accounts, id: id, sourceView: node.view, gesture: gesture, select: { [weak self] in
 +            self?.updateAccountSelection(.begin(id))
 +        }, logout: { [weak self] in
 +            self?.logoutAccount(id: id)
@@ -24014,7 +24155,7 @@ index c1d9806f7e04a458c033bb919111b10b3ec3c66c..a8cd8fe6e8037ea75d0280018f0808d1
                  guard let self else {
                      return
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
-index 83cf8fda967fea2e64dee609393222f0de26c953..1ee83911ff581e2292effb32a2f95fb5626cdfde 100644
+index 83cf8fda967fea2e64dee609393222f0de26c953..8d99253d8b4f2b33bb96a927b594abdeb796faac 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
 @@ -6,6 +6,7 @@ import TelegramCore
@@ -24067,7 +24208,7 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..1ee83911ff581e2292effb32a2f95fb5
 -        let accountContext = self.context.sharedContext.makeTempAccountContext(account: selectedAccount)
 -        let chatListController = accountContext.sharedContext.makeChatListController(context: accountContext, location: .chatList(groupId: EngineChatList.Group(.root)), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
 -        let items = settingsAccountMenuItems(context: accountContext, logout: { [weak self] in
-+        if let menu = XGramAccountPreview.make(context: self.context, accounts: accounts, id: id, sourceView: sourceView, gesture: gesture, select: { [weak self] in
++        if let menu = XGramAccountPreview.make(accounts: accounts, id: id, sourceView: sourceView, gesture: gesture, select: { [weak self] in
 +            self?.pageView?.beginAccountSelection(id: id)
 +        }, logout: { [weak self] in
              self?.logoutAccount(id: id)
@@ -24311,7 +24452,7 @@ index e7cec918b759ea3ea2b456e97a93cfd885c64b74..504ffd01d5f4ff74c22ac60fa311519a
          if !other.isEmpty {
              items.append(.separator)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
-index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..89447e09d69539ee5fcccba47dbe7a3fd0a06000 100644
+index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..050c0ff7b55500ebfa8df3c99422bb6207648951 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
 @@ -18,6 +18,7 @@ import ItemListPeerItem
@@ -24330,22 +24471,24 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..89447e09d69539ee5fcccba47dbe7a3f
          /// The bot apps' settings icons (today's `iconSignal`), loaded once per bot.
          private var botIcons: [EnginePeer.Id: UIImage] = [:]
          private var botIconDisposables: [EnginePeer.Id: Disposable] = [:]
-@@ -102,6 +104,14 @@ final class SettingsScreenComponent: Component {
+@@ -98,10 +100,16 @@ final class SettingsScreenComponent: Component {
+             self.addSubview(self.searchContentHost.view)
+             self.addSubview(self.searchBarHost.view)
+             self.core.pageContentView.insertSubview(self.sectionStackView, belowSubview: self.core.pocketView)
++            self.installAccountRangeSelection()
+             self.sectionStackView.onTap = { [weak self] id, _ in
                  guard let self, let action = self.rowActions[id] else {
                      return
                  }
-+                if case let .switchAccount(id) = action, var selected = self.selectedAccountIds {
-+                    if !selected.insert(id).inserted {
-+                        selected.remove(id)
-+                    }
-+                    self.selectedAccountIds = selected
++                if case let .switchAccount(id) = action, let selected = self.selectedAccountIds {
++                    self.selectedAccountIds = XGramAccountSelection.toggling(id, in: selected)
 +                    self.state?.updated(transition: .easeInOut(duration: 0.2))
 +                    return
 +                }
                  self.controller?.performRowAction(action)
              }
              // The header's Settings-only taps: the status line's copy menu, the emoji status (or star) opens the picker.
-@@ -120,6 +130,24 @@ final class SettingsScreenComponent: Component {
+@@ -120,6 +128,24 @@ final class SettingsScreenComponent: Component {
                      gesture?.cancel()
                      return
                  }
@@ -24370,10 +24513,35 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..89447e09d69539ee5fcccba47dbe7a3f
                  self.controller?.openAccountMenu(id: accountId, sourceView: extracted, gesture: gesture)
              }
          }
-@@ -130,6 +158,16 @@ final class SettingsScreenComponent: Component {
+@@ -130,6 +156,41 @@ final class SettingsScreenComponent: Component {
              }
          }
  
++        private func installAccountRangeSelection() {
++            XGramAccountSelection.install(on: self, pan: self.core.pageScroller.panGestureRecognizer, viewport: { [weak self] in
++                guard let self, !self.isEditing, self.controller?.search?.isActive != true else { return .zero }
++                return self.bounds.inset(by: self.core.pageScroller.accessibilityVisibleInsets)
++            }, rows: { [weak self] in
++                guard let self else { return [] }
++                let cards = self.sectionStackView.cards
++                return self.rowActions.compactMap { key, action in
++                    guard case let .switchAccount(id) = action,
++                          let card = cards.first(where: { $0.rowView(id: key) != nil }),
++                          let row = card.rowView(id: key) else { return nil }
++                    return (id, row)
++                }
++            }, selection: { [weak self] in
++                return self?.selectedAccountIds
++            }, scroll: { [weak self] delta in
++                guard let page = self?.core.pageScroller else { return }
++                page.setOffset(min(page.maxOffset, max(0.0, page.offset + delta)))
++            }, apply: { [weak self] selected in
++                guard let self, self.selectedAccountIds != nil else { return }
++                self.selectedAccountIds = selected
++                self.state?.updated(transition: selected == nil ? .easeInOut(duration: 0.2) : .immediate)
++            })
++        }
++
 +        func beginAccountSelection(id: AccountRecordId? = nil) {
 +            self.selectedAccountIds = id.map { Set([$0]) } ?? []
 +            self.state?.updated(transition: .easeInOut(duration: 0.2))
@@ -24387,7 +24555,7 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..89447e09d69539ee5fcccba47dbe7a3f
          /// Today's bot icon (`PeerInfoSettingsItems.swift:202-217`): the app's static settings icon, 30 pt, through
          /// `renderAttachAppIcon`; a bot without one has an empty icon.
          private func loadBotIcons(_ bots: [AttachMenuBot], context: AccountContext) {
-@@ -170,7 +208,7 @@ final class SettingsScreenComponent: Component {
+@@ -170,7 +231,7 @@ final class SettingsScreenComponent: Component {
                  return ""
              }
              var parts: [String] = []
@@ -24396,12 +24564,18 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..89447e09d69539ee5fcccba47dbe7a3f
                  parts.append(formatPhoneNumber(context: context, number: phone))
              }
              if let username = user.addressName, !username.isEmpty {
-@@ -278,14 +316,18 @@ final class SettingsScreenComponent: Component {
+@@ -278,14 +339,24 @@ final class SettingsScreenComponent: Component {
                  var contents = self.rowContents
                  self.loadBotIcons(data.globalSettings?.bots ?? [], context: component.context)
                  let logoutTitle = component.presentationData.strings.Settings_Context_Logout
 -                let rows = SettingsRowBuilder.build(sections: settingsSections(settingsFacts(data: data, context: component.context)), data: data, context: component.context, presentationData: component.presentationData, rowsContext: rowsContext, botIcons: self.botIcons, openFaq: { [weak self] anchor in
 +                var facts = settingsFacts(data: data, context: component.context)
++                if let selected = self.selectedAccountIds, !selected.isEmpty, let settings = data.globalSettings {
++                    var available = Set(settings.accountsAndPeers.map { $0.0.account.id })
++                    if data.peer != nil { available.insert(component.context.account.id) }
++                    let remaining = selected.intersection(available)
++                    self.selectedAccountIds = remaining.isEmpty ? nil : remaining
++                }
 +                if self.selectedAccountIds != nil, !facts.otherAccounts.contains(where: { $0.id == component.context.account.id.int64 }) {
 +                    facts.otherAccounts.insert(SettingsAccount(id: component.context.account.id.int64, unread: 0), at: 0)
 +                }
