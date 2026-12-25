@@ -7489,6 +7489,148 @@ index 0000000000000000000000000000000000000000..92f9b3701921bf4fc2bc9bd2f888c9ab
 +                "build-system/xgram/ArchiveMediaChecks.swift", "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=60)
+diff --git a/build-system/xgram/test_bot_deletion.py b/build-system/xgram/test_bot_deletion.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..169bf478416fbf89b85ef1f4a5b04abd4c61fe5a
+--- /dev/null
++++ b/build-system/xgram/test_bot_deletion.py
+@@ -0,0 +1,136 @@
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++CORE = MODULES / "TelegramCore/Sources"
++LIST = MODULES / "ChatListUI/Sources"
++V2 = MODULES / "TelegramUI/Components/ChatList/ChatListV2Screen/Sources"
++
++
++def read(path):
++    return path.read_text(encoding="utf-8")
++
++
++class BotDeletionTests(unittest.TestCase):
++    def test_both_chat_lists_wait_for_commit(self):
++        for path in (LIST / "ChatListController.swift", V2 / "ChatListV2ScreenActionFlows.swift"):
++            with self.subTest(path=path):
++                code = read(path)
++                self.assertIn("peer.xgramBlockBotOnDeletion", code)
++                self.assertIn("Боты будут заблокированы", code)
++                self.assertNotIn("requestUpdatePeerIsBlocked(peerId: peer.peerId", code)
++                calls = code.split(".engine.peers.removePeerChats(")
++                self.assertEqual(len(calls), 3)
++                for before, after in zip(calls, calls[1:]):
++                    self.assertGreater(before.rfind("value == .commit"), before.rfind("value == .undo"))
++                    self.assertIn("value == .undo", after)
++                self.assertIn("deleteGloballyIfPossible: true", calls[1].splitlines()[0])
++
++    def test_block_is_part_of_chat_deletion_only(self):
++        code = read(CORE / "State/CloudChatRemoveMessagesOperation.swift")
++        enqueue = code.split("func cloudChatAddRemoveChatOperation")[1].split("\n}")[0]
++        self.assertIn("xgramBlockBotOnDeletion", enqueue)
++        self.assertIn("blockBot: blockBot", enqueue)
++        record = read(CORE / "SyncCore/SyncCore_CloudChatRemoveMessagesOperation.swift")
++        self.assertIn('decodeInt32ForKey("bb", orElse: 0)', record)
++        self.assertIn('encodeInt32(self.blockBot ? 1 : 0, forKey: "bb")', record)
++        self.assertIn("!blockBot && deleteGloballyIfPossible", record)
++        code = read(CORE / "State/ManagedCloudChatRemoveMessagesOperations.swift")
++        remove = code.split("private func removeChat(")[1].split("\n}")[0]
++        self.assertEqual(code.count("Api.functions.contacts.block("), 1)
++        self.assertIn("operation.blockBot", remove)
++        self.assertIn("xgramBlockBotOnDeletion", remove)
++        self.assertIn("requestRetryingTransientErrorsEndingOnDefiniteAnswer", remove)
++        self.assertLess(remove.index("contacts.block("), remove.index("case .boolTrue?"))
++        self.assertLess(remove.index("case .boolTrue?"), remove.index("withUpdatedIsBlocked(true)"))
++        self.assertIn("then(requestClearHistory(", remove)
++
++    def test_hub_revalidates_per_account_before_deleting(self):
++        code = read(LIST / "XGramAccountHub.swift").split("func confirmDeleteSelected()")[1]
++        self.assertIn("Боты будут заблокированы", code)
++        confirmed = code.split("style: .destructive")[1]
++        self.assertIn("self.deletionMode(", confirmed)
++        self.assertIn("groupedPeerIds(", confirmed)
++        self.assertIn("self.accounts[accountId]", confirmed)
++        self.assertIn("owner.engine.peers.removePeerChats(", confirmed)
++        self.assertIn("deleteGloballyIfPossible: mode == .both", confirmed)
++
++    @unittest.skipUnless(sys.platform == "darwin", "Requires Swift")
++    def test_hub_policy_and_cross_account_selection(self):
++        peer = read(CORE / "TelegramEngine/Peers/Peer.swift")
++        hub = read(LIST / "XGramAccountHub.swift")
++        key = hub[hub.index("struct XGramAccountHubChatKey:"):].split("\n}")[0] + "\n}"
++        predicate = peer[peer.index("    var xgramBlockBotOnDeletion:"):].split("\n    }")[0] + "\n    }"
++        mode = hub[hub.index("    private enum DeletionMode"):hub.index("    @objc private func markSelectedRead")]
++        # Exercise the production predicates and grouping with two independent account records.
++        swift = """
++typealias AccountRecordId = Int
++enum Namespaces { enum Peer { static let CloudUser = 1 } }
++struct User {
++    enum Flag { case isSupport }
++    var id = EnginePeer.Id()
++    var botInfo: Int? = 1
++    var accessHash: Int? = 1
++    var isDeleted = false
++    var flags: [Flag] = []
++    var service = false
++}
++enum EnginePeer {
++    struct Id: Hashable { var namespace = 1; var value = 42 }
++    case user(User), group
++    var isService: Bool { if case let .user(user) = self { return user.service }; return false }
++""" + predicate + "\n}\n" + key + """
++\nstruct LimitsConfiguration {
++    static let timeIntervalForever = 100
++    var canRemoveIncomingMessagesInPrivateChats = false
++    var maxMessageRevokeIntervalInPrivateChats = 100
++    func with<T>(_ f: (Self) -> T) -> T { return f(self) }
++}
++struct Owner {
++    var isFrozen = false
++    var account: Self { self }
++    var peerId = EnginePeer.Id(value: 3)
++    var currentLimitsConfiguration = LimitsConfiguration()
++}
++struct Row {
++    var item: Self { self }
++    var renderedPeer: Self { self }
++    var peer: EnginePeer?
++}
++struct Hub {
++    var accounts = [1: Owner(), 2: Owner()]
++    var rows = [XGramAccountHubChatKey: Row]()
++""" + mode + """
++    mutating func check() {
++        let a = XGramAccountHubChatKey(accountId: 1, peerId: EnginePeer.Id())
++        let b = XGramAccountHubChatKey(accountId: 2, peerId: a.peerId)
++        rows[a] = Row(peer: .user(User()))
++        rows[b] = rows[a]
++        precondition(deletionMode(a) == .blockBot && deletionMode(b) == .blockBot)
++        let groups = XGramAccountHubChatKey.groupedPeerIds([a, b])
++        precondition(groups == [1: [a.peerId], 2: [b.peerId]])
++        accounts[2]?.isFrozen = true
++        precondition(deletionMode(a) == .blockBot && deletionMode(b) == nil)
++        for peer in [EnginePeer.group, .user(User(accessHash: nil)), .user(User(isDeleted: true)),
++                     .user(User(service: true)), .user(User(botInfo: nil))] {
++            rows[a] = Row(peer: peer)
++            precondition(deletionMode(a) == nil)
++        }
++        accounts[1]?.currentLimitsConfiguration.canRemoveIncomingMessagesInPrivateChats = true
++        precondition(deletionMode(a) == .both)
++        precondition(!EnginePeer.user(User(flags: [.isSupport])).xgramBlockBotOnDeletion)
++        accounts.removeValue(forKey: 1)
++        precondition(deletionMode(a) == nil)
++    }
++}
++var hub = Hub()
++hub.check()
++"""
++        with tempfile.TemporaryDirectory() as output:
++            main = Path(output) / "main.swift"
++            main.write_text(swift, encoding="utf-8")
++            subprocess.run(["xcrun", "swift", main], check=True, timeout=120)
 diff --git a/build-system/xgram/test_build_ipa.py b/build-system/xgram/test_build_ipa.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..e252a31e31d66eba33b69c39a0daa95f791a8393
@@ -8273,7 +8415,7 @@ index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..ec8744095720427706eb79a247b07ae5
                          switch search {
                          case .recentPeers:
 diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
-index 044aa75575c1c99de0ccec2c298fe2c91223b199..be5e4039378cc1e95cef07abc241c9bb7c72c2c8 100644
+index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d8e86d081 100644
 --- a/submodules/ChatListUI/Sources/ChatListController.swift
 +++ b/submodules/ChatListUI/Sources/ChatListController.swift
 @@ -101,6 +101,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
@@ -8405,6 +8547,59 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..be5e4039378cc1e95cef07abc241c9bb
          if let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View {
              if navigationBarView.storiesUnlocked {
                  self.shouldFixStorySubscriptionOrder = true
+@@ -5058,8 +5108,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+                     
+                     var havePrivateChats = false
+                     var haveNonPrivateChats = false
++                    var haveBots = false
+                     for peer in peers {
+                         if let peer {
++                            if peer.xgramBlockBotOnDeletion {
++                                haveBots = true
++                                haveNonPrivateChats = true
++                                continue
++                            }
+                             switch peer {
+                             case .user, .secretChat:
+                                 havePrivateChats = true
+@@ -5217,11 +5273,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+                         actions.append(AlertScreen.Action(title: self.presentationData.strings.Common_Cancel))
+                     }
+                     
++                    let strings = self.presentationData.strings
++                    var message = strings.ChatList_DeleteChatsAlert_Text(Int32(peerIds.count))
++                    if haveBots {
++                        message += strings.baseLanguageCode.hasPrefix("ru")
++                            ? "\n\nБоты будут заблокированы. Чаты с ними удалятся только у вас."
++                            : "\n\nBots will be blocked. Their chats will be deleted only for you."
++                    }
+                     let alertScreen = AlertScreen(
+                         context: self.context,
+                         configuration: AlertScreen.Configuration(actionAlignment: havePrivateChats ? .vertical : .default),
+-                        title: self.presentationData.strings.ChatList_DeleteChatsAlert_Title(Int32(peerIds.count)),
+-                        text: self.presentationData.strings.ChatList_DeleteChatsAlert_Text(Int32(peerIds.count)),
++                        title: strings.ChatList_DeleteChatsAlert_Title(Int32(peerIds.count)),
++                        text: message,
+                         actions: actions
+                     )
+                     self.present(alertScreen, in: .window(.root))
+@@ -5589,15 +5652,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+                     
+                     if canStop {
+                         actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.DialogList_DeleteBotConversationConfirmation, type: .destructive, action: {
+-                            if let strongSelf = self {
+-                                strongSelf.maybeAskForPeerChatRemoval(peer: peer, completion: { _ in
+-                                }, removed: {
+-                                    guard let strongSelf = self else {
+-                                        return
+-                                    }
+-                                    let _ = strongSelf.context.engine.privacy.requestUpdatePeerIsBlocked(peerId: peer.peerId, isBlocked: true).startStandalone()
+-                                })
+-                            }
++                            self?.maybeAskForPeerChatRemoval(peer: peer, completion: { _ in }, removed: {})
+                         }))
+                     }
+                     
 diff --git a/submodules/ChatListUI/Sources/ChatListControllerNode.swift b/submodules/ChatListUI/Sources/ChatListControllerNode.swift
 index 12600a573a581af84d8d10638f661155cbfc466b..bf0aad0fa0464e17463668a57baa21bc36b79dbc 100644
 --- a/submodules/ChatListUI/Sources/ChatListControllerNode.swift
@@ -8589,10 +8784,10 @@ index ab60a3b2be1443a836aa864ec0ac8539e939a530..82f759bf415ddd21b53fe7611cdd91cc
      // The rows' unread counters are on screen while the list is in a window: a screen pushed over it, another tab or a
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..8c8fba07fdae12b682a4d7fdcae24ef7b7a6c701
+index 0000000000000000000000000000000000000000..eb47b04e628ed292662081fdde291b2d3ef2112b
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1199 @@
+@@ -0,0 +1,1244 @@
 +import AccountContext
 +import AsyncDisplayKit
 +import ChatListFilterTabContainerNode
@@ -9732,14 +9927,25 @@ index 0000000000000000000000000000000000000000..8c8fba07fdae12b682a4d7fdcae24ef7
 +        return true
 +    }
 +
-+    private func canDeleteForBoth(_ key: XGramAccountHubChatKey) -> Bool {
++    private enum DeletionMode {
++        case both
++        case blockBot
++    }
++
++    private func deletionMode(_ key: XGramAccountHubChatKey) -> DeletionMode? {
 +        guard let owner = self.accounts[key.accountId], !owner.isFrozen, key.peerId != owner.account.peerId,
 +              let row = self.rows[key], let peer = row.item.renderedPeer.peer, case let .user(user) = peer,
-+              !peer.isService, !user.isDeleted, user.accessHash != nil, user.botInfo == nil || user.flags.contains(.isSupport) else {
-+            return false
++              !peer.isService, !user.isDeleted, user.accessHash != nil else {
++            return nil
++        }
++        if peer.xgramBlockBotOnDeletion {
++            return .blockBot
 +        }
 +        let limits = owner.currentLimitsConfiguration.with { $0 }
-+        return limits.canRemoveIncomingMessagesInPrivateChats && limits.maxMessageRevokeIntervalInPrivateChats == LimitsConfiguration.timeIntervalForever
++        guard limits.canRemoveIncomingMessagesInPrivateChats && limits.maxMessageRevokeIntervalInPrivateChats == LimitsConfiguration.timeIntervalForever else {
++            return nil
++        }
++        return .both
 +    }
 +
 +    @objc private func markSelectedRead() {
@@ -9762,29 +9968,63 @@ index 0000000000000000000000000000000000000000..8c8fba07fdae12b682a4d7fdcae24ef7
 +    }
 +
 +    @objc private func confirmDeleteSelected() {
-+        let eligible = self.selection.filter(self.canDeleteForBoth)
++        var bots = Set<XGramAccountHubChatKey>()
++        var chats = Set<XGramAccountHubChatKey>()
++        for key in self.selection {
++            switch self.deletionMode(key) {
++            case .blockBot?: bots.insert(key)
++            case .both?: chats.insert(key)
++            case nil: break
++            }
++        }
++        let count = bots.count + chats.count
 +        let strings = self.currentPresentationData.strings
-+        if eligible.isEmpty {
++        if count == 0 {
 +            let alert = UIAlertController(title: strings.ChatList_DeleteChat, message: self.text("Telegram does not allow deleting the selected chats for both sides.", "Telegram не разрешает удалить выбранные чаты у обеих сторон."), preferredStyle: .alert)
 +            alert.addAction(UIAlertAction(title: strings.Common_OK, style: .cancel))
 +            self.present(alert, animated: true)
 +            return
 +        }
 +
-+        let message = self.text(
-+            "Delete \(eligible.count) of \(self.selection.count) selected chats for both sides?",
-+            "Удалить у обеих сторон \(eligible.count) из \(self.selection.count) выбранных чатов?"
-+        )
++        let message: String
++        let action: String
++        if bots.isEmpty {
++            message = self.text(
++                "Delete \(count) of \(self.selection.count) selected chats for both sides?",
++                "Удалить у обеих сторон \(count) из \(self.selection.count) выбранных чатов?"
++            )
++            action = self.text("Delete for both", "Удалить у обоих")
++        } else if self.selection.count == 1 {
++            message = self.text(
++                "Delete this chat only for you and block the bot?",
++                "Удалить чат только у вас и заблокировать бота?"
++            )
++            action = self.text("Delete and Block", "Удалить и заблокировать")
++        } else if chats.isEmpty {
++            message = self.text(
++                "Delete \(count) of \(self.selection.count) selected chats only for you? Bots will be blocked.",
++                "Удалить у вас \(count) из \(self.selection.count) выбранных чатов? Боты будут заблокированы."
++            )
++            action = self.text("Delete and Block", "Удалить и заблокировать")
++        } else {
++            message = self.text(
++                "Delete \(count) of \(self.selection.count) selected chats? Bots will be blocked and their chats deleted only for you. Other eligible chats will be deleted for both sides.",
++                "Удалить \(count) из \(self.selection.count) выбранных чатов? Боты будут заблокированы, чаты с ними удалятся только у вас. Остальные доступные чаты удалятся у обоих."
++            )
++            action = strings.Common_Delete
++        }
 +        let alert = UIAlertController(title: strings.ChatList_DeleteChat, message: message, preferredStyle: .alert)
 +        alert.addAction(UIAlertAction(title: strings.Common_Cancel, style: .cancel))
-+        alert.addAction(UIAlertAction(title: self.text("Delete for both", "Удалить у обоих"), style: .destructive, handler: { [weak self] _ in
++        alert.addAction(UIAlertAction(title: action, style: .destructive, handler: { [weak self] _ in
 +            guard let self else {
 +                return
 +            }
-+            let current = eligible.filter(self.canDeleteForBoth)
-+            for (accountId, peerIds) in XGramAccountHubChatKey.groupedPeerIds(current) {
-+                if let owner = self.accounts[accountId] {
-+                    let _ = owner.engine.peers.removePeerChats(peerIds: peerIds.sorted(), deleteGloballyIfPossible: true).startStandalone()
++            for (keys, mode) in [(bots, DeletionMode.blockBot), (chats, DeletionMode.both)] {
++                let current = keys.filter { self.deletionMode($0) == mode }
++                for (accountId, peerIds) in XGramAccountHubChatKey.groupedPeerIds(current) {
++                    if let owner = self.accounts[accountId] {
++                        let _ = owner.engine.peers.removePeerChats(peerIds: peerIds.sorted(), deleteGloballyIfPossible: mode == .both).startStandalone()
++                    }
 +                }
 +            }
 +            self.toggleSelection()
@@ -16407,6 +16647,27 @@ index f99d09bd94c777e9f230ff1f3f83a3293cadd9f2..38dc0b4f40f4c31c783ae97a8404e4ee
          stateManager.addUpdates(result)
          stateManager.addUpdateGroups([.ensurePeerHasLocalState(id: messages[0].id.peerId)])
          
+diff --git a/submodules/TelegramCore/Sources/State/CloudChatRemoveMessagesOperation.swift b/submodules/TelegramCore/Sources/State/CloudChatRemoveMessagesOperation.swift
+index acf9a30261493dbd8e032280bdaa7c8404fc13d6..491714c576533acc3705e8ac4e60cb51a09720b8 100644
+--- a/submodules/TelegramCore/Sources/State/CloudChatRemoveMessagesOperation.swift
++++ b/submodules/TelegramCore/Sources/State/CloudChatRemoveMessagesOperation.swift
+@@ -5,7 +5,15 @@ func cloudChatAddRemoveMessagesOperation(transaction: Transaction, peerId: PeerI
+ }
+ 
+ func cloudChatAddRemoveChatOperation(transaction: Transaction, peerId: PeerId, reportChatSpam: Bool, deleteGloballyIfPossible: Bool) {
+-    transaction.operationLogAddEntry(peerId: peerId, tag: OperationLogTags.CloudChatRemoveMessages, tagLocalIndex: .automatic, tagMergedIndex: .automatic, contents: CloudChatRemoveChatOperation(peerId: peerId, reportChatSpam: reportChatSpam, deleteGloballyIfPossible: deleteGloballyIfPossible, topMessageId: transaction.getTopPeerMessageId(peerId: peerId, namespace: Namespaces.Message.Cloud)))
++    let blockBot = (transaction.getPeer(peerId) as? TelegramUser).map { EnginePeer.user($0).xgramBlockBotOnDeletion } ?? false
++    let operation = CloudChatRemoveChatOperation(
++        peerId: peerId,
++        reportChatSpam: reportChatSpam,
++        deleteGloballyIfPossible: deleteGloballyIfPossible,
++        topMessageId: transaction.getTopPeerMessageId(peerId: peerId, namespace: Namespaces.Message.Cloud),
++        blockBot: blockBot
++    )
++    transaction.operationLogAddEntry(peerId: peerId, tag: OperationLogTags.CloudChatRemoveMessages, tagLocalIndex: .automatic, tagMergedIndex: .automatic, contents: operation)
+ }
+ 
+ func cloudChatAddClearHistoryOperation(transaction: Transaction, peerId: PeerId, threadId: Int64?, explicitTopMessageId: MessageId?, minTimestamp: Int32?, maxTimestamp: Int32?, type: CloudChatClearHistoryType) {
 diff --git a/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift b/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
 index 7256668bf953823b2c324642f04290174fbf3825..2a2905e9a7144db5784513eba3a89604087dd017 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
@@ -16540,6 +16801,48 @@ index 580977cf6a089d6722c243d0b87e838038fe9a7c..807a92133449439b934441fd687102cf
                              transaction.updateMessage(message.id, update: { currentMessage in
                                  var storeForwardInfo: StoreMessageForwardInfo?
                                  if let forwardInfo = currentMessage.forwardInfo {
+diff --git a/submodules/TelegramCore/Sources/State/ManagedCloudChatRemoveMessagesOperations.swift b/submodules/TelegramCore/Sources/State/ManagedCloudChatRemoveMessagesOperations.swift
+index 3e70887e031aba37795430acf34d631dec3ab5ef..a012fc0fdbaf28689c95969c894a0b53902039dc 100644
+--- a/submodules/TelegramCore/Sources/State/ManagedCloudChatRemoveMessagesOperations.swift
++++ b/submodules/TelegramCore/Sources/State/ManagedCloudChatRemoveMessagesOperations.swift
+@@ -363,6 +363,27 @@ private func removeChat(transaction: Transaction, postbox: Postbox, network: Net
+         })
+     } else if peer.id.namespace == Namespaces.Peer.CloudUser {
+         if let inputPeer = apiInputPeer(peer) {
++            // Keep the block in the same account's outbox. A transient failure must leave
++            // the deletion pending so it can resume after reconnecting.
++            let blockSignal: Signal<Void, NoError>
++            if operation.blockBot && EnginePeer(peer).xgramBlockBotOnDeletion {
++                blockSignal = requestRetryingTransientErrorsEndingOnDefiniteAnswer(
++                    network.request(Api.functions.contacts.block(flags: 0, id: inputPeer)),
++                    once: once, logTag: "CloudChatRemoveMessages", describe: { "contacts.block" }
++                )
++                |> mapToSignal { result -> Signal<Void, NoError> in
++                    guard case .boolTrue? = result else {
++                        return .complete()
++                    }
++                    return postbox.transaction { transaction -> Void in
++                        transaction.updatePeerCachedData(peerIds: Set([peer.id]), update: { _, current in
++                            return ((current as? CachedUserData) ?? CachedUserData()).withUpdatedIsBlocked(true)
++                        })
++                    }
++                }
++            } else {
++                blockSignal = .complete()
++            }
+             let reportSignal: Signal<Void, NoError>
+             if let inputPeer = apiInputPeer(peer), operation.reportChatSpam {
+                 reportSignal = requestRetryingTransientErrors(network.request(Api.functions.messages.reportSpam(peer: inputPeer)), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.reportSpam" })
+@@ -375,7 +396,8 @@ private func removeChat(transaction: Transaction, postbox: Postbox, network: Net
+             } else {
+                 reportSignal = .complete()
+             }
+-            return requestClearHistory(postbox: postbox, network: network, stateManager: stateManager, inputPeer: inputPeer, maxId: operation.topMessageId?.id ?? Int32.max - 1, justClear: false, minTimestamp: nil, maxTimestamp: nil, type: operation.deleteGloballyIfPossible ? .forEveryone : .forLocalPeer, once: once)
++            return blockSignal
++            |> then(requestClearHistory(postbox: postbox, network: network, stateManager: stateManager, inputPeer: inputPeer, maxId: operation.topMessageId?.id ?? Int32.max - 1, justClear: false, minTimestamp: nil, maxTimestamp: nil, type: operation.deleteGloballyIfPossible ? .forEveryone : .forLocalPeer, once: once))
+             |> then(reportSignal)
+             |> then(postbox.transaction { transaction -> Void in
+                 _internal_clearHistory(transaction: transaction, mediaBox: postbox.mediaBox, peerId: peer.id, threadId: nil, namespaces: .not(Namespaces.Message.allNonRegular))
 diff --git a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift b/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
 index e8e08874bb16f409fa0ab474b127f76726745a98..e535c43cc90d8f2e0e64f3ed4002fc81da595c26 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
@@ -16747,6 +17050,42 @@ index dba5b155c850e249ff9ee62ebc01357bbddbb9fc..be0135eeb1925422d1694ad02e268db0
      }
  
      /// The replay's result: the final state and the events that the operations and `finalize` collected. Built last,
+diff --git a/submodules/TelegramCore/Sources/SyncCore/SyncCore_CloudChatRemoveMessagesOperation.swift b/submodules/TelegramCore/Sources/SyncCore/SyncCore_CloudChatRemoveMessagesOperation.swift
+index 41e23ccdcfda984f01ff30722b6fab84e4d44a9e..409c3ee7aed84debd61971aa68c9934dc54943dd 100644
+--- a/submodules/TelegramCore/Sources/SyncCore/SyncCore_CloudChatRemoveMessagesOperation.swift
++++ b/submodules/TelegramCore/Sources/SyncCore/SyncCore_CloudChatRemoveMessagesOperation.swift
+@@ -56,18 +56,21 @@ public final class CloudChatRemoveChatOperation: PostboxCoding {
+     public let peerId: PeerId
+     public let reportChatSpam: Bool
+     public let deleteGloballyIfPossible: Bool
++    public let blockBot: Bool
+     public let topMessageId: MessageId?
+     
+-    public init(peerId: PeerId, reportChatSpam: Bool, deleteGloballyIfPossible: Bool, topMessageId: MessageId?) {
++    public init(peerId: PeerId, reportChatSpam: Bool, deleteGloballyIfPossible: Bool, topMessageId: MessageId?, blockBot: Bool = false) {
+         self.peerId = peerId
+         self.reportChatSpam = reportChatSpam
+-        self.deleteGloballyIfPossible = deleteGloballyIfPossible
++        self.blockBot = blockBot
++        self.deleteGloballyIfPossible = !blockBot && deleteGloballyIfPossible
+         self.topMessageId = topMessageId
+     }
+     
+     public init(decoder: PostboxDecoder) {
+         self.peerId = PeerId(decoder.decodeInt64ForKey("p", orElse: 0))
+         self.reportChatSpam = decoder.decodeInt32ForKey("r", orElse: 0) != 0
++        self.blockBot = decoder.decodeInt32ForKey("bb", orElse: 0) != 0
+         self.deleteGloballyIfPossible = decoder.decodeInt32ForKey("deleteGloballyIfPossible", orElse: 0) != 0
+         if let messageIdPeerId = decoder.decodeOptionalInt64ForKey("m.p"), let messageIdNamespace = decoder.decodeOptionalInt32ForKey("m.n"), let messageIdId = decoder.decodeOptionalInt32ForKey("m.i") {
+             self.topMessageId = MessageId(peerId: PeerId(messageIdPeerId), namespace: messageIdNamespace, id: messageIdId)
+@@ -79,6 +82,7 @@ public final class CloudChatRemoveChatOperation: PostboxCoding {
+     public func encode(_ encoder: PostboxEncoder) {
+         encoder.encodeInt64(self.peerId.toInt64(), forKey: "p")
+         encoder.encodeInt32(self.reportChatSpam ? 1 : 0, forKey: "r")
++        encoder.encodeInt32(self.blockBot ? 1 : 0, forKey: "bb")
+         encoder.encodeInt32(self.deleteGloballyIfPossible ? 1 : 0, forKey: "deleteGloballyIfPossible")
+         if let topMessageId = self.topMessageId {
+             encoder.encodeInt64(topMessageId.peerId.toInt64(), forKey: "m.p")
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
 index 9a03eaba5a64f286c3a8d756485ff153b16c22fd..85917edf96742588094cd6f3b083131c5373bafd 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
@@ -17300,10 +17639,10 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..254856db8664001f21eb8233564d68a8
          self.impl.with { impl in
              impl.updateStarGiftAddedToProfile(reference: reference, added: added)
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift
-index 066bb84392a0d4870fd90d6da5a535841a0c48ee..3db86df7602f56872772cc98dc425f1c7805385c 100644
+index 066bb84392a0d4870fd90d6da5a535841a0c48ee..f49228c8e590609cdd0eb18dade5841015bdd7cc 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift
-@@ -522,6 +522,15 @@ public extension EnginePeer {
+@@ -522,6 +522,22 @@ public extension EnginePeer {
          return self._asPeer().isSubscription
      }
  
@@ -17314,6 +17653,13 @@ index 066bb84392a0d4870fd90d6da5a535841a0c48ee..3db86df7602f56872772cc98dc425f1c
 +            return false
 +        }
 +        return user.flags.contains(.mutualContact)
++    }
++
++    var xgramBlockBotOnDeletion: Bool {
++        guard case let .user(user) = self, user.id.namespace == Namespaces.Peer.CloudUser else {
++            return false
++        }
++        return user.botInfo != nil && !user.flags.contains(.isSupport) && !user.isDeleted && !self.isService
 +    }
 +
      var isService: Bool {
@@ -19407,6 +19753,63 @@ index 2166c0811bda26dcd63a5a55b8b06ac62fe103aa..13de7d39f63134ba879375c388cb09e3
          // A pending delete is sent the moment the user opens a chat, switches tab or pops the screen (CLC:2728-2736).
          self.dismissAllUndoControllers()
          self.lifecycle.featuredFiltersDisposable.set(nil)
+diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenActionFlows.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenActionFlows.swift
+index 943e4cb5fae5a60a8686583b73015502051992a1..29afe625a8f4ba59b645e666f6b4b3309d708433 100644
+--- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenActionFlows.swift
++++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenActionFlows.swift
+@@ -218,8 +218,14 @@ extension ChatListV2Screen {
+                     
+                     var havePrivateChats = false
+                     var haveNonPrivateChats = false
++                    var haveBots = false
+                     for peer in peers {
+                         if let peer {
++                            if peer.xgramBlockBotOnDeletion {
++                                haveBots = true
++                                haveNonPrivateChats = true
++                                continue
++                            }
+                             switch peer {
+                             case .user, .secretChat:
+                                 havePrivateChats = true
+@@ -377,11 +383,18 @@ extension ChatListV2Screen {
+                         actions.append(AlertScreen.Action(title: self.presentationData.strings.Common_Cancel))
+                     }
+                     
++                    let strings = self.presentationData.strings
++                    var message = strings.ChatList_DeleteChatsAlert_Text(Int32(peerIds.count))
++                    if haveBots {
++                        message += strings.baseLanguageCode.hasPrefix("ru")
++                            ? "\n\nБоты будут заблокированы. Чаты с ними удалятся только у вас."
++                            : "\n\nBots will be blocked. Their chats will be deleted only for you."
++                    }
+                     let alertScreen = AlertScreen(
+                         context: self.context,
+                         configuration: AlertScreen.Configuration(actionAlignment: havePrivateChats ? .vertical : .default),
+-                        title: self.presentationData.strings.ChatList_DeleteChatsAlert_Title(Int32(peerIds.count)),
+-                        text: self.presentationData.strings.ChatList_DeleteChatsAlert_Text(Int32(peerIds.count)),
++                        title: strings.ChatList_DeleteChatsAlert_Title(Int32(peerIds.count)),
++                        text: message,
+                         actions: actions
+                     )
+                     self.present(alertScreen, in: .window(.root))
+@@ -749,15 +762,7 @@ extension ChatListV2Screen {
+                     
+                     if canStop {
+                         actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.DialogList_DeleteBotConversationConfirmation, type: .destructive, action: {
+-                            if let strongSelf = self {
+-                                strongSelf.maybeAskForPeerChatRemoval(peer: peer, completion: { _ in
+-                                }, removed: {
+-                                    guard let strongSelf = self else {
+-                                        return
+-                                    }
+-                                    let _ = strongSelf.context.engine.privacy.requestUpdatePeerIsBlocked(peerId: peer.peerId, isBlocked: true).startStandalone()
+-                                })
+-                            }
++                            self?.maybeAskForPeerChatRemoval(peer: peer, completion: { _ in }, removed: {})
+                         }))
+                     }
+                     
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift
 index 6f76a9ca897126f5a9f22f9ab7979550572cd949..a0e07ed6786b5356a8fb4269eba9ce103bac3ba9 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift
