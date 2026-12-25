@@ -762,8 +762,8 @@ void BuildCrypto(SectionBuilder &builder) {
 		},
 	});
 	builder.addDividerText(rpl::single(XGram::FeatureText(
-		u"When enabled, XGram requests USD quotes from Coinbase once a minute."_q,
-		u"Если включить курс, XGram будет раз в минуту запрашивать цены в долларах у Coinbase."_q)));
+		u"XGram updates USD prices from CoinMarketCap every 3 minutes. An asterisk marks the last known price."_q,
+		u"XGram обновляет курсы в долларах по данным CoinMarketCap каждые 3 минуты. Звёздочкой отмечена последняя известная цена."_q)));
 }
 
 const auto kMeta = BuildHelper({
