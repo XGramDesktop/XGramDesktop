@@ -15,9 +15,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "history/view/history_view_chat_preview.h"
 #include "history/history.h"
+#include "main/main_account.h"
+#include "main/main_session.h"
 #include "mainwidget.h"
 #include "menu/menu_mark_as_read.h"
 #include "ui/widgets/popup_menu.h"
+#include "window/window_controller.h"
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 
@@ -30,6 +33,38 @@ constexpr auto kChatPreviewDelay = crl::time(1000);
 	const auto peer = key.peer();
 	const auto channel = peer ? peer->asChannel() : nullptr;
 	return channel && channel->isCommunity();
+}
+
+void OpenFromPreview(
+		not_null<SessionController*> controller,
+		not_null<Data::Thread*> thread,
+		HistoryView::ChatPreviewAction action) {
+	const auto weak = base::make_weak(thread);
+	const auto open = [=](not_null<SessionController*> target) {
+		const auto current = weak.get();
+		if (!current || &current->session() != &target->session()) {
+			return;
+		}
+		if (action.openInfo) {
+			target->showPeerInfo(current);
+		} else if (const auto item = current->owner().message(action.openItemId)) {
+			target->showMessage(item);
+		} else {
+			target->showThread(current);
+		}
+	};
+	if (&thread->session() == &controller->session()) {
+		open(controller);
+		return;
+	}
+	crl::on_main(controller, [=] {
+		if (const auto current = weak.get()) {
+			controller->window().invokeForSessionController(
+				&current->session().account(),
+				current->peer(),
+				open);
+		}
+	});
 }
 
 } // namespace
@@ -71,6 +106,12 @@ bool ChatPreviewManager::show(
 		return false;
 	}
 	_menu = std::move(preview.menu);
+	const auto session = &row.key.entry()->session();
+	if (session != &_controller->session()) {
+		session->account().sessionChanges() | rpl::on_next([=] {
+			_menu = nullptr;
+		}, _menu->lifetime());
+	}
 	const auto weakMenu = base::make_weak(_menu.get());
 	const auto weakThread = base::make_weak(row.key.entry()->asThread());
 	const auto weakController = base::make_weak(_controller);
@@ -79,8 +120,6 @@ bool ChatPreviewManager::show(
 	) | rpl::on_next([=](HistoryView::ChatPreviewAction action) {
 		if (const auto controller = weakController.get()) {
 			if (const auto thread = weakThread.get()) {
-				const auto itemId = action.openItemId;
-				const auto owner = &thread->owner();
 				if (action.cancel) {
 				} else if (action.markRead) {
 					MarkAsReadMenu::MarkAsReadThread(thread);
@@ -90,12 +129,8 @@ bool ChatPreviewManager::show(
 							history,
 							true);
 					}
-				} else if (action.openInfo) {
-					controller->showPeerInfo(thread);
-				} else if (const auto item = owner->message(itemId)) {
-					controller->showMessage(item);
 				} else {
-					controller->showThread(thread);
+					OpenFromPreview(controller, thread, action);
 				}
 			}
 		}

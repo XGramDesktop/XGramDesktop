@@ -293,7 +293,9 @@ protected:
 				continue;
 			}
 			const auto &rowStyle = Dialogs::Row::ComputeSt(row->entry(), FilterId());
-			const auto active = (i == _hovered);
+			const auto active = _preview
+				? (*_preview == entry.key())
+				: (i == _hovered);
 			const auto background = active ? st::dialogsBgOver : st::dialogsBg;
 			p.fillRect(0, entry.top, width(), entry.height, background);
 			p.save();
@@ -329,9 +331,24 @@ protected:
 		if (event->button() != Qt::LeftButton) {
 			return;
 		}
-		_pressed = indexAt(event->pos().y());
-		_selectionPress = selecting() || (event->modifiers() & Qt::ShiftModifier);
 		event->accept();
+		const auto index = indexAt(event->pos().y());
+		if (event->modifiers() & Qt::AltModifier) {
+			_pressed = -1;
+			_selectionPress = false;
+			if (const auto history = historyAt(index)) {
+				const auto key = _rows[index].key();
+				_controller->showChatPreview(
+					{ history, FullMsgId() },
+					crl::guard(this, [=](bool shown) {
+						_preview = shown ? std::optional(key) : std::nullopt;
+						update();
+					}));
+			}
+			return;
+		}
+		_pressed = index;
+		_selectionPress = selecting() || (event->modifiers() & Qt::ShiftModifier);
 	}
 
 	void mouseMoveEvent(QMouseEvent *event) override {
@@ -596,6 +613,7 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	std::unordered_map<History*, int> _indices;
 	Dialogs::Selection _selection;
+	std::optional<HubKey> _preview;
 	int _pressed = -1;
 	bool _selectionPress = false;
 	int _hovered = -1;

@@ -3044,9 +3044,15 @@ void InnerWidget::mousePressEvent(QMouseEvent *e) {
 	_pressedChatTypeFilter = _selectedChatTypeFilter;
 
 	const auto alt = (e->modifiers() & Qt::AltModifier);
-	if (!_selectionPress && alt && showChatPreview()) {
-		return;
-	} else if (!_selectionPress && !alt && isUserpicPress()) {
+	if (alt) {
+		if (showChatPreview()) {
+			return;
+		}
+		if (_selectionPress) {
+			mousePressReleased(e->globalPos(), Qt::NoButton, Qt::NoModifier);
+			return;
+		}
+	} else if (!_selectionPress && isUserpicPress()) {
 		scheduleChatPreview(e->globalPos());
 	}
 
