@@ -1,8 +1,8 @@
-name: XGram 7.5.4 Windows x64
+name: XGram 7.5.4 experimental Windows x64
 
 on:
   push:
-    branches: [build/xgram-7.5.4-win64]
+    branches: [experimental/xgram-7.5.4]
 
 permissions:
   contents: read
@@ -152,10 +152,16 @@ jobs:
           'RUSTUP_TOOLCHAIN=1.96.1' >> $env:GITHUB_ENV
       - name: Configure XGram
         shell: cmd
+        env:
+          XGRAM_BUILD_API_ID: ${{ secrets.XGRAM_DESKTOP_CMC_20261226_API_ID }}
+          XGRAM_BUILD_API_HASH: ${{ secrets.XGRAM_DESKTOP_CMC_20261226_API_HASH }}
         run: |
+          @echo off
+          if not defined XGRAM_BUILD_API_ID exit /b 1
+          if not defined XGRAM_BUILD_API_HASH exit /b 1
           call src\.github\scripts\xgram-msvc.cmd || exit /b 1
           set "PATH=%CD%\ThirdParty\python\Scripts;%CD%\ThirdParty\NuGet;%CD%\ThirdParty\msys64\ucrt64\bin;%PATH%"
-          cmake -S src -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT:STRING= -DTDESKTOP_API_TEST=ON -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON -DDESKTOP_APP_ENABLE_LTO=OFF
+          cmake -S src -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT:STRING= -DTDESKTOP_API_TEST=OFF "-DTDESKTOP_API_ID:STRING=%XGRAM_BUILD_API_ID%" "-DTDESKTOP_API_HASH:STRING=%XGRAM_BUILD_API_HASH%" -DDESKTOP_APP_DISABLE_AUTOUPDATE=ON -DDESKTOP_APP_DISABLE_CRASH_REPORTS=ON -DDESKTOP_APP_ENABLE_LTO=OFF
       - name: Compile the client
         shell: cmd
         run: |
@@ -165,19 +171,47 @@ jobs:
           cmake --build out --target Telegram --parallel 4 -- -k 0
       - name: Verify the Windows executable
         shell: pwsh
+        env:
+          XGRAM_BUILD_API_ID: ${{ secrets.XGRAM_DESKTOP_CMC_20261226_API_ID }}
+          XGRAM_BUILD_API_HASH: ${{ secrets.XGRAM_DESKTOP_CMC_20261226_API_HASH }}
         run: |
+          $cache = Get-Content -LiteralPath 'out/CMakeCache.txt'
+          if ("TDESKTOP_API_ID:STRING=$env:XGRAM_BUILD_API_ID" -notin $cache -or "TDESKTOP_API_HASH:STRING=$env:XGRAM_BUILD_API_HASH" -notin $cache -or 'TDESKTOP_API_TEST:BOOL=OFF' -notin $cache) { throw 'Incorrect API configuration' }
           $file = Get-Item -LiteralPath 'out/XGram.exe'
           $file.VersionInfo | Format-List FileVersion,ProductName
           if ($file.Length -lt 20MB) { throw 'Unexpected executable size' }
           if ($file.VersionInfo.FileVersion -notmatch '7[.,] *5[.,] *4') { throw 'Unexpected file version' }
           $helper = Get-Item -LiteralPath 'out/modules/x64/TelegramWidgetHelper.exe'
           Get-FileHash $file.FullName, $helper.FullName -Algorithm SHA256 | Format-List
+      - name: Encrypt the personal portable package
+        shell: pwsh
+        env:
+          XGRAM_PACKAGE_KEY: ${{ secrets.XGRAM_DESKTOP_CMC_20261226_PACKAGE_KEY }}
+        run: |
+          if (-not $env:XGRAM_PACKAGE_KEY) { throw 'Missing package key' }
+          New-Item -ItemType Directory -Path 'personal/modules/x64/d3d' -Force | Out-Null
+          Copy-Item -LiteralPath 'out/XGram.exe' -Destination 'personal/XGram.exe'
+          Copy-Item -LiteralPath 'out/modules/x64/TelegramWidgetHelper.exe' -Destination 'personal/modules/x64/TelegramWidgetHelper.exe'
+          Copy-Item -LiteralPath 'out/modules/x64/d3d/d3dcompiler_47.dll' -Destination 'personal/modules/x64/d3d/d3dcompiler_47.dll'
+          New-Item -ItemType File -Path 'personal/TelegramForcePortable' | Out-Null
+          Compress-Archive -Path 'personal/*' -DestinationPath 'XGram-7.5.4-personal.zip' -CompressionLevel Optimal
+          $key = [Convert]::FromBase64String($env:XGRAM_PACKAGE_KEY)
+          $nonce = [Security.Cryptography.RandomNumberGenerator]::GetBytes(12)
+          $plaintext = [IO.File]::ReadAllBytes((Resolve-Path 'XGram-7.5.4-personal.zip'))
+          $ciphertext = [byte[]]::new($plaintext.Length)
+          $tag = [byte[]]::new(16)
+          $aes = [Security.Cryptography.AesGcm]::new($key, 16)
+          try { $aes.Encrypt($nonce, $plaintext, $ciphertext, $tag) } finally { $aes.Dispose() }
+          $stream = [IO.File]::Create((Join-Path $PWD 'XGram-7.5.4-personal.enc'))
+          try {
+            $stream.Write($nonce, 0, $nonce.Length)
+            $stream.Write($tag, 0, $tag.Length)
+            $stream.Write($ciphertext, 0, $ciphertext.Length)
+          } finally { $stream.Dispose() }
       - uses: actions/upload-artifact@v6
         with:
-          name: XGram-7.5.4-win64-test-only
-          path: |
-            out/XGram.exe
-            out/modules/x64/TelegramWidgetHelper.exe
-            out/modules/x64/d3d/d3dcompiler_47.dll
+          name: XGram-7.5.4-win64-personal-encrypted
+          path: XGram-7.5.4-personal.enc
+          compression-level: 0
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
