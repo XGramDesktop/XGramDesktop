@@ -30,6 +30,8 @@ namespace {
 
 constexpr auto kRefreshSeconds = 3 * 60;
 constexpr auto kMaxAgeSeconds = 15 * 60;
+constexpr auto kRequestTimeoutMs = 15 * 1000;
+constexpr auto kMaxBackoff = 6;
 
 struct Coin {
 	int id;
@@ -67,6 +69,13 @@ struct Quote {
 	double price = 0.;
 	qint64 updated = 0;
 	bool stale = false;
+
+	[[nodiscard]] bool valid(qint64 now) const {
+		return std::isfinite(price)
+			&& price > 0.
+			&& updated > now - kMaxAgeSeconds
+			&& updated <= now + kRefreshSeconds;
+	}
 };
 
 [[nodiscard]] QNetworkRequest QuoteRequest(const QByteArray &key) {
@@ -80,7 +89,8 @@ struct Quote {
 			prefix,
 			ids.join(u','));
 	auto request = QNetworkRequest(QUrl(url));
-	request.setTransferTimeout(10000);
+	request.setTransferTimeout(kRequestTimeoutMs);
+	request.setRawHeader("Accept", "application/json");
 	request.setAttribute(
 		QNetworkRequest::RedirectPolicyAttribute,
 		QNetworkRequest::SameOriginRedirectPolicy);
@@ -112,19 +122,15 @@ struct Quote {
 		for (const auto &value : quotes) {
 			const auto quote = value.toObject();
 			const auto price = quote.value(u"price"_q).toDouble();
-			if (quote.value(u"symbol"_q).toString() != u"USD"_q
-				|| !std::isfinite(price)
-				|| price <= 0.) {
+			if (quote.value(u"symbol"_q).toString() != u"USD"_q) {
 				continue;
 			}
 			const auto time = QDateTime::fromString(
 				quote.value(u"last_updated"_q).toString(),
 				Qt::ISODateWithMs);
-			const auto updated = time.toSecsSinceEpoch();
-			if (time.isValid()
-				&& updated > now - kMaxAgeSeconds
-				&& updated <= now + kRefreshSeconds) {
-				result.insert(coin->symbol, Quote{ price, updated });
+			const auto parsed = Quote{ price, time.toSecsSinceEpoch() };
+			if (time.isValid() && parsed.valid(now)) {
+				result.insert(coin->symbol, parsed);
 			}
 			break;
 		}
@@ -133,7 +139,7 @@ struct Quote {
 }
 
 [[nodiscard]] int QuoteRetrySeconds(int failures, const QByteArray &retryAfter) {
-	const auto delay = std::min(kRefreshSeconds << std::min(failures, 3), 15 * 60);
+	const auto delay = std::min(5 << std::min(failures, kMaxBackoff), kRefreshSeconds);
 	const auto seconds = retryAfter.toInt();
 	if (seconds > 0) {
 		return std::clamp(seconds, delay, 24 * 60 * 60);
@@ -157,6 +163,22 @@ public:
 		enabled = settings.value(u"crypto/enabled"_q, false).toBool();
 		const auto stored = settings.value(u"crypto/symbol"_q).toString();
 		symbol = (CoinIndex(stored) < 0) ? Coins().front().symbol : stored;
+		const auto now = QDateTime::currentSecsSinceEpoch();
+		for (const auto &coin : Coins()) {
+			const auto prefix = u"crypto/cmcUSD/"_q + coin.symbol;
+			const auto quote = Quote{
+				settings.value(prefix + u"/price"_q).toDouble(),
+				settings.value(prefix + u"/updated"_q).toLongLong(),
+				true,
+			};
+			if (quote.valid(now)) {
+				cache.insert(coin.symbol, quote);
+			}
+		}
+		const auto last = settings.value(u"crypto/cmcFetched"_q).toLongLong();
+		if (last <= now && cache.size() == Coins().size()) {
+			nextFetch = last + kRefreshSeconds;
+		}
 		timer.setSingleShot(true);
 		connect(&timer, &QTimer::timeout, this, [=] { updateSchedule(); });
 		updateSchedule();
@@ -200,7 +222,7 @@ private:
 		const auto now = QDateTime::currentSecsSinceEpoch();
 		const auto quote = cache.value(symbol.current());
 		const auto expires = quote.updated + kMaxAgeSeconds;
-		const auto valid = (expires > now);
+		const auto valid = quote.valid(now);
 		if (valid) {
 			const auto price = quote.price;
 			const auto digits = (price < 1.) ? 5 : (price < 100.) ? 2 : 0;
@@ -211,8 +233,11 @@ private:
 			tooltip = u"CoinMarketCap · "_q + time.toString(u"HH:mm:ss"_q)
 				+ (stale ? FeatureText(u" (last known price)"_q, u" (последняя известная цена)"_q) : QString());
 		} else {
-			text = (!reply && nextFetch > now) ? u"—"_q : QString();
-			tooltip = u"CoinMarketCap"_q;
+			const auto waiting = !reply && nextFetch > now;
+			text = waiting ? u"—"_q : QString();
+			tooltip = waiting
+				? retryText()
+				: FeatureText(u"Loading CoinMarketCap prices…"_q, u"Загрузка курсов CoinMarketCap…"_q);
 		}
 		if (reply) {
 			return;
@@ -225,44 +250,73 @@ private:
 		}
 	}
 
+	[[nodiscard]] QString retryText() const {
+		const auto time = QDateTime::fromSecsSinceEpoch(nextFetch).toString(u"HH:mm:ss"_q);
+		const auto reason = (httpError == 429)
+			? FeatureText(u"Rate limit (429)"_q, u"Лимит запросов (429)"_q)
+			: (httpError > 0)
+			? u"HTTP %1"_q.arg(httpError)
+			: FeatureText(u"Price unavailable"_q, u"Курс недоступен"_q);
+		return u"CoinMarketCap · "_q + reason
+			+ FeatureText(u" · Retry at "_q, u" · Повтор в "_q) + time;
+	}
+
 	void refresh() {
 		const auto key = qgetenv("XGRAM_CMC_API_KEY").trimmed();
 		const auto pending = manager.get(QuoteRequest(key));
 		reply = pending;
+		if (pending->isFinished()) {
+			finish(pending);
+			return;
+		}
 		connect(pending, &QNetworkReply::finished, this, [=] {
-			pending->deleteLater();
-			if (reply != pending) {
-				return;
-			}
-			reply = nullptr;
-			const auto now = QDateTime::currentSecsSinceEpoch();
-			const auto fresh = (pending->error() == QNetworkReply::NoError)
-				? ParseQuotes(pending->readAll(), now)
-				: QMap<QString, Quote>();
-			for (auto &quote : cache) {
-				quote.stale = true;
-			}
-			for (auto i = fresh.cbegin(); i != fresh.cend(); ++i) {
-				if (i->updated >= cache.value(i.key()).updated) {
-					cache.insert(i.key(), i.value());
-				}
-			}
-			if (fresh.isEmpty()) {
-				nextFetch = now + QuoteRetrySeconds(
-					failures,
-					pending->rawHeader("Retry-After"));
-				failures = std::min(failures + 1, 3);
-			} else {
-				failures = 0;
-				nextFetch = now + kRefreshSeconds;
-			}
-			updateSchedule();
+			finish(pending);
 		});
+		QTimer::singleShot(kRequestTimeoutMs, pending, [=] {
+			if (!pending->isFinished()) {
+				pending->abort();
+			}
+		});
+	}
+
+	void finish(QNetworkReply *pending) {
+		pending->deleteLater();
+		if (reply != pending) {
+			return;
+		}
+		reply = nullptr;
+		const auto now = QDateTime::currentSecsSinceEpoch();
+		const auto fresh = (pending->error() == QNetworkReply::NoError)
+			? ParseQuotes(pending->readAll(), now)
+			: QMap<QString, Quote>();
+		for (auto &quote : cache) {
+			quote.stale = true;
+		}
+		for (auto i = fresh.cbegin(); i != fresh.cend(); ++i) {
+			if (i->updated >= cache.value(i.key()).updated) {
+				cache.insert(i.key(), i.value());
+				const auto prefix = u"crypto/cmcUSD/"_q + i.key();
+				settings.setValue(prefix + u"/price"_q, i->price);
+				settings.setValue(prefix + u"/updated"_q, i->updated);
+			}
+		}
+		const auto status = pending->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+		httpError = (status >= 400) ? status : 0;
+		if (fresh.isEmpty()) {
+			nextFetch = now + QuoteRetrySeconds(failures, pending->rawHeader("Retry-After"));
+			failures = std::min(failures + 1, kMaxBackoff);
+		} else {
+			failures = 0;
+			nextFetch = now + kRefreshSeconds;
+			settings.setValue(u"crypto/cmcFetched"_q, now);
+		}
+		updateSchedule();
 	}
 
 	QMap<QString, Quote> cache;
 	qint64 nextFetch = 0;
 	int failures = 0;
+	int httpError = 0;
 	QSettings settings;
 	QNetworkAccessManager manager;
 	QTimer timer;
@@ -384,20 +438,33 @@ void CryptoTicker::paintEvent(QPaintEvent *) {
 	p.setPen(line);
 	p.setBrush(fill);
 	p.drawRoundedRect(pill, pill.height() / 2., pill.height() / 2.);
+	p.setPen(accent);
+	p.setFont(st::normalFont->f);
 	const auto size = TickerIconSize(height());
+	const auto textRect = pill.adjusted(size + TickerInset(10), 0.,
+		-TickerInset(6), 0.);
+	const auto metrics = p.fontMetrics();
+	const auto priceWidth = metrics.horizontalAdvance(_price);
+	if (priceWidth > textRect.width() && priceWidth > 0) {
+		const auto room = pill.width() - 2 * TickerInset(4);
+		if (room > 0.) {
+			const auto scale = std::min(1., room / priceWidth);
+			p.translate(pill.center());
+			p.scale(scale, scale);
+			p.drawText(QRectF(-priceWidth / 2., -height() / 2., priceWidth, height()),
+				Qt::AlignCenter, _price);
+		}
+		return;
+	}
 	if (size > 0) {
 		auto svg = QSvgRenderer(CoinIcon(symbol));
 		svg.render(&p, QRectF(pill.left() + TickerInset(6),
 			pill.center().y() - size / 2., size, size));
 	}
-	const auto textRect = pill.adjusted(size + TickerInset(10), 0.,
-		-TickerInset(6), 0.);
-	p.setPen(accent);
-	p.setFont(st::normalFont->f);
-	const auto available = qMax(0, int(textRect.width()));
-	const auto display = p.fontMetrics().horizontalAdvance(_quote) <= available ? _quote : _price;
-	p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
-		p.fontMetrics().elidedText(display, Qt::ElideRight, available));
+	const auto display = (metrics.horizontalAdvance(_quote) <= textRect.width())
+		? _quote
+		: _price;
+	p.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, display);
 }
 
 void CryptoTicker::contextMenuEvent(QContextMenuEvent *event) {
