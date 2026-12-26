@@ -7052,10 +7052,10 @@ index 0000000000000000000000000000000000000000..24b63f46df43f7a5dd5a58490af0dbe4
 +}
 diff --git a/build-system/xgram/HubArchiveChecks.swift b/build-system/xgram/HubArchiveChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..ee9a85022550845dcc42029b5652c8d3557dc645
+index 0000000000000000000000000000000000000000..a7412b376c25ce50cbba5ab66329ff79a41ae4c1
 --- /dev/null
 +++ b/build-system/xgram/HubArchiveChecks.swift
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,232 @@
 +import CoreGraphics
 +import CryptoKit
 +import Foundation
@@ -7118,7 +7118,34 @@ index 0000000000000000000000000000000000000000..ee9a85022550845dcc42029b5652c8d3
 +        for count in [0, 1, 96, 97, 500, 5301, 50000] { checkGroups(0 ..< count) }
 +    }
 +
++    static func checkCryptoQuotes() {
++        precondition(XGramCryptoCoin(rawValue: "XMR") == .xmr)
++        precondition(XGramCryptoCoin.xmr.name == "Monero")
++        precondition(XGramCryptoCoin.xmr.quoteURL?.absoluteString == "https://api.kraken.com/0/public/Ticker?pair=XMRUSD")
++        let spot = Data(#"{"error":[],"result":{"XXMRZUSD":{"a":["332.20"],"c":["331.75000000","0.125"]}}}"#.utf8)
++        let quote = XGramCryptoQuote(coin: .xmr, responseData: spot)
++        precondition(quote?.amount == Decimal(string: "331.75"))
++        precondition(quote?.title.hasPrefix("Monero (XMR)") == true)
++        for invalid in [
++            #"{"error":["EGeneral:Unavailable"],"result":{"XXMRZUSD":{"c":["331.75"]}}}"#,
++            #"{"error":[],"result":{"XXMRZEUR":{"c":["280.55"]}}}"#,
++            #"{"error":[],"result":{"XXMRZUSD":{"c":[]}}}"#,
++            #"{"error":[],"result":{"XXMRZUSD":{"c":["0"]}}}"#,
++            #"{"error":[],"result":{"XXMRZUSD":{"c":["123oops"]}}}"#,
++            #"{"data":{"base":"XMR","currency":"USD","amount":"331.75"}}"#
++        ] {
++            precondition(XGramCryptoQuote(coin: .xmr, responseData: Data(invalid.utf8)) == nil)
++        }
++        for coin in XGramCryptoCoin.allCases where coin != .xmr {
++            precondition(coin.quoteURL?.absoluteString == "https://api.coinbase.com/v2/prices/\(coin.rawValue)-USD/spot")
++            let payload = Data(#"{"data":{"base":"\#(coin.rawValue)","currency":"USD","amount":"10.25"}}"#.utf8)
++            precondition(XGramCryptoQuote(coin: coin, responseData: payload)?.amount == Decimal(string: "10.25"))
++            precondition(XGramCryptoQuote(coin: coin, responseData: spot) == nil)
++        }
++    }
++
 +    static func main() throws {
++        checkCryptoQuotes()
 +        // Select halfway down the profile, pin the tabs, relayout, finish,
 +        // then pull the profile back into view. Selection owns every pan
 +        // even while a layout still reports the old, unpinned position.
@@ -8004,22 +8031,36 @@ index 0000000000000000000000000000000000000000..bb1b7635a8a9b64d0a4edd2b6ebf8ce8
 +        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
 diff --git a/build-system/xgram/test_hub_archive.py b/build-system/xgram/test_hub_archive.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..5c49a12930acb2c904c62dd06a6bb092d589fab4
+index 0000000000000000000000000000000000000000..74efaa2c57ac936c28472f85cf33008de746da97
 --- /dev/null
 +++ b/build-system/xgram/test_hub_archive.py
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,60 @@
++import json
 +from pathlib import Path
 +import platform
 +import subprocess
 +import sys
 +import tempfile
 +import unittest
++import xml.etree.ElementTree as ET
 +
 +
 +ROOT = Path(__file__).resolve().parents[2]
 +
 +
 +class HubIntegrationTests(unittest.TestCase):
++    def test_monero_is_available_in_both_quote_pickers_with_a_vector_icon(self):
++        modules = ROOT / "submodules"
++        chat = modules / "ChatListUI/Sources"
++        for path in [chat / "XGramCryptoQuotes.swift", modules / "SettingsUI/Sources/XGramSettingsController.swift"]:
++            self.assertIn("XGramCryptoCoin.allCases.map", path.read_text(encoding="utf-8"))
++        asset = modules / "TelegramUI/Images.xcassets/XGramCoins/XMR.imageset"
++        self.assertTrue((asset / "Contents.json").is_file())
++        catalog = json.loads((asset / "Contents.json").read_text(encoding="utf-8"))
++        self.assertTrue(catalog["properties"]["preserves-vector-representation"])
++        self.assertEqual(catalog["images"][0]["filename"], "XMR.svg")
++        self.assertEqual(ET.parse(asset / "XMR.svg").getroot().get("viewBox"), "0 0 32 32")
++
 +    def test_virtual_account_replaces_chats_in_both_switchers(self):
 +        modules = ROOT / "submodules"
 +        hub = (modules / "ChatListUI/Sources/XGramAccountHub.swift").read_text(encoding="utf-8")
@@ -8046,6 +8087,7 @@ index 0000000000000000000000000000000000000000..5c49a12930acb2c904c62dd06a6bb092
 +                "xcrun", "swiftc", "-swift-version", "5", "-target", f"{platform.machine()}-apple-macosx13.0",
 +                "-warnings-as-errors",
 +                "submodules/ChatListUI/Sources/XGramHubAccountUsage.swift",
++                "submodules/ChatListUI/Sources/XGramCryptoMarket.swift",
 +                "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramContactIndicator.swift",
 +                "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift",
 +                "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift",
@@ -8410,7 +8452,7 @@ index 0000000000000000000000000000000000000000..3d95fe5ae9fd43231e01d4b0f4cc7647
 +- [ ] Build and inspect the device IPA, launch an equivalent simulator build and verify a re-signed install on iPhone.
 diff --git a/docs/superpowers/specs/2026-12-09-xgram-ios-design.md b/docs/superpowers/specs/2026-12-09-xgram-ios-design.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..128d47e81a3673745fb4e9978ea220e445bb2185
+index 0000000000000000000000000000000000000000..f1c545401f6de2a2d3be63bf28a7a1c2d8a82125
 --- /dev/null
 +++ b/docs/superpowers/specs/2026-12-09-xgram-ios-design.md
 @@ -0,0 +1,18 @@
@@ -8428,7 +8470,7 @@ index 0000000000000000000000000000000000000000..128d47e81a3673745fb4e9978ea220e4
 +| Local privacy and history | Global and per-account privacy preferences, local archived edits and deletions for eligible cloud chats, optional bot coverage, account isolation, and settings to delete archived data. Exclude secret, view-once, and expiring messages from retention. |
 +| Filters and customization | Match Desktop's regular-expression filters, disabled-story and visual display controls, compose and chat menu choices, confirmations, streamer privacy, typography, and decorations where iOS exposes the relevant surfaces. |
 +| Sending and translation | Preserve native scheduling, one-off silent sending and translation actions. Port defaults, read-after-action behavior, alternate translations, and replay actions as independent settings where Desktop has them. |
-+| Market widget | Foreground opt-in USD quotes for BTC, ETH, TON, SOL, BNB and DOGE. Poll Coinbase at most once per minute for the selected asset. Avoid covering stories or native controls. |
++| Market widget | Show the selected USD quote in Chats and the Hub. While visible, poll Kraken for XMR or Coinbase for BTC, ETH, TON, SOL, BNB and DOGE at most once per minute. Avoid covering stories or native controls. |
 +| Other Desktop behavior | Review every remaining option in the Desktop XGram, Filters, General, Appearance, Chats and Other sections. Desktop tray, global shortcuts, pointer-only gestures and desktop window placement have no direct phone equivalent. Bind behavior that makes sense on the phone to native controls. |
 +
 +Use English as the source language and retain Russian for XGram additions. Respect the stock Telegram account lists and server-side permissions. Verify on a macOS runner and a signed iPhone install before claiming parity. AltStore Classic on a free account can limit app extensions and entitlements. In the main-app-only build, keep data in the private app container when iOS provides no App Group and keep secrets in the app's Keychain.
@@ -10317,20 +10359,13 @@ index 0000000000000000000000000000000000000000..ea63ef3bf32bd9cb7e532e5441e635cd
 +        pan?.require(toFail: gesture)
 +    }
 +}
-diff --git a/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
+diff --git a/submodules/ChatListUI/Sources/XGramCryptoMarket.swift b/submodules/ChatListUI/Sources/XGramCryptoMarket.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..836e17e8dd441b088b845ea5f03d7efb70fb1937
+index 0000000000000000000000000000000000000000..a28a5628771abe388221e9481fc34d44bb93e7d9
 --- /dev/null
-+++ b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
-@@ -0,0 +1,419 @@
++++ b/submodules/ChatListUI/Sources/XGramCryptoMarket.swift
+@@ -0,0 +1,98 @@
 +import Foundation
-+import UIKit
-+import AccountContext
-+import AppBundle
-+import ComponentFlow
-+import Display
-+import PresentationDataUtils
-+import TelegramPresentationData
 +
 +public enum XGramCryptoCoin: String, CaseIterable {
 +    case btc = "BTC"
@@ -10339,6 +10374,7 @@ index 0000000000000000000000000000000000000000..836e17e8dd441b088b845ea5f03d7efb
 +    case sol = "SOL"
 +    case bnb = "BNB"
 +    case doge = "DOGE"
++    case xmr = "XMR"
 +
 +    public var name: String {
 +        switch self {
@@ -10348,9 +10384,101 @@ index 0000000000000000000000000000000000000000..836e17e8dd441b088b845ea5f03d7efb
 +        case .sol: return "Solana"
 +        case .bnb: return "BNB"
 +        case .doge: return "Dogecoin"
++        case .xmr: return "Monero"
 +        }
 +    }
 +
++    /// The provider shown in Settings for the selected USD quote.
++    public var quoteSourceName: String {
++        return self == .xmr ? "Kraken" : "Coinbase"
++    }
++
++    var quoteURL: URL? {
++        if self == .xmr {
++            return URL(string: "https://api.kraken.com/0/public/Ticker?pair=XMRUSD")
++        }
++        return URL(string: "https://api.coinbase.com/v2/prices/\(self.rawValue)-USD/spot")
++    }
++}
++
++struct XGramCryptoQuote: Equatable {
++    private struct CoinbaseSpot: Decodable {
++        struct Payload: Decodable {
++            let base: String
++            let currency: String
++            let amount: String
++        }
++
++        let data: Payload
++    }
++
++    private struct KrakenResponse: Decodable {
++        struct Ticker: Decodable {
++            // The first entry in "c" is the most recent trade price, followed by its volume.
++            let c: [String]
++        }
++
++        let error: [String]
++        let result: [String: Ticker]
++    }
++
++    let coin: XGramCryptoCoin
++    let amount: Decimal
++
++    init?(coin: XGramCryptoCoin, responseData: Data) {
++        let price: String
++        if coin == .xmr {
++            guard let response = try? JSONDecoder().decode(KrakenResponse.self, from: responseData),
++                  response.error.isEmpty,
++                  let lastTrade = response.result["XXMRZUSD"]?.c.first,
++                  lastTrade.range(of: #"^[0-9]+(?:\.[0-9]+)?$"#, options: .regularExpression) != nil else {
++                return nil
++            }
++            price = lastTrade
++        } else {
++            guard let payload = try? JSONDecoder().decode(CoinbaseSpot.self, from: responseData).data,
++                  payload.base == coin.rawValue, payload.currency == "USD" else {
++                return nil
++            }
++            price = payload.amount
++        }
++        guard let amount = Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")),
++              amount > 0 else {
++            return nil
++        }
++        self.coin = coin
++        self.amount = amount
++    }
++
++    var formattedAmount: String {
++        let formatter = NumberFormatter()
++        formatter.numberStyle = .currency
++        formatter.currencyCode = "USD"
++        formatter.minimumFractionDigits = 0
++        formatter.maximumFractionDigits = self.amount >= 100 ? 0 : (self.amount >= 1 ? 2 : 4)
++        return formatter.string(from: NSDecimalNumber(decimal: self.amount)) ?? "–"
++    }
++
++    var title: String {
++        return "\(self.coin.name) (\(self.coin.rawValue)) · \(self.formattedAmount)"
++    }
++}
+diff --git a/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..d3c7b9e891ce70a6436b8ac45e4bce604cdf19cf
+--- /dev/null
++++ b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
+@@ -0,0 +1,362 @@
++import Foundation
++import UIKit
++import AccountContext
++import AppBundle
++import ComponentFlow
++import Display
++import PresentationDataUtils
++import TelegramPresentationData
++
++extension XGramCryptoCoin {
 +    public var icon: UIImage? {
 +        return UIImage(bundleImageName: "XGramCoins/\(self.rawValue)")?.withRenderingMode(.alwaysOriginal)
 +    }
@@ -10363,6 +10491,7 @@ index 0000000000000000000000000000000000000000..836e17e8dd441b088b845ea5f03d7efb
 +        case .sol: return UIColor(rgb: 0x149975)
 +        case .bnb: return UIColor(rgb: 0xC58C00)
 +        case .doge: return UIColor(rgb: 0xAD8519)
++        case .xmr: return UIColor(rgb: 0xFF6600)
 +        }
 +    }
 +}
@@ -10426,46 +10555,6 @@ index 0000000000000000000000000000000000000000..836e17e8dd441b088b845ea5f03d7efb
 +            UserDefaults.standard.set(newValue.rawValue, forKey: "XGram.cryptoQuoteCoin")
 +            NotificationCenter.default.post(name: self.didChange, object: nil)
 +        }
-+    }
-+}
-+
-+struct XGramCryptoQuote: Equatable {
-+    private struct SpotResponse: Decodable {
-+        struct Payload: Decodable {
-+            let base: String
-+            let currency: String
-+            let amount: String
-+        }
-+
-+        let data: Payload
-+    }
-+
-+    let coin: XGramCryptoCoin
-+    let amount: Decimal
-+
-+    init?(coin: XGramCryptoCoin, responseData: Data) {
-+        guard let payload = try? JSONDecoder().decode(SpotResponse.self, from: responseData).data,
-+              payload.base == coin.rawValue,
-+              payload.currency == "USD",
-+              let amount = Decimal(string: payload.amount, locale: Locale(identifier: "en_US_POSIX")),
-+              amount > 0 else {
-+            return nil
-+        }
-+        self.coin = coin
-+        self.amount = amount
-+    }
-+
-+    var formattedAmount: String {
-+        let formatter = NumberFormatter()
-+        formatter.numberStyle = .currency
-+        formatter.currencyCode = "USD"
-+        formatter.minimumFractionDigits = 0
-+        formatter.maximumFractionDigits = self.amount >= 100 ? 0 : (self.amount >= 1 ? 2 : 4)
-+        return formatter.string(from: NSDecimalNumber(decimal: self.amount)) ?? "–"
-+    }
-+
-+    var title: String {
-+        return "\(self.coin.name) (\(self.coin.rawValue)) · \(self.formattedAmount)"
 +    }
 +}
 +
@@ -10714,7 +10803,7 @@ index 0000000000000000000000000000000000000000..836e17e8dd441b088b845ea5f03d7efb
 +            self.scheduleRefresh(after: 60 - (now - last))
 +            return
 +        }
-+        guard let url = URL(string: "https://api.coinbase.com/v2/prices/\(coin.rawValue)-USD/spot") else {
++        guard let url = coin.quoteURL else {
 +            return
 +        }
 +        self.lastRequestAt[coin] = now
@@ -14217,7 +14306,7 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9eaf13c03584ec0c785561aeeab37828ee4e22e5
+index 0000000000000000000000000000000000000000..e4d42466cecd4512e1ca8fc761772239205aaed7
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 @@ -0,0 +1,562 @@
@@ -14434,7 +14523,7 @@ index 0000000000000000000000000000000000000000..9eaf13c03584ec0c785561aeeab37828
 +            XGramSettingsEntry(section: 3, stableId: 31, title: russian ? "Показывать курс криптовалюты" : "Show cryptocurrency quote", content: .toggle(XGramCryptoPreferences.enabled), command: .showQuotes),
 +            XGramSettingsEntry(section: 3, stableId: 32, title: russian ? "Криптовалюта" : "Cryptocurrency", content: .disclosure(label: XGramCryptoPreferences.coin.name), command: .chooseCoin),
 +            XGramSettingsEntry(section: 3, stableId: 33, title: russian ? "Оформление курса" : "Quote style", content: .disclosure(label: XGramCryptoPreferences.style.title(russian: russian)), command: .quoteStyle),
-+            XGramSettingsEntry(section: 3, stableId: 34, title: russian ? "В списке чатов XGram запрашивает курс в USD у Coinbase раз в минуту." : "While the chat list is open, XGram requests USD quotes from Coinbase once a minute.", content: .explanation, command: nil),
++            XGramSettingsEntry(section: 3, stableId: 34, title: russian ? "Пока курс виден в чатах или Хабе, XGram раз в минуту запрашивает цену в USD у \(XGramCryptoPreferences.coin.quoteSourceName)." : "While the quote is visible in Chats or the Hub, XGram requests the USD price from \(XGramCryptoPreferences.coin.quoteSourceName) once a minute.", content: .explanation, command: nil),
 +            XGramSettingsEntry(section: 4, stableId: 40, title: russian ? "Фильтры сообщений" : "Message Filters", content: .header, command: nil),
 +            XGramSettingsEntry(section: 4, stableId: 41, title: russian ? "Включить фильтры" : "Enable Filters", content: .toggle(XGramMessageFilterPreferences.isEnabled(accountId: accountId)), command: .filtersEnabled),
 +            XGramSettingsEntry(section: 4, stableId: 42, title: russian ? "Выражение" : "Expression", content: .pattern(filterDraft), command: nil),
@@ -25175,6 +25264,35 @@ index 0000000000000000000000000000000000000000..798739bfc05210dd31d0d7d953e168fc
 +<path d="M46.2396 22.7437H25.7521C21.9851 22.7437 19.5976 26.807 21.4927 30.0919L34.1369 52.0078C34.962 53.4388 37.0297 53.4388 37.8548 52.0078L50.5015 30.0919C52.3941 26.8123 50.0065 22.7437 46.2422 22.7437H46.2396ZM34.1266 45.4355L31.3729 40.1062L24.7285 28.2226C24.2902 27.462 24.8316 26.4873 25.7495 26.4873H34.124V45.4381L34.1266 45.4355ZM47.258 28.22L40.6162 40.1087L37.8625 45.4355V26.4848H46.237C47.1549 26.4848 47.6963 27.4594 47.258 28.22Z" fill="white"/>
 +</g>
 +</svg>
+diff --git a/submodules/TelegramUI/Images.xcassets/XGramCoins/XMR.imageset/Contents.json b/submodules/TelegramUI/Images.xcassets/XGramCoins/XMR.imageset/Contents.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..9d9c9ab40a0a3c18e4064b1f7f005803f4f19f9b
+--- /dev/null
++++ b/submodules/TelegramUI/Images.xcassets/XGramCoins/XMR.imageset/Contents.json
+@@ -0,0 +1,16 @@
++{
++  "images": [
++    {
++      "filename": "XMR.svg",
++      "idiom": "universal"
++    }
++  ],
++  "info": {
++    "author": "xcode",
++    "version": 1
++  },
++  "properties": {
++    "preserves-vector-representation": true,
++    "template-rendering-intent": "original"
++  }
++}
+diff --git a/submodules/TelegramUI/Images.xcassets/XGramCoins/XMR.imageset/XMR.svg b/submodules/TelegramUI/Images.xcassets/XGramCoins/XMR.imageset/XMR.svg
+new file mode 100644
+index 0000000000000000000000000000000000000000..a1f952f2eec7087d678481e764068849888b67e3
+--- /dev/null
++++ b/submodules/TelegramUI/Images.xcassets/XGramCoins/XMR.imageset/XMR.svg
+@@ -0,0 +1 @@
++<svg width="32" height="32" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><g fill="none" fill-rule="evenodd"><circle cx="16" cy="16" r="16" fill="#F60"/><path fill="#FFF" fill-rule="nonzero" d="M15.97 5.235c5.985 0 10.825 4.84 10.825 10.824a11.07 11.07 0 01-.558 3.432h-3.226v-9.094l-7.04 7.04-7.04-7.04v9.094H5.704a11.07 11.07 0 01-.557-3.432c0-5.984 4.84-10.824 10.824-10.824zM14.358 19.02L16 20.635l1.613-1.614 3.051-3.08v5.72h4.547a10.806 10.806 0 01-9.24 5.192c-3.902 0-7.334-2.082-9.24-5.192h4.546v-5.72l3.08 3.08z"/></g></svg>
 diff --git a/submodules/TelegramUI/Sources/AccountContext.swift b/submodules/TelegramUI/Sources/AccountContext.swift
 index fcb2d3abe7b877e59eea014aa1a09c967bf89385..75014d84e91ba18db4a09fedcc77b3f9c2b70624 100644
 --- a/submodules/TelegramUI/Sources/AccountContext.swift
