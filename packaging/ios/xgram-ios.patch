@@ -6944,10 +6944,10 @@ index 0000000000000000000000000000000000000000..c845643e80de2f0696d1afc1d98924e7
 +}
 diff --git a/build-system/xgram/ArchivePolicyChecks.swift b/build-system/xgram/ArchivePolicyChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c634cb2b6fe25bb63a6a334b6e94e844c9428f99
+index 0000000000000000000000000000000000000000..af2ef147857d1848e084c2b9fd95dc246d01a6b9
 --- /dev/null
 +++ b/build-system/xgram/ArchivePolicyChecks.swift
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,84 @@
 +import CryptoKit
 +import Foundation
 +
@@ -6994,6 +6994,24 @@ index 0000000000000000000000000000000000000000..c634cb2b6fe25bb63a6a334b6e94e844
 +    }
 +
 +    static func main() throws {
++        let rows = [UUID(), UUID(), UUID(), UUID()]
++        var pages = XGramArchivePages(ids: rows, selected: rows[1])
++        precondition(pages.index == 1)
++        pages.select(index: 2)
++        pages.retain(available: Set(rows.dropFirst()))
++        precondition(pages.current == rows[2] && pages.index == 1)
++        pages.retain(available: [rows[1], rows[3]])
++        precondition(pages.current == rows[3])
++        pages.retain(available: [rows[1]])
++        precondition(pages.current == rows[1])
++        pages.retain(available: [])
++        precondition(pages.current == nil)
++        precondition(XGramArchiveChatKind.all.includes(nil))
++        precondition(!XGramArchiveChatKind.groups.includes(nil))
++        precondition(!XGramArchiveChatKind.groups.includes(.channels))
++        precondition(XGramArchiveChatKind.direct.includes(.direct))
++        precondition(XGramArchiveChatKind.channels.includes(.channels))
++        precondition(XGramArchiveChatKind.groups.includes(.groups))
 +        precondition(XGramArchivePolicy.replyExcerpt(text: "  \n", attachmentName: "Photo.jpg") == "Photo.jpg")
 +        precondition(XGramArchivePolicy.replyExcerpt(text: "  текст\nстрока  ", attachmentName: nil) == "текст\nстрока")
 +        let full = String(repeating: "👨‍👩‍👧‍👦", count: 100)
@@ -7571,10 +7589,10 @@ index 0000000000000000000000000000000000000000..06c9a6bb6b54543696351a0d2165c09c
 +            subprocess.run([executable], check=True, timeout=30)
 diff --git a/build-system/xgram/test_archive_media.py b/build-system/xgram/test_archive_media.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..92f9b3701921bf4fc2bc9bd2f888c9ab8bcfa934
+index 0000000000000000000000000000000000000000..dcc4fc1891b338c03bd432999be971fec852518b
 --- /dev/null
 +++ b/build-system/xgram/test_archive_media.py
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,43 @@
 +import platform
 +from pathlib import Path
 +import subprocess
@@ -7594,6 +7612,7 @@ index 0000000000000000000000000000000000000000..92f9b3701921bf4fc2bc9bd2f888c9ab
 +            subprocess.run([
 +                "xcrun", "swiftc", "-swift-version", "5", "-target", f"{platform.machine()}-apple-macosx13.0", "-warnings-as-errors",
 +                "submodules/TelegramCore/Sources/Settings/XGramArchivePolicy.swift",
++                "submodules/SettingsUI/Sources/XGramArchivePages.swift",
 +                "submodules/TelegramCore/Sources/Settings/XGramArchiveBlob.swift",
 +                "build-system/xgram/ArchivePolicyChecks.swift", "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
@@ -7613,6 +7632,7 @@ index 0000000000000000000000000000000000000000..92f9b3701921bf4fc2bc9bd2f888c9ab
 +            subprocess.run([
 +                *compiler, "-I", build, "-L", build, "-lSwiftSignalKit",
 +                "submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift",
++                "submodules/SettingsUI/Sources/XGramArchivePreviewDecoder.swift",
 +                "build-system/xgram/ArchiveMediaChecks.swift", "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=60)
@@ -8031,10 +8051,10 @@ index 0000000000000000000000000000000000000000..bb1b7635a8a9b64d0a4edd2b6ebf8ce8
 +        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
 diff --git a/build-system/xgram/test_hub_archive.py b/build-system/xgram/test_hub_archive.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..74efaa2c57ac936c28472f85cf33008de746da97
+index 0000000000000000000000000000000000000000..da2894895cb1cd1ededa0f9dd7180f99162fbb91
 --- /dev/null
 +++ b/build-system/xgram/test_hub_archive.py
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,106 @@
 +import json
 +from pathlib import Path
 +import platform
@@ -8049,6 +8069,52 @@ index 0000000000000000000000000000000000000000..74efaa2c57ac936c28472f85cf33008d
 +
 +
 +class HubIntegrationTests(unittest.TestCase):
++    def test_hub_preview_and_actions_use_the_row_owner(self):
++        source = ROOT / "submodules/ChatListUI/Sources"
++        hub = (source / "XGramAccountHub.swift").read_text(encoding="utf-8")
++        self.assertNotIn("UIContextMenuConfiguration(", hub)
++        self.assertIn("previewSource.activated", hub)
++        self.assertIn("makeChatController(context: owner", hub)
++        self.assertIn("chat.canReadHistory.set(false)", hub)
++        self.assertIn("chatContextMenuItems(context: owner", hub)
++        self.assertIn("self.setSelectionMode(true, initial: key)", hub)
++        self.assertIn("self.accounts[key.accountId]", hub)
++
++    def test_chat_row_opens_the_bot_app(self):
++        screen = ROOT / "submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources"
++        rows = (screen / "ChatListV2ScreenRowActions.swift").read_text(encoding="utf-8")
++        self.assertIn("host.openWebApp =", rows)
++        self.assertIn("sharedContext.openWebApp(", rows)
++        self.assertIn("botPeer: .user(user)", rows)
++
++    def test_hub_includes_the_real_account_and_returns_without_switching_sessions(self):
++        modules = ROOT / "submodules"
++        utils = (modules / "AccountUtils/Sources/AccountUtils.swift").read_text(encoding="utf-8")
++        self.assertIn("activeAccountsAndPeers(context: context, includePrimary: true)", utils)
++        for folder, screen, actions in [
++            ("PeerInfoScreen/Sources", "PeerInfoScreen", "PeerInfoSettingsTabActions"),
++            ("ProfileScreen/Sources/Settings", "SettingsScreen", "SettingsRowActions"),
++        ]:
++            path = modules / "TelegramUI/Components/PeerInfo" / folder
++            self.assertIn("xgramSettingsAccounts(", (path / (screen + ".swift")).read_text(encoding="utf-8"))
++            switch = (path / (actions + ".swift")).read_text(encoding="utf-8").split("func switchToAccount(id:")[1]
++            self.assertLess(switch.index("xgramSelectHub(context: self.context, active: false)"), switch.index(".set(.never())"))
++
++    def test_archive_detail_and_filtered_navigation(self):
++        modules = ROOT / "submodules"
++        ui = modules / "SettingsUI/Sources"
++        browser = (ui / "XGramMessageArchiveController.swift").read_text(encoding="utf-8")
++        self.assertIn("chatKind:", browser)
++        self.assertIn("message.eventDate", browser)
++        self.assertIn("visibleIds", browser)
++        self.assertIn("XGramArchiveTabSwipe", browser)
++        self.assertNotRegex((ui / "XGramArchiveViewer.swift").read_text(encoding="utf-8"), r"(\.share\b|case share\b|UIActivityViewController)")
++        detail = (ui / "XGramArchivePager.swift").read_text(encoding="utf-8")
++        for token in ["isPagingEnabled = true", "XGramArchiveMediaView", "Показать в чате", ".replyThread(", "xgramArchiveIndex"]:
++            self.assertIn(token, detail)
++        history = (modules / "TelegramUI/Sources/ChatHistoryListNode.swift").read_text(encoding="utf-8")
++        self.assertIn("xgramArchiveIndex", history)
++
 +    def test_monero_is_available_in_both_quote_pickers_with_a_vector_icon(self):
 +        modules = ROOT / "submodules"
 +        chat = modules / "ChatListUI/Sources"
@@ -8474,6 +8540,19 @@ index 0000000000000000000000000000000000000000..f1c545401f6de2a2d3be63bf28a7a1c2
 +| Other Desktop behavior | Review every remaining option in the Desktop XGram, Filters, General, Appearance, Chats and Other sections. Desktop tray, global shortcuts, pointer-only gestures and desktop window placement have no direct phone equivalent. Bind behavior that makes sense on the phone to native controls. |
 +
 +Use English as the source language and retain Russian for XGram additions. Respect the stock Telegram account lists and server-side permissions. Verify on a macOS runner and a signed iPhone install before claiming parity. AltStore Classic on a free account can limit app extensions and entitlements. In the main-app-only build, keep data in the private app container when iOS provides no App Group and keep secrets in the app's Keychain.
+diff --git a/submodules/AccountContext/Sources/ChatController.swift b/submodules/AccountContext/Sources/ChatController.swift
+index 4079854fe96f1e29be9ce272696c16ccc2983440..cd344f9cd10aabef4a685b6e6333e88282bca3c6 100644
+--- a/submodules/AccountContext/Sources/ChatController.swift
++++ b/submodules/AccountContext/Sources/ChatController.swift
+@@ -957,6 +957,8 @@ public enum ChatControllerSubject: Equatable {
+         
+         public var quote: Quote?
+         public var subject: EngineMessageReplyInnerSubject?
++        /// Local archive results can retain the original index after the cloud ID is gone.
++        public var xgramArchiveIndex: EngineMessage.Index? = nil
+         
+         public init(quote: Quote? = nil, subject: EngineMessageReplyInnerSubject? = nil) {
+             self.quote = quote
 diff --git a/submodules/AccountContext/Sources/ShareController.swift b/submodules/AccountContext/Sources/ShareController.swift
 index 6c349ab17ac864bc7465cc1523a764d410fcf544..0924d444484aa5638545b44f0182b1a69be2d515 100644
 --- a/submodules/AccountContext/Sources/ShareController.swift
@@ -8503,19 +8582,31 @@ index 6c349ab17ac864bc7465cc1523a764d410fcf544..0924d444484aa5638545b44f0182b1a6
      case image([ImageRepresentationWithReference])
      case media(AnyMediaReference)
 diff --git a/submodules/AccountUtils/Sources/AccountUtils.swift b/submodules/AccountUtils/Sources/AccountUtils.swift
-index 44d09f560fa2821705e8ae06d4970d87107f3bab..23bb8cba14ffc3c14885bda273d745724640388c 100644
+index 44d09f560fa2821705e8ae06d4970d87107f3bab..c291e6ff025b0c854379f9e2c2e5282febd8682d 100644
 --- a/submodules/AccountUtils/Sources/AccountUtils.swift
 +++ b/submodules/AccountUtils/Sources/AccountUtils.swift
-@@ -4,9 +4,6 @@ import TelegramCore
+@@ -4,8 +4,19 @@ import TelegramCore
  import TelegramUIPreferences
  import AccountContext
  
 -public let maximumNumberOfAccounts = 3
 -public let maximumPremiumNumberOfAccounts = 4
--
++/// The Hub takes the active slot in Settings. Its backing account stays in the ordered list with its own unread count.
++public func xgramSettingsAccounts(
++    context: AccountContext,
++    hubSelected: Signal<Bool, NoError>,
++    otherAccounts: Signal<[(AccountContext, EnginePeer, Int32)], NoError>
++) -> Signal<[(AccountContext, EnginePeer, Int32)], NoError> {
++    return hubSelected
++    |> mapToSignal { active -> Signal<[(AccountContext, EnginePeer, Int32)], NoError> in
++        guard active else { return otherAccounts }
++        return activeAccountsAndPeers(context: context, includePrimary: true)
++        |> map { $0.1 }
++    }
++}
+ 
  public func activeAccountsAndPeers(context: AccountContext, includePrimary: Bool = false) -> Signal<((AccountContext, EnginePeer)?, [(AccountContext, EnginePeer, Int32)]), NoError> {
      let sharedContext = context.sharedContext
-     return context.sharedContext.activeAccountContexts
 diff --git a/submodules/AppLock/Sources/AppLock.swift b/submodules/AppLock/Sources/AppLock.swift
 index 0820026f48f70546f33ce508acb156878e6c319f..50cef7fca8de46aaa64a9974268ef7a9d043baeb 100644
 --- a/submodules/AppLock/Sources/AppLock.swift
@@ -8534,10 +8625,28 @@ index 0820026f48f70546f33ce508acb156878e6c319f..50cef7fca8de46aaa64a9974268ef7a9
                  if let passcodeController = strongSelf.passcodeController {
                      strongSelf.passcodeController = nil
 diff --git a/submodules/ChatListUI/Sources/ChatContextMenus.swift b/submodules/ChatListUI/Sources/ChatContextMenus.swift
-index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..ec8744095720427706eb79a247b07ae5912d3ea1 100644
+index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..5b27cd48fe51d777f7ceaedea07bc7ee18b93c07 100644
 --- a/submodules/ChatListUI/Sources/ChatContextMenus.swift
 +++ b/submodules/ChatListUI/Sources/ChatContextMenus.swift
-@@ -138,6 +138,18 @@ public func chatContextMenuItems(context: AccountContext, peerId: EnginePeer.Id,
+@@ -82,6 +82,17 @@ private func chatContextMenuPeerIsMuted(peer: EnginePeer, notificationSettings:
+ }
+ 
+ public func chatContextMenuItems(context: AccountContext, peerId: EnginePeer.Id, promoInfo: ChatListNodeEntryPromoInfo?, source: ChatContextMenuSource, chatListController: ChatListMenuHost?, joined: Bool) -> Signal<[ContextMenuItem], NoError> {
++    return chatContextMenuItems(context: context, peerId: peerId, promoInfo: promoInfo, source: source, presenter: chatListController, joined: joined, hub: nil)
++}
++
++/// Keep the account and peer captured at activation even if the Hub reorders while the menu is visible.
++struct XGramHubMenuActions {
++    let canArchive: Bool
++    let select: () -> Void
++    let remove: () -> Void
++}
++
++func chatContextMenuItems(context: AccountContext, peerId: EnginePeer.Id, promoInfo: ChatListNodeEntryPromoInfo?, source: ChatContextMenuSource, presenter chatListController: ViewController?, joined: Bool, hub: XGramHubMenuActions?) -> Signal<[ContextMenuItem], NoError> {
+     let presentationData = context.sharedContext.currentPresentationData.with({ $0 })
+     let strings = presentationData.strings
+ 
+@@ -138,6 +149,18 @@ public func chatContextMenuItems(context: AccountContext, peerId: EnginePeer.Id,
  
                      var items: [ContextMenuItem] = []
  
@@ -8556,11 +8665,82 @@ index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..ec8744095720427706eb79a247b07ae5
                      if case let .search(search) = source {
                          switch search {
                          case .recentPeers:
+@@ -272,7 +295,7 @@ public func chatContextMenuItems(context: AccountContext, peerId: EnginePeer.Id,
+                                     updatedItems.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Back, icon: { theme in
+                                         return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Back"), color: theme.contextMenu.primaryColor)
+                                     }, iconPosition: .left, action: { c, _ in
+-                                        c?.setItems(chatContextMenuItems(context: context, peerId: peerId, promoInfo: promoInfo, source: source, chatListController: chatListController, joined: joined) |> map { ContextController.Items(content: .list($0)) }, minHeight: nil, animated: true)
++                                        c?.setItems(chatContextMenuItems(context: context, peerId: peerId, promoInfo: promoInfo, source: source, presenter: chatListController, joined: joined, hub: hub) |> map { ContextController.Items(content: .list($0)) }, minHeight: nil, animated: true)
+                                     })))
+                                     updatedItems.append(.separator)
+                                     
+@@ -389,7 +412,7 @@ public func chatContextMenuItems(context: AccountContext, peerId: EnginePeer.Id,
+                         
+                         let archiveEnabled = !isSavedMessages && peerId != EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(777000)) && peerId == context.account.peerId
+                         if let group = peerGroup {
+-                            if archiveEnabled {
++                            if hub?.canArchive ?? archiveEnabled {
+                                 let isArchived = group == .archive
+                                 items.append(.action(ContextMenuActionItem(text: isArchived ? strings.ChatList_Context_Unarchive : strings.ChatList_Context_Archive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: isArchived ? "Chat/Context Menu/Unarchive" : "Chat/Context Menu/Archive"), color: theme.contextMenu.primaryColor) }, action: { _, f in
+                                     if isArchived {
+@@ -398,8 +421,8 @@ public func chatContextMenuItems(context: AccountContext, peerId: EnginePeer.Id,
+                                             f(.default)
+                                         })
+                                     } else {
+-                                        if let chatListController = chatListController {
+-                                            chatListController.archiveChats(peerIds: [peerId])
++                                        if let list = chatListController as? ChatListMenuHost {
++                                            list.archiveChats(peerIds: [peerId])
+                                             f(.default)
+                                         } else {
+                                             let _ = (context.engine.peers.updatePeersGroupIdInteractively(peerIds: [peerId], groupId: .archive)
+@@ -546,16 +569,27 @@ public func chatContextMenuItems(context: AccountContext, peerId: EnginePeer.Id,
+                             }
+                         }
+                         
++                        if let hub {
++                            items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Select, icon: { theme in
++                                generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Select"), color: theme.contextMenu.primaryColor)
++                            }, action: { _, f in
++                                f(.default)
++                                hub.select()
++                            })))
++                        }
+                         let appendDeleteOrUngroupItem = {
+                             if case .community = peer {
+                                 items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Ungroup, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Ungroup"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
+-                                    chatListController?.ungroupCommunity(communityId: peerId)
++                                    if let hub { hub.remove() }
++                                    else { (chatListController as? ChatListMenuHost)?.ungroupCommunity(communityId: peerId) }
+                                     f(.default)
+                                 })))
+                             } else {
+                                 items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
+-                                    if let chatListController = chatListController {
+-                                        chatListController.deletePeerChat(peerId: peerId, joined: joined)
++                                    if let hub {
++                                        hub.remove()
++                                    } else if let list = chatListController as? ChatListMenuHost {
++                                        list.deletePeerChat(peerId: peerId, joined: joined)
+                                     }
+                                     f(.default)
+                                 })))
 diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
-index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d8e86d081 100644
+index 044aa75575c1c99de0ccec2c298fe2c91223b199..280ed2084eb725403bc9c267bc6c1b9fbe0ffab3 100644
 --- a/submodules/ChatListUI/Sources/ChatListController.swift
 +++ b/submodules/ChatListUI/Sources/ChatListController.swift
-@@ -101,6 +101,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -65,6 +65,10 @@ import AlertComponent
+ import AlertHeaderComponent
+ import AvatarComponent
+ 
++func xgramHubPreviewSource(controller: ViewController, node: ASDisplayNode, navigation: NavigationController?) -> ContextContentSource {
++    return .controller(ContextControllerContentSourceImpl(controller: controller, sourceNode: node, navigationController: navigation))
++}
++
+ private final class ContextControllerContentSourceImpl: ContextControllerContentSource {
+     let controller: ViewController
+     weak var sourceNode: ASDisplayNode?
+@@ -101,6 +105,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      }
      
      private var validLayout: ContainerViewLayout?
@@ -8568,7 +8748,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
      
      public let context: AccountContext
      private let controlsHistoryPreload: Bool
-@@ -619,6 +620,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -619,6 +624,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                  // itself (the mode would have nothing to add) or that has nothing unread.
                  let previousCurrentItemFilter = strongSelf.lastCurrentItemFilter
                  strongSelf.lastCurrentItemFilter = filter
@@ -8582,7 +8762,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
                  strongSelf.updateListViewsNode()
                  let containerNode = strongSelf.chatListDisplayNode.mainContainerNode
                  if previousCurrentItemFilter != filter, containerNode.isUnreadOnly, containerNode.tabShowsOnlyUnread(filter) || containerNode.currentItemIsUnreadOnlyEmpty {
-@@ -667,6 +675,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -667,6 +679,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      }
      
      deinit {
@@ -8593,7 +8773,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
          self.openMessageFromSearchDisposable.dispose()
          self.sideListTopicIconsDisposable?.dispose()
          self.badgeDisposable?.dispose()
-@@ -1880,7 +1892,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -1880,7 +1896,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
              case .archive:
                  StoryContainerScreen.openArchivedStories(context: self.context, parentController: self, avatarNode: itemNode.avatarNode, sharedProgressDisposable: self.sharedOpenStoryProgressDisposable)
              case let .peer(peerId):
@@ -8605,7 +8785,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
              }
          }
          
-@@ -2260,6 +2275,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -2260,6 +2279,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      override public func viewDidAppear(_ animated: Bool) {
          super.viewDidAppear(animated)
          if case .chatList(.root) = self.location, !self.previewing, !self.isSideList {
@@ -8618,7 +8798,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
              self.isOnScreenForListViews = true
              if self.inForegroundDisposable == nil {
                  self.inForegroundDisposable = (self.context.sharedContext.applicationBindings.applicationInForeground
-@@ -2757,6 +2778,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -2757,6 +2782,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      
      override public func viewWillDisappear(_ animated: Bool) {
          super.viewWillDisappear(animated)
@@ -8628,7 +8808,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
          self.isOnScreenForListViews = false
          self.updateListViewsNode()
          
-@@ -2826,7 +2850,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -2826,7 +2854,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
          
          return (primaryContent, secondaryContent)
      }
@@ -8637,7 +8817,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
      override public func updateNavigationBarLayout(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
          super.updateNavigationBarLayout(layout, transition: transition)
      }
-@@ -3948,9 +3972,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3948,9 +3976,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
          self.filterDisposable.set((combineLatest(queue: .mainQueue(),
              filterItems,
              self.context.account.postbox.peerView(id: self.context.account.peerId),
@@ -8650,7 +8830,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
              guard let strongSelf = self else {
                  return
              }
-@@ -3990,6 +4015,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3990,6 +4019,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
              }
              
              var selectedEntryId = !strongSelf.initializedFilters ? firstItemEntryId : strongSelf.chatListDisplayNode.mainContainerNode.currentItemFilter
@@ -8664,7 +8844,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
              var resetCurrentEntry = false
              if !resolvedItems.contains(where: { $0.id == selectedEntryId }) {
                  resetCurrentEntry = true
-@@ -4293,6 +4325,24 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4293,6 +4329,24 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      }
      
      public func openStories(peerId: EnginePeer.Id, completion: @escaping (StoryContainerScreen) -> Void = { _ in }) {
@@ -8689,7 +8869,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
          if let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View {
              if navigationBarView.storiesUnlocked {
                  self.shouldFixStorySubscriptionOrder = true
-@@ -5058,8 +5108,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5058,8 +5112,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      var havePrivateChats = false
                      var haveNonPrivateChats = false
@@ -8704,7 +8884,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
                              switch peer {
                              case .user, .secretChat:
                                  havePrivateChats = true
-@@ -5217,11 +5273,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5217,11 +5277,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          actions.append(AlertScreen.Action(title: self.presentationData.strings.Common_Cancel))
                      }
                      
@@ -8725,7 +8905,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..48f097f4219bc7e2a3a5e3a29bb51f6d
                          actions: actions
                      )
                      self.present(alertScreen, in: .window(.root))
-@@ -5589,15 +5652,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5589,15 +5656,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      if canStop {
                          actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.DialogList_DeleteBotConversationConfirmation, type: .destructive, action: {
@@ -8926,11 +9106,12 @@ index ab60a3b2be1443a836aa864ec0ac8539e939a530..82f759bf415ddd21b53fe7611cdd91cc
      // The rows' unread counters are on screen while the list is in a window: a screen pushed over it, another tab or a
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..eb47b04e628ed292662081fdde291b2d3ef2112b
+index 0000000000000000000000000000000000000000..012be7c05b747dc598161dc3b81bc7b9e06b39fa
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1244 @@
+@@ -0,0 +1,1350 @@
 +import AccountContext
++import AlertUI
 +import AsyncDisplayKit
 +import ChatListFilterTabContainerNode
 +import ComponentFlow
@@ -9052,6 +9233,8 @@ index 0000000000000000000000000000000000000000..eb47b04e628ed292662081fdde291b2d
 +}
 +
 +private final class XGramAccountHubCell: UITableViewCell {
++    private let previewSource = ContextControllerSourceNode()
++    var preview: ((XGramAccountHubChatKey, ASDisplayNode, ContextGesture) -> Void)?
 +    private var node: ChatListItemNode?
 +    private var item: ChatListItem?
 +    private var nextIsPinned = false
@@ -9063,6 +9246,14 @@ index 0000000000000000000000000000000000000000..eb47b04e628ed292662081fdde291b2d
 +    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
 +        super.init(style: style, reuseIdentifier: reuseIdentifier)
 +        self.selectionStyle = .none
++        self.contentView.addSubview(self.previewSource.view)
++        self.previewSource.activated = { [weak self] gesture, _ in
++            guard let self, let key = self.key, let preview = self.preview, self.item?.editing == false else {
++                gesture.cancel()
++                return
++            }
++            preview(key, self.previewSource, gesture)
++        }
 +        self.clipsToBounds = true
 +        self.isAccessibilityElement = true
 +        self.accountBadge.font = .monospacedDigitSystemFont(ofSize: 11.0, weight: .semibold)
@@ -9097,10 +9288,12 @@ index 0000000000000000000000000000000000000000..eb47b04e628ed292662081fdde291b2d
 +            let node = ChatListItemNode()
 +            node.view.isUserInteractionEnabled = false
 +            node.view.accessibilityElementsHidden = true
-+            self.contentView.addSubview(node.view)
++            self.previewSource.view.addSubview(node.view)
 +            node.avatarContainerNode.view.addSubview(self.accountBadge)
 +            self.node = node
 +        }
++        if self.key != key { self.previewSource.contextGesture?.cancel() }
++        self.previewSource.isGestureEnabled = !item.editing
 +        self.key = key
 +        self.item = item
 +        self.nextIsPinned = nextIsPinned
@@ -9118,6 +9311,7 @@ index 0000000000000000000000000000000000000000..eb47b04e628ed292662081fdde291b2d
 +        node.contentSize = layout.contentSize
 +        node.insets = layout.insets
 +        node.frame = CGRect(origin: .zero, size: layout.size)
++        self.previewSource.frame = node.frame
 +        apply(false, animated)
 +        node.updateIsHighlighted(transition: .immediate)
 +        node.visibility = self.window == nil ? .none : .visible(1.0, .infinite)
@@ -9679,6 +9873,9 @@ index 0000000000000000000000000000000000000000..eb47b04e628ed292662081fdde291b2d
 +        cell.accountBadge.layer.borderColor = background.cgColor
 +        cell.backgroundColor = background
 +        let nextPinned = index + 1 < self.visibleKeys.count && self.rows[self.visibleKeys[index + 1]]?.index.pinningIndex != nil
++        cell.preview = { [weak self] key, node, gesture in
++            self?.previewChat(key, node: node, gesture: gesture)
++        }
 +        cell.display(item, key: key, nextIsPinned: nextPinned, width: self.tableView.bounds.width)
 +
 +        let accountName = row.accountPeer?.displayTitle(strings: presentation.strings, displayOrder: presentation.nameDisplayOrder)
@@ -10020,16 +10217,105 @@ index 0000000000000000000000000000000000000000..eb47b04e628ed292662081fdde291b2d
 +        self.requestLayout(transition: .immediate)
 +    }
 +
-+    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-+        guard !self.isSelecting, let key = self.dataSource?.itemIdentifier(for: indexPath) else { return nil }
-+        let title = self.currentPresentationData.strings.Conversation_ContextMenuSelect
-+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-+            let select = UIAction(title: title, image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in
-+                guard let self, !self.isSelecting, self.dataSource?.indexPath(for: key) != nil else { return }
-+                self.setSelectionMode(true, initial: key)
-+            }
-+            return UIMenu(children: [select])
++    private func previewChat(_ key: XGramAccountHubChatKey, node: ASDisplayNode, gesture: ContextGesture) {
++        guard !self.isSelecting, let owner = self.accounts[key.accountId], let row = self.rows[key],
++              let peer = row.item.renderedPeer.peer, node.view.window != nil else {
++            gesture.cancel()
++            return
 +        }
++        self.searchBar.resignFirstResponder()
++        let navigation = self.navigationController as? NavigationController
++        let actions = XGramHubMenuActions(canArchive: row.archived || self.canArchive(key), select: { [weak self] in
++            guard let self, !self.isSelecting, self.dataSource?.indexPath(for: key) != nil else { return }
++            self.setSelectionMode(true, initial: key)
++        }, remove: { [weak self] in
++            self?.confirmRemoval(key)
++        })
++        let joined = row.item.messages.first?.media.contains(where: { media in
++            if let action = media as? TelegramMediaAction, action.action == .peerJoined { return true }
++            return false
++        }) ?? false
++        let items = chatContextMenuItems(context: owner, peerId: key.peerId, promoInfo: nil, source: .chatList(filter: nil), presenter: self, joined: joined, hub: actions)
++        |> map { ContextController.Items(content: .list($0)) }
++        let preview: ViewController
++        var dismissPreview: ((Bool) -> (() -> Void))?
++        if case let .channel(channel) = peer, channel.isForum {
++            preview = owner.sharedContext.makeChatListController(context: owner, location: .forum(peerId: key.peerId), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
++            preview.navigationPresentation = .master
++        } else if case .community = peer {
++            preview = owner.sharedContext.makeCommunityViewScreen(context: owner, communityId: key.peerId, mode: .preview)
++            preview.navigationPresentation = .master
++        } else {
++            let chat = owner.sharedContext.makeChatController(context: owner, chatLocation: .peer(id: key.peerId), subject: nil, botStart: nil, mode: .standard(.previewing), params: nil)
++            chat.customNavigationController = navigation
++            chat.canReadHistory.set(false)
++            chat.dismissPreviewing = { animateIn in dismissPreview?(animateIn) ?? {} }
++            preview = chat
++        }
++        let source = xgramHubPreviewSource(controller: preview, node: node, navigation: navigation)
++        let menu = makeContextController(context: owner, presentationData: self.currentPresentationData, source: source, items: items, gesture: gesture)
++        dismissPreview = { [weak self, weak menu] animateIn in
++            guard let self, let menu else { return {} }
++            if animateIn {
++                self.accountUsage.openChat(key.accountId)
++                menu.statusBar.statusBarStyle = .Ignore
++                menu.animateDismissalIfNeeded()
++                self.present(menu, in: .window(.root))
++                return { menu.dismissNow() }
++            }
++            menu.dismiss()
++            return {}
++        }
++        self.presentInGlobalOverlay(menu)
++    }
++
++    private func confirmRemoval(_ key: XGramAccountHubChatKey) {
++        guard let owner = self.accounts[key.accountId], let row = self.rows[key], let peer = row.item.renderedPeer.peer else { return }
++        if owner.isFrozen {
++            self.push(owner.sharedContext.makeAccountFreezeInfoScreen(context: owner))
++            return
++        }
++        let strings = self.currentPresentationData.strings
++        let accountName = row.accountPeer?.displayTitle(strings: strings, displayOrder: self.currentPresentationData.nameDisplayOrder)
++        let scope = [accountName ?? "", self.title(for: row)].filter { !$0.isEmpty }.joined(separator: " · ")
++        var choices: [TextAlertAction] = []
++        func destructive(_ title: String, _ perform: @escaping (AccountContext) -> Void) {
++            choices.append(TextAlertAction(type: .destructiveAction, title: title, action: { [weak self] in
++                guard let self, let account = self.accounts[key.accountId], !account.isFrozen, self.rows[key] != nil else { return }
++                perform(account)
++            }))
++        }
++        if case .community = peer {
++            destructive(strings.ChatList_UngroupCommunity_Action) { account in
++                let _ = account.engine.peers.toggleCommunityCollapsedInDialogs(communityId: key.peerId, collapsed: false).startStandalone()
++            }
++        } else {
++            let title: String
++            if case let .channel(channel) = peer {
++                if case .broadcast = channel.info {
++                    title = strings.Channel_LeaveChannel
++                } else {
++                    title = self.text("Leave group", "Покинуть группу")
++                }
++            } else if case .group = peer {
++                title = self.text("Leave group", "Покинуть группу")
++            } else if peer.xgramBlockBotOnDeletion {
++                title = self.text("Block and delete", "Заблокировать и удалить")
++            } else {
++                title = self.text("Delete for me", "Удалить у меня")
++            }
++            destructive(title) { account in
++                let _ = account.engine.peers.removePeerChats(peerIds: [key.peerId], deleteGloballyIfPossible: false).startStandalone()
++            }
++            if self.deletionMode(key) == .both {
++                destructive(self.text("Delete for both", "Удалить у обоих")) { [weak self] account in
++                    guard self?.deletionMode(key) == .both else { return }
++                    let _ = account.engine.peers.removePeerChats(peerIds: [key.peerId], deleteGloballyIfPossible: true).startStandalone()
++                }
++            }
++        }
++        choices.append(TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {}))
++        self.present(textAlertController(context: owner, title: scope, text: "", actions: choices, actionLayout: .vertical), in: .window(.root))
 +    }
 +
 +    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
@@ -12228,6 +12514,78 @@ index 598a996a730bebfdc4c6bc08edd0bfe4fa4a980c..73884a02d2ef8ac53d4fdc7d24116411
      private func updateAccessibilityTraits(item: ItemListPeerItem) {
          var traits: UIAccessibilityTraits = []
          if self.accessibilityActivateAction != nil || (item.action != nil && item.selectable) {
+diff --git a/submodules/ItemListUI/Sources/Items/ItemListDisclosureItem.swift b/submodules/ItemListUI/Sources/Items/ItemListDisclosureItem.swift
+index abc94b0174163b46f0feece2dfd6098c3ee10cbf..2dd810abf24dbccf4c4849830734ccc524395f77 100644
+--- a/submodules/ItemListUI/Sources/Items/ItemListDisclosureItem.swift
++++ b/submodules/ItemListUI/Sources/Items/ItemListDisclosureItem.swift
+@@ -48,6 +48,8 @@ public enum ItemListDisclosureItemDetailLabelColor {
+ }
+ 
+ public class ItemListDisclosureItem: ListViewItem, ItemListItem, ListItemComponentAdaptor.ItemGenerator {
++    /// A noninteractive 40pt preview, created only while the row is visible.
++    public var makeLeadingPreview: (() -> UIView)?
+     let presentationData: ItemListPresentationData
+     let systemStyle: ItemListSystemStyle
+     let icon: UIImage?
+@@ -224,6 +226,27 @@ public class ItemListDisclosureItemNode: ListViewItemNode, ItemListItemNode {
+     private let activateArea: AccessibilityAreaNode
+     
+     private var item: ItemListDisclosureItem?
++    private var leadingPreview: UIView?
++    private var leadingPreviewFrame = CGRect.zero
++
++    override public var visibility: ListViewItemNodeVisibility {
++        didSet {
++            if (self.visibility == .none) != (oldValue == .none), self.item?.makeLeadingPreview != nil {
++                self.updateLeadingPreview()
++            }
++        }
++    }
++
++    private func updateLeadingPreview() {
++        self.leadingPreview?.removeFromSuperview()
++        self.leadingPreview = nil
++        guard self.visibility != .none, let preview = self.item?.makeLeadingPreview?() else { return }
++        preview.isUserInteractionEnabled = false
++        preview.accessibilityElementsHidden = true
++        preview.frame = self.leadingPreviewFrame
++        self.view.addSubview(preview)
++        self.leadingPreview = preview
++    }
+     
+     override public var canBeSelected: Bool {
+         if let item = self.item, let _ = item.action {
+@@ -419,7 +442,9 @@ public class ItemListDisclosureItemNode: ListViewItemNode, ItemListItemNode {
+             let itemSeparatorColor: UIColor
+             
+             var leftInset = 16.0 + params.leftInset
+-            if item.icon != nil {
++            if item.makeLeadingPreview != nil {
++                leftInset += 52.0
++            } else if item.icon != nil {
+                 leftInset += item.noInsets ? 49.0 : 43.0
+             } else if item.iconPeer != nil {
+                 leftInset += 46.0
+@@ -555,7 +580,7 @@ public class ItemListDisclosureItemNode: ListViewItemNode, ItemListItemNode {
+             if let additionalDetailLabelInfo = additionalDetailLabelInfo {
+                 height += titleSpacing + additionalDetailLabelInfo.0.size.height
+             }
+-            if item.iconPeer != nil {
++            if item.iconPeer != nil || item.makeLeadingPreview != nil {
+                 height = max(height, 40.0 + verticalInset * 2.0)
+             }
+             
+@@ -581,6 +606,10 @@ public class ItemListDisclosureItemNode: ListViewItemNode, ItemListItemNode {
+             return (ListViewItemNodeLayout(contentSize: contentSize, insets: insets), { [weak self] in
+                 if let strongSelf = self {
+                     strongSelf.item = item
++                    if item.makeLeadingPreview != nil || strongSelf.leadingPreview != nil {
++                        strongSelf.leadingPreviewFrame = CGRect(x: params.leftInset + 16.0, y: 13.0, width: 40.0, height: 40.0)
++                        strongSelf.updateLeadingPreview()
++                    }
+                     
+                     strongSelf.activateArea.frame = CGRect(origin: CGPoint(x: params.leftInset, y: 0.0), size: CGSize(width: params.width - params.leftInset - params.rightInset, height: layout.contentSize.height))
+                     strongSelf.activateArea.accessibilityLabel = item.title
 diff --git a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift b/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
 index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..1a7e255a7eb4e2c7fe8986f164fe7d034d7c607f 100644
 --- a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
@@ -13249,12 +13607,570 @@ index 0000000000000000000000000000000000000000..e81790bbc0dd8791e57462d817ed511d
 +    }
 +    return controller
 +}
+diff --git a/submodules/SettingsUI/Sources/XGramArchiveMediaView.swift b/submodules/SettingsUI/Sources/XGramArchiveMediaView.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ae95df6040631c5db66abab9f64c8f7499dd6ff
+--- /dev/null
++++ b/submodules/SettingsUI/Sources/XGramArchiveMediaView.swift
+@@ -0,0 +1,118 @@
++import AccountContext
++import AnimatedStickerNode
++import AsyncDisplayKit
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import UIKit
++
++/// A visible archive thumbnail or the full-width inline attachment on a detail page.
++final class XGramArchiveMediaView: UIControl {
++    private let image = UIImageView()
++    private let symbol = UIImageView()
++    private let request = MetaDisposable()
++    private var sticker: DefaultAnimatedStickerNodeImpl?
++    private var stickerSource: XGramArchiveStickerSource?
++    private let compact: Bool
++    private let context: AccountContext
++    private let message: XGramArchivedMessage
++    private let round: Bool
++
++    init(context: AccountContext, message: XGramArchivedMessage, theme: PresentationTheme, compact: Bool) {
++        self.context = context
++        self.message = message
++        self.compact = compact
++        self.round = message.attachment?.video == .round
++        super.init(frame: .zero)
++        self.clipsToBounds = true
++        self.backgroundColor = theme.list.itemAccentColor.withAlphaComponent(0.09)
++        self.image.contentMode = compact ? .scaleAspectFill : .scaleAspectFit
++        self.symbol.contentMode = .scaleAspectFit
++        self.symbol.tintColor = theme.list.itemAccentColor
++        self.addSubview(self.image)
++        self.addSubview(self.symbol)
++        guard let file = message.attachment else { return }
++        self.accessibilityLabel = file.fileName
++        self.accessibilityTraits = .button
++        self.isEnabled = !compact && file.byteCount > 0
++        self.addTarget(self, action: #selector(self.openMedia), for: .touchUpInside)
++        let kind = XGramArchivedAttachmentKind(attachment: file)
++        if file.byteCount == 0 {
++            self.symbol.image = UIImage(systemName: "exclamationmark.triangle")
++        } else if kind == .file && file.isThumbnail != true {
++            self.symbol.image = UIImage(systemName: file.isVoice == true ? "waveform.circle.fill" : "doc.fill")
++        } else {
++            self.symbol.image = UIImage(systemName: kind == .video ? "play.circle.fill" : "photo")
++        }
++    }
++
++    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
++
++    deinit {
++        self.request.dispose()
++    }
++
++    override func didMoveToWindow() {
++        super.didMoveToWindow()
++        if self.window == nil {
++            self.request.set(nil)
++            self.sticker?.visibility = false
++            return
++        }
++        guard let file = self.message.attachment, file.byteCount > 0,
++              XGramArchivedAttachmentKind(attachment: file).isVisual || file.isThumbnail == true else { return }
++        if let sticker = self.sticker {
++            sticker.visibility = true
++            return
++        }
++        guard self.image.image == nil else { return }
++        self.request.set((xgramArchivedAttachmentPreview(account: self.context.account, message: self.message, fullPreview: !self.compact)
++        |> deliverOnMainQueue).start(next: { [weak self] value in
++            guard let self, self.window != nil else { return }
++            switch value {
++            case let .image(image):
++                self.image.image = image
++                self.symbol.isHidden = true
++            case let .video(image):
++                self.image.image = image
++                self.symbol.image = UIImage(systemName: "play.circle.fill")
++                if image != nil {
++                    self.symbol.backgroundColor = UIColor.black.withAlphaComponent(0.38)
++                    self.symbol.tintColor = .white
++                }
++            case let .animatedSticker(source):
++                self.stickerSource = source
++                let sticker = DefaultAnimatedStickerNodeImpl()
++                self.sticker = sticker
++                sticker.isUserInteractionEnabled = false
++                sticker.automaticallyLoadFirstFrame = true
++                self.insertSubview(sticker.view, belowSubview: self.symbol)
++                let size = self.compact ? 100 : 384
++                sticker.setup(source: source, width: size, height: size, playbackMode: self.compact || UIAccessibility.isReduceMotionEnabled ? .once : .loop, mode: .direct(cachePathPrefix: nil))
++                sticker.visibility = true
++                self.symbol.isHidden = true
++                self.setNeedsLayout()
++            case .unavailable:
++                self.symbol.image = UIImage(systemName: "exclamationmark.triangle")
++            }
++        }))
++    }
++
++    override func layoutSubviews() {
++        super.layoutSubviews()
++        self.layer.cornerRadius = self.round ? min(self.bounds.width, self.bounds.height) * 0.5 : (self.compact ? 9 : 14)
++        self.image.frame = self.bounds
++        let side: CGFloat = self.compact ? 21 : 42
++        self.symbol.frame = CGRect(x: self.bounds.midX - side / 2, y: self.bounds.midY - side / 2, width: side, height: side)
++        self.symbol.layer.cornerRadius = side / 2
++        if let sticker = self.sticker {
++            let length = min(self.bounds.height, self.bounds.width)
++            sticker.frame = CGRect(x: self.bounds.midX - length / 2, y: self.bounds.midY - length / 2, width: length, height: length)
++            sticker.updateLayout(size: sticker.bounds.size)
++        }
++    }
++
++    @objc private func openMedia() {
++        xgramPerformArchiveAction(.open, context: self.context, message: self.message, sourceView: { [weak self] in self })
++    }
++}
+diff --git a/submodules/SettingsUI/Sources/XGramArchivePager.swift b/submodules/SettingsUI/Sources/XGramArchivePager.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..72d014717bb86c5edc92ad5a3eab8a6eb2ec7113
+--- /dev/null
++++ b/submodules/SettingsUI/Sources/XGramArchivePager.swift
+@@ -0,0 +1,348 @@
++import AccountContext
++import AlertUI
++import AsyncDisplayKit
++import Display
++import Foundation
++import ItemListUI
++import PresentationDataUtils
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import UIKit
++
++private final class XGramArchivePageCell: UICollectionViewCell {
++    private let scroll = UIScrollView()
++    private let stack = UIStackView()
++
++    override init(frame: CGRect) {
++        super.init(frame: frame)
++        self.scroll.contentInsetAdjustmentBehavior = .never
++        self.scroll.alwaysBounceVertical = true
++        self.scroll.scrollsToTop = false
++        self.scroll.isDirectionalLockEnabled = true
++        self.scroll.frame = self.contentView.bounds
++        self.scroll.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        self.contentView.addSubview(self.scroll)
++        self.stack.axis = .vertical
++        self.stack.spacing = 12
++        self.stack.translatesAutoresizingMaskIntoConstraints = false
++        self.scroll.addSubview(self.stack)
++        let content = self.scroll.contentLayoutGuide
++        NSLayoutConstraint.activate([
++            self.stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
++            self.stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -24),
++            self.stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
++            self.stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
++            self.stack.widthAnchor.constraint(equalTo: self.scroll.frameLayoutGuide.widthAnchor, constant: -32)
++        ])
++    }
++
++    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
++
++    override func prepareForReuse() {
++        super.prepareForReuse()
++        self.reset()
++    }
++
++    private func reset() {
++        for view in self.stack.arrangedSubviews { view.removeFromSuperview() }
++        self.scroll.setContentOffset(.zero, animated: false)
++    }
++
++    func configure(context: AccountContext, message: XGramArchivedMessage, presentation: PresentationData, show: @escaping () -> Void) {
++        self.reset()
++        let ru = xgramArchiveUsesRussian(presentation.strings)
++        let data = ItemListPresentationData(presentation)
++        let colors = presentation.theme.list
++        let size = data.fontSize.itemListBaseFontSize
++        let date = DateFormatter()
++        date.locale = Locale(identifier: presentation.strings.baseLanguageCode)
++        date.dateStyle = .medium
++        date.timeStyle = .medium
++
++        func group(spacing: CGFloat, inset: CGFloat) -> UIStackView {
++            let view = UIStackView()
++            view.axis = .vertical
++            view.spacing = spacing
++            view.backgroundColor = colors.itemBlocksBackgroundColor
++            view.layer.cornerRadius = 16
++            view.layer.cornerCurve = .continuous
++            view.clipsToBounds = true
++            view.isLayoutMarginsRelativeArrangement = true
++            view.layoutMargins = UIEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
++            self.stack.addArrangedSubview(view)
++            return view
++        }
++        let card = group(spacing: 8, inset: 14)
++        @discardableResult
++        func label(_ text: String, _ font: UIFont, _ color: UIColor) -> UILabel {
++            let label = UILabel()
++            label.font = font
++            label.numberOfLines = 0
++            label.text = text
++            label.textColor = color
++            label.setContentCompressionResistancePriority(.required, for: .vertical)
++            card.addArrangedSubview(label)
++            return label
++        }
++        let body = UIFont.systemFont(ofSize: size)
++        let caption = UIFont.systemFont(ofSize: max(12, size - 3))
++        let name = [message.chatTitle, message.author == message.chatTitle ? "" : (message.author ?? "")].filter { !$0.isEmpty }.joined(separator: " · ")
++        label(name, .systemFont(ofSize: size, weight: .semibold), colors.itemPrimaryTextColor)
++        let sent = (ru ? "Отправлено" : "Sent") + " · " + date.string(from: message.messageDate)
++        if message.eventDate != nil {
++            label(sent, caption, colors.itemSecondaryTextColor)
++        }
++        if message.kind == .edited, let version = message.source?.versionTimestamp,
++           Double(version) > message.messageDate.timeIntervalSince1970 {
++            label((ru ? "Версия от " : "Version from ") + date.string(from: Date(timeIntervalSince1970: Double(version))), caption, colors.itemSecondaryTextColor)
++        }
++        label(xgramArchiveEventLabel(message, formatter: date, ru: ru), caption, message.eventDate == nil ? colors.itemSecondaryTextColor : colors.itemAccentColor)
++        if let file = message.attachment {
++            if file.byteCount > 0 {
++                let media = XGramArchiveMediaView(context: context, message: message, theme: presentation.theme, compact: false)
++                let host = UIView()
++                host.addSubview(media)
++                media.translatesAutoresizingMaskIntoConstraints = false
++                let visual = XGramArchivedAttachmentKind(attachment: file).isVisual || file.isThumbnail == true
++                let round = file.video == .round
++                let ratio = CGFloat(max(1, file.pixelHeight ?? 1)) / CGFloat(max(1, file.pixelWidth ?? 1))
++                let preferred = media.heightAnchor.constraint(equalTo: media.widthAnchor, multiplier: round ? 1 : min(1.45, max(0.35, ratio)))
++                preferred.priority = .defaultHigh
++                let width = media.widthAnchor.constraint(equalTo: host.widthAnchor)
++                width.priority = UILayoutPriority(999)
++                NSLayoutConstraint.activate([
++                    media.topAnchor.constraint(equalTo: host.topAnchor), media.bottomAnchor.constraint(equalTo: host.bottomAnchor),
++                    media.centerXAnchor.constraint(equalTo: host.centerXAnchor), width,
++                    media.widthAnchor.constraint(lessThanOrEqualTo: host.widthAnchor),
++                    media.widthAnchor.constraint(lessThanOrEqualToConstant: round ? 232 : 600),
++                    media.heightAnchor.constraint(lessThanOrEqualToConstant: 420),
++                    visual ? preferred : media.heightAnchor.constraint(equalToConstant: 64)
++                ])
++                card.addArrangedSubview(host)
++            }
++            let status = file.byteCount == 0 ? (ru ? "Файл недоступен" : "File unavailable") :
++                (file.isThumbnail == true ? (ru ? "Только миниатюра" : "Preview only") : ByteCountFormatter.string(fromByteCount: Int64(file.byteCount), countStyle: .file))
++            label([file.fileName, status].filter { !$0.isEmpty }.joined(separator: " · "), caption, colors.itemSecondaryTextColor)
++        }
++        if !message.text.isEmpty {
++            label("", body, colors.itemPrimaryTextColor).attributedText = xgramArchiveFormattedText(message, presentationData: data)
++        }
++        let actions = XGramArchiveAction.available(for: message).filter { $0 != .open }
++        guard !actions.isEmpty || message.source != nil else { return }
++        let controls = group(spacing: 0, inset: 0)
++        func addAction(_ title: String, symbol: String, perform: @escaping () -> Void) {
++            if !controls.arrangedSubviews.isEmpty {
++                let separator = UIView()
++                separator.backgroundColor = colors.itemBlocksSeparatorColor
++                separator.heightAnchor.constraint(equalToConstant: UIScreenPixel).isActive = true
++                controls.addArrangedSubview(separator)
++            }
++            var config = UIButton.Configuration.plain()
++            config.title = title
++            config.image = UIImage(systemName: symbol)
++            config.baseForegroundColor = colors.itemAccentColor
++            config.imagePadding = 12
++            config.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
++            let button = UIButton(type: .system)
++            button.configuration = config
++            button.addAction(UIAction { _ in perform() }, for: .touchUpInside)
++            button.contentHorizontalAlignment = .leading
++            button.titleLabel?.numberOfLines = 0
++            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
++            controls.addArrangedSubview(button)
++        }
++        if message.source != nil {
++            addAction(ru ? "Показать в чате" : "Show in Chat", symbol: "bubble.left", perform: show)
++        }
++        for action in actions {
++            addAction(action.title(russian: ru), symbol: action.symbol) {
++                xgramPerformArchiveAction(action, context: context, message: message)
++            }
++        }
++    }
++}
++
++final class XGramArchivePager: ViewController, UICollectionViewDataSource, UICollectionViewDelegate {
++    private let context: AccountContext
++    private var presentation: PresentationData
++    private let flow: UICollectionViewFlowLayout
++    private let collection: UICollectionView
++    private var pages: XGramArchivePages
++    private var messages: [UUID: XGramArchivedMessage]
++    private let updates = MetaDisposable()
++    private let lookup = MetaDisposable()
++    private var initialScope: XGramArchivedMessage?
++    private var didApplyData = false
++
++    init(context: AccountContext, message: XGramArchivedMessage, visibleIds: [UUID]?) {
++        self.context = context
++        self.presentation = context.sharedContext.currentPresentationData.with { $0 }
++        self.pages = XGramArchivePages(ids: visibleIds ?? [message.id], selected: message.id)
++        self.messages = [message.id: message]
++        self.initialScope = visibleIds == nil ? message : nil
++        let flow = UICollectionViewFlowLayout()
++        flow.scrollDirection = .horizontal
++        flow.minimumLineSpacing = 0
++        flow.minimumInteritemSpacing = 0
++        self.flow = flow
++        self.collection = UICollectionView(frame: .zero, collectionViewLayout: flow)
++        super.init(navigationBarPresentationData: NavigationBarPresentationData(presentationData: self.presentation))
++        self.navigationItem.backBarButtonItem = UIBarButtonItem(title: self.presentation.strings.Common_Back, style: .plain, target: nil, action: nil)
++    }
++
++    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
++
++    deinit {
++        self.updates.dispose()
++        self.lookup.dispose()
++    }
++
++    override func displayNodeDidLoad() {
++        super.displayNodeDidLoad()
++        self.collection.isPagingEnabled = true
++        self.collection.disablesInteractiveTransitionGestureRecognizer = true
++        self.collection.isDirectionalLockEnabled = true
++        self.collection.showsHorizontalScrollIndicator = false
++        self.collection.contentInsetAdjustmentBehavior = .never
++        self.collection.dataSource = self
++        self.collection.delegate = self
++        self.collection.register(XGramArchivePageCell.self, forCellWithReuseIdentifier: "entry")
++        self.displayNode.view.addSubview(self.collection)
++        self.updateTitle()
++        self.updates.set((combineLatest(self.context.sharedContext.presentationData, self.context.account.xgramMessageArchive)
++        |> deliverOnMainQueue).start(next: { [weak self] presentation, archive in
++            guard let self else { return }
++            if let message = self.initialScope, let source = message.source {
++                let scope = archive.matchingEntries(peerId: source.index.id.peerId, threadId: source.threadId, kind: message.kind, query: "")
++                self.pages = XGramArchivePages(ids: scope.map(\.id), selected: message.id)
++            }
++            self.initialScope = nil
++            let ids = Set(self.pages.ids)
++            let entries = (archive.entries ?? []).filter { ids.contains($0.id) }
++            let byId = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
++            self.pages.retain(available: Set(byId.keys))
++            guard self.pages.current != nil else {
++                self.messages.removeAll()
++                self.collection.reloadData()
++                self.dismiss()
++                return
++            }
++            let redraw = self.presentation.theme !== presentation.theme || self.presentation.strings !== presentation.strings ||
++                self.presentation.listsFontSize != presentation.listsFontSize || self.messages != byId || !self.didApplyData
++            self.didApplyData = true
++            self.messages = byId
++            self.presentation = presentation
++            if redraw {
++                self.setNavigationBarPresentationData(NavigationBarPresentationData(presentationData: presentation), animated: false)
++                self.statusBar.statusBarStyle = presentation.theme.rootController.statusBarStyle.style
++                self.collection.backgroundColor = presentation.theme.list.blocksBackgroundColor
++                self.displayNode.backgroundColor = presentation.theme.list.blocksBackgroundColor
++                self.collection.reloadData()
++                self.positionPage()
++                self.updateTitle()
++            }
++        }))
++    }
++
++    override func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
++        super.containerLayoutUpdated(layout, transition: transition)
++        let top = self.cleanNavigationHeight
++        let bottom = max(layout.safeInsets.bottom, layout.insets(options: [.input]).bottom)
++        let frame = CGRect(x: layout.safeInsets.left, y: top, width: max(1, layout.size.width - layout.safeInsets.left - layout.safeInsets.right), height: max(1, layout.size.height - top - bottom))
++        let resized = self.flow.itemSize != frame.size
++        self.collection.frame = frame
++        if resized {
++            self.flow.itemSize = frame.size
++            self.flow.invalidateLayout()
++            self.positionPage()
++        }
++    }
++
++    private func positionPage() {
++        guard self.collection.bounds.width > 0, self.pages.current != nil else { return }
++        self.collection.layoutIfNeeded()
++        self.collection.setContentOffset(CGPoint(x: CGFloat(self.pages.index) * self.collection.bounds.width, y: 0), animated: false)
++    }
++
++    private func updateTitle() {
++        guard let id = self.pages.current, let message = self.messages[id] else { return }
++        let title = xgramArchiveEventName(message, russian: xgramArchiveUsesRussian(self.presentation.strings))
++        self.navigationItem.title = self.pages.ids.count > 1 ? "\(title)  \(self.pages.index + 1)/\(self.pages.ids.count)" : title
++        self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: self.presentation.strings.Common_Delete, style: .plain, target: self, action: #selector(self.removeEntry))
++    }
++
++    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
++        return self.pages.ids.count
++    }
++
++    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
++        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "entry", for: indexPath) as! XGramArchivePageCell
++        let id = self.pages.ids[indexPath.item]
++        if let message = self.messages[id] {
++            cell.configure(context: self.context, message: message, presentation: self.presentation, show: { [weak self] in
++                self?.showInChat(id)
++            })
++        }
++        return cell
++    }
++
++    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
++        self.navigationItem.rightBarButtonItem?.isEnabled = false
++        self.lookup.set(nil)
++    }
++
++    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
++        if !decelerate { self.finishSwipe() }
++    }
++
++    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
++        self.finishSwipe()
++    }
++
++    private func finishSwipe() {
++        let width = self.collection.bounds.width
++        guard width > 0 else { return }
++        self.pages.select(index: Int((self.collection.contentOffset.x / width).rounded()))
++        self.updateTitle()
++    }
++
++    @objc private func removeEntry() {
++        guard let id = self.pages.current, let message = self.messages[id] else { return }
++        xgramConfirmArchiveRemoval(context: self.context, owner: self, ids: [id], scope: message.chatTitle, closeDetail: false)
++    }
++
++    private func showInChat(_ id: UUID) {
++        guard let message = self.messages[id], let source = message.source else { return }
++        let context = self.context
++        self.lookup.set((context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: source.index.id.peerId))
++        |> deliverOnMainQueue).start(next: { [weak self] peer in
++            guard let self, self.pages.current == id, self.view.window != nil else { return }
++            guard let peer, let navigation = self.navigationController as? NavigationController else {
++                let ru = xgramArchiveUsesRussian(self.presentation.strings)
++                self.present(textAlertController(context: context, title: nil, text: ru ? "Чат больше недоступен." : "This chat is no longer available.", actions: [
++                    TextAlertAction(type: .defaultAction, title: self.presentation.strings.Common_OK, action: {})
++                ]), in: .window(.root))
++                return
++            }
++            let location: NavigateToChatControllerParams.Location
++            if case let .channel(channel) = peer, channel.isForumOrMonoForum, let threadId = source.threadId {
++                location = .replyThread(ChatReplyThreadMessage(
++                    peerId: peer.id, threadId: threadId, channelMessageId: nil, isChannelPost: false,
++                    isForumPost: true, isMonoforumPost: channel.isMonoForum, maxMessage: nil,
++                    maxReadIncomingMessageId: nil, maxReadOutgoingMessageId: nil, unreadCount: 0,
++                    initialFilledHoles: IndexSet(), initialAnchor: .automatic, isNotAvailable: false
++                ))
++            } else {
++                location = .peer(peer)
++            }
++            var highlight = ChatControllerSubject.MessageHighlight()
++            highlight.xgramArchiveIndex = source.index
++            let subject = ChatControllerSubject.message(id: .timestamp(source.index.timestamp), highlight: highlight, timecode: nil, setupReply: false)
++            context.sharedContext.navigateToChatController(NavigateToChatControllerParams(
++                navigationController: navigation, context: context, chatLocation: location, subject: subject,
++                keepStack: .always, useExisting: false, forceOpenChat: true
++            ))
++        }))
++    }
++}
+diff --git a/submodules/SettingsUI/Sources/XGramArchivePages.swift b/submodules/SettingsUI/Sources/XGramArchivePages.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..e4ae27dcfdff1f030a0696d98367dc43ea1d229c
+--- /dev/null
++++ b/submodules/SettingsUI/Sources/XGramArchivePages.swift
+@@ -0,0 +1,24 @@
++import Foundation
++
++/// Keep a swipe anchored to the opened results while the live archive changes.
++struct XGramArchivePages {
++    private(set) var ids: [UUID]
++    private(set) var index: Int
++    var current: UUID? { self.ids.isEmpty ? nil : self.ids[self.index] }
++
++    init(ids: [UUID], selected: UUID) {
++        self.ids = ids.contains(selected) ? ids : [selected]
++        self.index = self.ids.firstIndex(of: selected) ?? 0
++    }
++
++    mutating func select(index: Int) {
++        if self.ids.indices.contains(index) { self.index = index }
++    }
++
++    mutating func retain(available: Set<UUID>) {
++        guard let current = self.current else { return }
++        let next = self.ids[self.index...].first(where: available.contains)
++        self.ids.removeAll { !available.contains($0) }
++        self.index = self.ids.firstIndex(of: next ?? current) ?? max(0, self.ids.count - 1)
++    }
++}
+diff --git a/submodules/SettingsUI/Sources/XGramArchivePreviewDecoder.swift b/submodules/SettingsUI/Sources/XGramArchivePreviewDecoder.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..e07804cbf13a3fb63026d3770881e38928c7106e
+--- /dev/null
++++ b/submodules/SettingsUI/Sources/XGramArchivePreviewDecoder.swift
+@@ -0,0 +1,44 @@
++import AVFoundation
++import CoreGraphics
++import Foundation
++import ImageIO
++import SwiftSignalKit
++
++// SwiftSignalKit dispatches next and completion separately. A concurrent queue can
++// complete the stream while its image decode is still running.
++let xgramArchivePreviewQueue = Queue(name: "XGram.ArchivePreview", qos: .userInitiated)
++
++func xgramArchiveImageThumbnail(_ data: Data) -> CGImage? {
++    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
++    let options: [CFString: Any] = [
++        kCGImageSourceCreateThumbnailFromImageAlways: true,
++        kCGImageSourceCreateThumbnailWithTransform: true,
++        kCGImageSourceShouldCacheImmediately: true,
++        kCGImageSourceThumbnailMaxPixelSize: 720
++    ]
++    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
++}
++
++func xgramArchiveVideoPoster(url: URL) -> Signal<CGImage?, NoError> {
++    return Signal { subscriber in
++        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
++        generator.appliesPreferredTrackTransform = true
++        generator.maximumSize = CGSize(width: 720.0, height: 720.0)
++        let finish: (CGImage?) -> Void = { image in
++            subscriber.putNext(image)
++            subscriber.putCompletion()
++        }
++        if #available(iOS 16.0, macOS 13.0, *) {
++            generator.generateCGImageAsynchronously(for: .zero) { image, _, _ in
++                finish(image)
++            }
++        } else {
++            generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: .zero)]) { _, image, _, _, _ in
++                finish(image)
++            }
++        }
++        return ActionDisposable {
++            generator.cancelAllCGImageGeneration()
++        }
++    }
++}
 diff --git a/submodules/SettingsUI/Sources/XGramArchiveViewer.swift b/submodules/SettingsUI/Sources/XGramArchiveViewer.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34269b57d8
+index 0000000000000000000000000000000000000000..596f2309c4ab3bb70c02cc74d2d6abe34235b3f0
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramArchiveViewer.swift
-@@ -0,0 +1,407 @@
+@@ -0,0 +1,385 @@
 +import AVFoundation
 +import AVKit
 +import AccountContext
@@ -13284,7 +14200,6 @@ index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34
 +    case forward
 +    case photos
 +    case files
-+    case share
 +
 +    public var symbol: String {
 +        switch self {
@@ -13295,7 +14210,6 @@ index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34
 +        case .forward: return "arrowshape.turn.up.right"
 +        case .photos: return "square.and.arrow.down"
 +        case .files: return "folder"
-+        case .share: return "square.and.arrow.up"
 +        }
 +    }
 +
@@ -13308,7 +14222,6 @@ index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34
 +        case .forward: return russian ? "Переслать" : "Forward"
 +        case .photos: return russian ? "Сохранить в Фото" : "Save to Photos"
 +        case .files: return russian ? "Сохранить в Файлы" : "Save to Files"
-+        case .share: return russian ? "Поделиться" : "Share"
 +        }
 +    }
 +
@@ -13328,9 +14241,8 @@ index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34
 +                actions.append(.photos)
 +            }
 +            actions.append(.files)
-+            actions.append(.share)
 +        } else if !message.text.isEmpty {
-+            actions.append(contentsOf: [.forward, .share])
++            actions.append(.forward)
 +        }
 +        return actions
 +    }
@@ -13503,21 +14415,6 @@ index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34
 +    context.sharedContext.mainWindow?.present(alert, on: .root)
 +}
 +
-+private func xgramArchiveShare(context: AccountContext, message: XGramArchivedMessage, file: XGramArchiveExport?) {
-+    guard let window = context.sharedContext.mainWindow else { return }
-+    var items: [Any] = []
-+    if let file { items.append(file.url) }
-+    if !message.text.isEmpty { items.append(message.text) }
-+    guard !items.isEmpty else { return }
-+    let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
-+    sheet.completionWithItemsHandler = { [file] _, _, _, _ in withExtendedLifetime(file) {} }
-+    if let view = window.viewController?.view {
-+        sheet.popoverPresentationController?.sourceView = view
-+        sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
-+    }
-+    window.presentNative(sheet)
-+}
-+
 +private func xgramArchiveSavePhoto(context: AccountContext, file: XGramArchiveExport, isVideo: Bool, ru: Bool) {
 +    PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
 +        guard status == .authorized || status == .limited else {
@@ -13607,7 +14504,6 @@ index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34
 +        return
 +    }
 +    guard let attachment = message.attachment, attachment.byteCount > 0, action == .open || attachment.isThumbnail != true else {
-+        if action == .share { xgramArchiveShare(context: context, message: message, file: nil) }
 +        if action == .forward { xgramArchiveForward(context: context, message: message, media: nil) }
 +        return
 +    }
@@ -13649,8 +14545,6 @@ index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34
 +            xgramArchiveOpen(context: context, file: file, attachment: attachment, sourceView: sourceView)
 +        case .forward:
 +            xgramArchiveForward(context: context, message: message, media: media)
-+        case .share:
-+            xgramArchiveShare(context: context, message: message, file: file)
 +        case .photos:
 +            xgramArchiveSavePhoto(context: context, file: file, isVideo: attachment.mimeType.lowercased().hasPrefix("video/"), ru: ru)
 +        case .files:
@@ -13662,12 +14556,140 @@ index 0000000000000000000000000000000000000000..d683138f47171a5abe28a9ed37d2fd34
 +        }
 +    })
 +}
+diff --git a/submodules/SettingsUI/Sources/XGramArchivedAttachmentPreview.swift b/submodules/SettingsUI/Sources/XGramArchivedAttachmentPreview.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..52d03889a33ddd060b9c6900932ac9f67bc9801e
+--- /dev/null
++++ b/submodules/SettingsUI/Sources/XGramArchivedAttachmentPreview.swift
+@@ -0,0 +1,122 @@
++import Foundation
++import SwiftSignalKit
++import TelegramCore
++import TinyThumbnail
++import UIKit
++import WebPBinding
++
++public enum XGramArchivedAttachmentKind: Equatable {
++    case image
++    case video
++    case sticker(XGramArchivedMessage.Attachment.Sticker)
++    case file
++
++    public var isSticker: Bool {
++        if case .sticker = self { return true }
++        return false
++    }
++
++    public var isVisual: Bool {
++        return self != .file
++    }
++
++    public init(attachment: XGramArchivedMessage.Attachment) {
++        if let sticker = attachment.sticker {
++            self = .sticker(sticker)
++            return
++        }
++        if attachment.video != nil {
++            self = .video
++            return
++        }
++        let mimeType = attachment.mimeType.lowercased()
++        let fileExtension = (attachment.fileName as NSString).pathExtension.lowercased()
++        // Earlier archives retained the file name and MIME type as their only format hints.
++        if attachment.isThumbnail == nil && (mimeType == "image/webp" || fileExtension == "webp") {
++            self = .sticker(.staticImage)
++        } else if attachment.isThumbnail == nil && (mimeType == "application/x-tgsticker" || fileExtension == "tgs") {
++            self = .sticker(.animatedTGS)
++        } else if attachment.isThumbnail == nil && (mimeType == "video/webm" || fileExtension == "webm") {
++            self = .sticker(.videoWebM)
++        } else if mimeType.hasPrefix("image/") {
++            self = .image
++        } else if mimeType.hasPrefix("video/") {
++            self = .video
++        } else {
++            self = .file
++        }
++    }
++}
++
++public enum XGramArchivedAttachmentPreview {
++    case image(UIImage)
++    case video(UIImage?)
++    case animatedSticker(XGramArchiveStickerSource)
++    case unavailable
++}
++
++private func xgramArchivedAttachmentImage(_ data: Data) -> UIImage? {
++    if let image = xgramArchiveImageThumbnail(data) {
++        return UIImage(cgImage: image)
++    }
++    if let image = UIImage(data: data), image.cgImage != nil {
++        return image
++    }
++    return WebP.convert(fromWebP: data)
++}
++
++private func xgramArchivedAttachmentData(_ data: Data?, attachment: XGramArchivedMessage.Attachment) -> Data? {
++    guard let data, !data.isEmpty, data.count == attachment.byteCount else { return nil }
++    if attachment.mimeType == "image/x-telegram-stripped" {
++        return decodeTinyThumbnail(data: data)
++    }
++    return data
++}
++
++public func xgramArchivedAttachmentPreview(account: Account, message: XGramArchivedMessage, fullPreview: Bool = false) -> Signal<XGramArchivedAttachmentPreview, NoError> {
++    guard let attachment = message.attachment, attachment.byteCount > 0 else { return .single(.unavailable) }
++    if attachment.isThumbnail != true, attachment.video != nil, attachment.byteCount > 2 * 1024 * 1024 {
++        return account.xgramArchivePoster(message: message)
++        |> deliverOn(xgramArchivePreviewQueue)
++        |> mapToSignal { result -> Signal<XGramArchivedAttachmentPreview, NoError> in
++            if let (bytes, stripped) = result {
++                let data = stripped ? decodeTinyThumbnail(data: bytes) : bytes
++                if let image = data.flatMap({ xgramArchivedAttachmentImage($0) }) {
++                    return .single(.video(image))
++                }
++            }
++            guard fullPreview else { return .single(.video(nil)) }
++            return xgramArchiveDecodeFile(account: account, message: message, attachment: attachment)
++        }
++    }
++    return xgramArchiveDecodeFile(account: account, message: message, attachment: attachment)
++}
++
++private func xgramArchiveDecodeFile(account: Account, message: XGramArchivedMessage, attachment: XGramArchivedMessage.Attachment) -> Signal<XGramArchivedAttachmentPreview, NoError> {
++    return account.xgramArchiveExport(message: message, fileName: xgramArchiveFileName(attachment))
++    |> deliverOn(xgramArchivePreviewQueue)
++    |> mapToSignal { file -> Signal<XGramArchivedAttachmentPreview, NoError> in
++        guard let file else { return .single(.unavailable) }
++        let kind = XGramArchivedAttachmentKind(attachment: attachment)
++        if attachment.isThumbnail != true {
++            switch kind {
++            case .video:
++                return xgramArchiveVideoPoster(url: file.url)
++                |> map { image in
++                    return withExtendedLifetime(file) {
++                        XGramArchivedAttachmentPreview.video(image.map { UIImage(cgImage: $0) })
++                    }
++                }
++            case let .sticker(format) where format != .staticImage:
++                return .single(.animatedSticker(XGramArchiveStickerSource(file: file, isVideo: format == .videoWebM)))
++            case .file:
++                return .single(.unavailable)
++            default:
++                break
++            }
++        }
++        let bytes = try? Data(contentsOf: file.url, options: .mappedIfSafe)
++        guard let data = xgramArchivedAttachmentData(bytes, attachment: attachment) else { return .single(.unavailable) }
++        return .single(xgramArchivedAttachmentImage(data).map { .image($0) } ?? .unavailable)
++    }
++}
 diff --git a/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e9d1bd664
+index 0000000000000000000000000000000000000000..0bc49278534b03549159d292b5ddb5a540aeaa88
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,399 @@
 +import AccountContext
 +import AlertUI
 +import Display
@@ -13718,39 +14740,12 @@ index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e
 +    }
 +}
 +
-+private struct XGramArchiveDetailEntry: ItemListNodeEntry {
-+    let section: ItemListSectionId
-+    let stableId: String
-+    let title: String
-+    var action: XGramArchiveAction? = nil
-+    var formattedMessage: XGramArchivedMessage? = nil
-+
-+    static func < (lhs: Self, rhs: Self) -> Bool {
-+        return lhs.section < rhs.section
-+    }
-+
-+    func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
-+        let actions = arguments as! XGramArchiveDetailActions
-+        if let message = self.formattedMessage {
-+            let text = xgramArchiveFormattedText(message, presentationData: presentationData)
-+            return ItemListTextItem(presentationData: presentationData, text: .custom(context: actions.context, string: text), sectionId: self.section)
-+        }
-+        if let action = self.action {
-+            return ItemListActionItem(
-+                presentationData: presentationData, systemStyle: .glass, title: self.title,
-+                kind: .generic, alignment: .natural, sectionId: self.section, style: .blocks, action: { actions.perform(action) }
-+            )
-+        }
-+        return ItemListTextItem(presentationData: presentationData, text: .plain(self.title), sectionId: self.section)
-+    }
-+}
-+
-+private func xgramArchiveUsesRussian(_ strings: PresentationStrings) -> Bool {
++func xgramArchiveUsesRussian(_ strings: PresentationStrings) -> Bool {
 +    let language = strings.baseLanguageCode
 +    return language == "ru" || language.hasPrefix("ru-")
 +}
 +
-+private func xgramArchiveEventName(_ message: XGramArchivedMessage, russian: Bool) -> String {
++func xgramArchiveEventName(_ message: XGramArchivedMessage, russian: Bool) -> String {
 +    if message.isViewOnce { return russian ? "Одноразовое медиа" : "View-once media" }
 +    switch message.kind {
 +    case .deleted:
@@ -13760,12 +14755,7 @@ index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e
 +    }
 +}
 +
-+private struct XGramArchiveDetailActions {
-+    let context: AccountContext
-+    let perform: (XGramArchiveAction) -> Void
-+}
-+
-+private func xgramArchiveFormattedText(_ message: XGramArchivedMessage, presentationData: ItemListPresentationData) -> NSAttributedString {
++func xgramArchiveFormattedText(_ message: XGramArchivedMessage, presentationData: ItemListPresentationData) -> NSAttributedString {
 +    let size = presentationData.fontSize.itemListBaseFontSize
 +    let result = NSMutableAttributedString(string: message.text, attributes: [
 +        .font: UIFont.systemFont(ofSize: size),
@@ -13821,60 +14811,19 @@ index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e
 +    ]), in: .window(.root))
 +}
 +
-+public func xgramArchiveMessageController(context: AccountContext, message: XGramArchivedMessage) -> ViewController {
-+    weak var owner: ItemListController?
-+    let id = message.id
-+    let current = context.account.xgramMessageArchive
-+    |> map { archive in archive.entries?.first(where: { $0.id == id }) }
-+    |> distinctUntilChanged
-+    let signal = combineLatest(context.sharedContext.presentationData, current)
-+    |> deliverOnMainQueue
-+    |> map { presentationData, current -> (ItemListControllerState, (ItemListNodeState, Any)) in
-+        let presentation = ItemListPresentationData(presentationData)
-+        let ru = xgramArchiveUsesRussian(presentationData.strings)
-+        var entries: [XGramArchiveDetailEntry] = []
-+        var remove: ItemListNavigationButton?
-+        if let current {
-+            let date = current.kind == .edited ? current.source.map { Date(timeIntervalSince1970: Double($0.versionTimestamp)) } ?? current.messageDate : current.messageDate
-+            let stamp = DateFormatter.localizedString(from: date, dateStyle: .medium, timeStyle: .medium)
-+            let byline = [current.chatTitle, current.author == current.chatTitle ? "" : (current.author ?? ""), stamp].filter { !$0.isEmpty }.joined(separator: " · ")
-+            entries.append(XGramArchiveDetailEntry(section: 0, stableId: "byline", title: byline))
-+            if !current.text.isEmpty {
-+                entries.append(XGramArchiveDetailEntry(section: 1, stableId: "message", title: current.text, formattedMessage: current))
-+            }
-+            if let file = current.attachment {
-+                let ready = file.byteCount > 0 && file.isThumbnail != true
-+                let status: String
-+                if ready {
-+                    status = ByteCountFormatter.string(fromByteCount: Int64(file.byteCount), countStyle: .file)
-+                } else if file.byteCount > 0 {
-+                    status = ru ? "Только миниатюра" : "Preview only"
-+                } else {
-+                    status = ru ? "Файл недоступен" : "File unavailable"
-+                }
-+                entries.append(XGramArchiveDetailEntry(section: 2, stableId: "filename", title: file.fileName + " · " + status))
-+            }
-+            for (index, action) in XGramArchiveAction.available(for: current).enumerated() {
-+                entries.append(XGramArchiveDetailEntry(section: ItemListSectionId(3 + index), stableId: action.rawValue, title: action.title(russian: ru), action: action))
-+            }
-+            remove = ItemListNavigationButton(content: .text(presentationData.strings.Common_Delete), style: .regular, enabled: true, action: {
-+                guard let owner else { return }
-+                xgramConfirmArchiveRemoval(context: context, owner: owner, ids: [id], scope: byline, closeDetail: true)
-+            })
-+        } else {
-+            entries.append(XGramArchiveDetailEntry(section: 0, stableId: "missing", title: ru ? "Запись недоступна." : "This record is unavailable."))
-+        }
-+        let title = xgramArchiveEventName(message, russian: ru)
-+        let state = ItemListControllerState(presentationData: presentation, title: .text(title), leftNavigationButton: nil, rightNavigationButton: remove, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
-+        let list = ItemListNodeState(presentationData: presentation, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled)
-+        let actions = XGramArchiveDetailActions(context: context, perform: { action in
-+            if let current { xgramPerformArchiveAction(action, context: context, message: current) }
-+        })
-+        return (state, (list, actions))
++func xgramArchiveEventLabel(_ message: XGramArchivedMessage, formatter: DateFormatter, ru: Bool) -> String {
++    if let eventDate = message.eventDate {
++        let action = message.kind == .deleted ? (ru ? "Удалено" : "Deleted") : (ru ? "Изменено" : "Edited")
++        return action + " · " + formatter.string(from: eventDate)
 +    }
-+    let controller = ItemListController(context: context, state: signal)
-+    owner = controller
-+    return controller
++    let sent = (ru ? "Отправлено" : "Sent") + " · " + formatter.string(from: message.messageDate)
++    if message.isViewOnce { return sent }
++    let unknown = message.kind == .deleted ? (ru ? "Время удаления неизвестно" : "Deletion time unknown") : (ru ? "Время правки неизвестно" : "Edit time unknown")
++    return sent + "\n" + unknown
++}
++
++public func xgramArchiveMessageController(context: AccountContext, message: XGramArchivedMessage, visibleIds: [UUID]? = nil) -> ViewController {
++    return XGramArchivePager(context: context, message: message, visibleIds: visibleIds)
 +}
 +
 +private func xgramArchiveIssueText(_ issue: XGramArchiveIssue, ru: Bool) -> String {
@@ -13903,9 +14852,26 @@ index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e
 +private enum XGramArchiveBrowserAction {
 +    case search(String)
 +    case finishSearch
++    case chooseChatKind
 +    case retry
 +    case clear
 +    case open(XGramArchivedMessage)
++}
++
++private struct XGramArchiveBrowserArguments {
++    let context: AccountContext
++    let run: (XGramArchiveBrowserAction) -> Void
++}
++
++private extension XGramArchiveChatKind {
++    func title(ru: Bool) -> String {
++        switch self {
++        case .all: return ru ? "Все чаты" : "All chats"
++        case .direct: return ru ? "Личные сообщения" : "Private chats"
++        case .channels: return ru ? "Каналы" : "Channels"
++        case .groups: return ru ? "Группы" : "Groups"
++        }
++    }
 +}
 +
 +private struct XGramArchiveBrowserEntry: ItemListNodeEntry {
@@ -13923,7 +14889,8 @@ index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e
 +    }
 +
 +    func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
-+        let run = arguments as! (XGramArchiveBrowserAction) -> Void
++        let args = arguments as! XGramArchiveBrowserArguments
++        let run = args.run
 +        if let message = self.message {
 +            // Both disclosure detail slots start directly below the title. Give the
 +            // entire caption to one text layout so preview and date wrap together.
@@ -13936,11 +14903,19 @@ index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e
 +            if let detail = self.detail, !detail.isEmpty {
 +                caption.append(NSAttributedString(string: (caption.length == 0 ? "" : "\n") + detail, font: Font.regular(floor(baseSize * 14.0 / 17.0)), textColor: presentationData.theme.list.itemSecondaryTextColor))
 +            }
-+            return ItemListDisclosureItem(
++            let row = ItemListDisclosureItem(
 +                presentationData: presentationData, systemStyle: .glass, title: self.title, titleFont: .bold,
 +                label: caption.string, attributedLabel: caption, labelStyle: .multilineDetailText,
 +                sectionId: self.section, style: .blocks, action: { run(.open(message)) }
 +            )
++            if message.attachment != nil {
++                row.makeLeadingPreview = { [context = args.context] in
++                    XGramArchiveMediaView(context: context, message: message, theme: presentationData.theme, compact: true)
++                }
++            }
++            return row
++        } else if self.stableId == "chatKind" {
++            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: self.title, label: self.subtitle, sectionId: self.section, style: .blocks, action: { run(.chooseChatKind) })
 +        } else if self.stableId == "archiveHeader" {
 +            return ItemListSectionHeaderItem(presentationData: presentationData, text: self.title, multiline: true, sectionId: self.section)
 +        } else if self.stableId == "retry" {
@@ -13959,33 +14934,85 @@ index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e
 +    }
 +}
 +
++private final class XGramArchiveTabSwipe: NSObject, UIGestureRecognizerDelegate {
++    var index: Int
++    weak var owner: ItemListController?
++
++    init(index: Int) {
++        self.index = index
++        super.init()
++    }
++
++    func install(on controller: ItemListController) {
++        self.owner = controller
++        controller.view.disablesInteractiveTransitionGestureRecognizer = true
++        for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
++            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(self.change(_:)))
++            swipe.direction = direction
++            swipe.delegate = self
++            controller.view.addGestureRecognizer(swipe)
++        }
++    }
++
++    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
++        guard let owner, let view = gestureRecognizer.view else { return false }
++        let point = touch.location(in: view)
++        return point.x > 28 && point.x < view.bounds.width - 28 && point.y > owner.cleanNavigationHeight && !(touch.view is UITextInput)
++    }
++
++    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
++        return otherGestureRecognizer is UIPanGestureRecognizer
++    }
++
++    @objc private func change(_ gesture: UISwipeGestureRecognizer) {
++        let rtl = gesture.view?.effectiveUserInterfaceLayoutDirection == .rightToLeft
++        let next = self.index + ((gesture.direction == .left) != rtl ? 1 : -1)
++        if (0 ... 2).contains(next) { self.owner?.titleControlValueChanged?(next) }
++    }
++}
++
 +/// A chat shortcut starts on deleted messages. Settings opens all saved copies for the current account.
 +public func xgramMessageArchiveController(context: AccountContext, peerId: EnginePeer.Id? = nil, threadId: Int64? = nil) -> ViewController {
 +    weak var owner: ItemListController?
 +    let query = ValuePromise<String>("", ignoreRepeated: true)
-+    let tab = ValuePromise<Int>(peerId == nil ? 0 : 1, ignoreRepeated: true)
++    let swipe = XGramArchiveTabSwipe(index: peerId == nil ? 0 : 1)
++    let tab = ValuePromise<Int>(swipe.index, ignoreRepeated: true)
 +    let refresh = ValuePromise<Bool>(true, ignoreRepeated: false)
 +    var clearVisible: (() -> Void)?
++    var visibleIds: [UUID] = []
++    let chatKind = ValuePromise<XGramArchiveChatKind>(.all, ignoreRepeated: true)
++    var selectedKind: XGramArchiveChatKind = .all
 +    let run: (XGramArchiveBrowserAction) -> Void = { action in
 +        switch action {
 +        case let .search(value):
 +            query.set(value)
 +        case .finishSearch:
 +            owner?.view.endEditing(true)
++        case .chooseChatKind:
++            guard let owner else { return }
++            owner.view.endEditing(true)
++            let strings = context.sharedContext.currentPresentationData.with { $0.strings }
++            let ru = xgramArchiveUsesRussian(strings)
++            let options = XGramArchiveChatKind.allCases.map { kind in
++                TextAlertAction(type: .genericAction, title: (kind == selectedKind ? "✓  " : "") + kind.title(ru: ru), action: {
++                    chatKind.set(kind)
++                })
++            } + [TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {})]
++            owner.present(textAlertController(context: context, title: ru ? "Тип чата" : "Chat type", text: "", actions: options, actionLayout: .vertical), in: .window(.root))
 +        case .retry:
 +            refresh.set(true)
 +        case .clear:
 +            clearVisible?()
 +        case let .open(message):
 +            owner?.view.endEditing(true)
-+            owner?.push(xgramArchiveMessageController(context: context, message: message))
++            owner?.push(xgramArchiveMessageController(context: context, message: message, visibleIds: visibleIds))
 +        }
 +    }
 +    let archiveSignal = refresh.get()
-+    |> mapToSignal { _ in context.account.xgramMessageArchive }
-+    let signal = combineLatest(context.sharedContext.presentationData, archiveSignal, tab.get(), query.get())
++    |> mapToSignal { _ in context.account.xgramArchiveBrowser }
++    let signal = combineLatest(context.sharedContext.presentationData, archiveSignal, tab.get(), query.get(), chatKind.get())
 +    |> deliverOnMainQueue
-+    |> map { presentation, archive, index, search -> (ItemListControllerState, (ItemListNodeState, Any)) in
++    |> map { presentation, archive, index, search, filter -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let data = ItemListPresentationData(presentation)
 +        let ru = xgramArchiveUsesRussian(presentation.strings)
 +        let tabs = ru ? ["Все", "Удалённые", "Правки"] : ["All", "Deleted", "Edits"]
@@ -13998,18 +15025,23 @@ index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e
 +        } else {
 +            title = ru ? "Архив сообщений" : "Message archive"
 +        }
-+        let matches = archive.matchingEntries(peerId: peerId, threadId: threadId, kind: kind, query: search)
++        let matches = archive.matchingEntries(peerId: peerId, threadId: threadId, kind: kind, query: search, chatKind: filter)
++        selectedKind = filter
++        visibleIds = matches.map(\.id)
 +        let totalBytes = matches.reduce(0) { $0 + ($1.attachment?.byteCount ?? 0) }
 +        let size = ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file)
 +        var entries = [
 +            XGramArchiveBrowserEntry(section: 0, position: -1, stableId: "archiveHeader", title: title),
 +            XGramArchiveBrowserEntry(section: 0, position: 0, stableId: "query", title: ru ? "Текст, чат, автор или файл" : "Text, chat, author or file", subtitle: search)
 +        ]
++        if peerId == nil {
++            entries.append(XGramArchiveBrowserEntry(section: 0, position: 1, stableId: "chatKind", title: ru ? "Тип чата" : "Chat type", subtitle: filter.title(ru: ru)))
++        }
 +        let summary: String
 +        if let issue = archive.issue {
 +            let warning = xgramArchiveIssueText(issue, ru: ru)
 +            summary = matches.isEmpty ? warning : (ru ? "Записей — \(matches.count)  ·  Вложения — \(size)\n" : "Records — \(matches.count)  ·  Attachments — \(size)\n") + warning
-+            entries.append(XGramArchiveBrowserEntry(section: 0, position: 1, stableId: "retry", title: ru ? "Обновить архив" : "Refresh archive"))
++            entries.append(XGramArchiveBrowserEntry(section: 0, position: 2, stableId: "retry", title: ru ? "Обновить архив" : "Refresh archive"))
 +        } else if matches.isEmpty {
 +            if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
 +                summary = ru ? "Здесь пока нет сохранённых сообщений." : "No messages saved here yet."
@@ -14020,9 +15052,9 @@ index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e
 +            summary = ru ? "Записей — \(matches.count)  ·  Вложения — \(size)" : "Records — \(matches.count)  ·  Attachments — \(size)"
 +        }
 +        if !matches.isEmpty {
-+            entries.append(XGramArchiveBrowserEntry(section: 0, position: 2, stableId: "clear", title: ru ? "Очистить (\(matches.count))" : "Clear (\(matches.count))"))
++            entries.append(XGramArchiveBrowserEntry(section: 0, position: 3, stableId: "clear", title: ru ? "Очистить (\(matches.count))" : "Clear (\(matches.count))"))
 +        }
-+        entries.append(XGramArchiveBrowserEntry(section: 0, position: 3, stableId: "summary", title: summary))
++        entries.append(XGramArchiveBrowserEntry(section: 0, position: 4, stableId: "summary", title: summary))
 +        let formatter = DateFormatter()
 +        formatter.locale = Locale(identifier: presentation.strings.baseLanguageCode)
 +        formatter.dateStyle = .short
@@ -14031,25 +15063,28 @@ index 0000000000000000000000000000000000000000..79c62fc0a102e1293da046af9b23654e
 +            let author = message.author == message.chatTitle ? "" : (message.author ?? "")
 +            let name = [message.chatTitle, author].filter { !$0.isEmpty }.joined(separator: " · ")
 +            let preview = message.text.split(whereSeparator: \.isNewline).first.map { String($0.prefix(160)) } ?? message.attachment?.fileName ?? ""
-+            let stamp = message.kind == .edited ? message.source.map { Date(timeIntervalSince1970: Double($0.versionTimestamp)) } ?? message.messageDate : message.messageDate
-+            let detail = xgramArchiveEventName(message, russian: ru) + " · " + formatter.string(from: stamp)
++            let detail = (message.isViewOnce ? xgramArchiveEventName(message, russian: ru) + " · " : "") + xgramArchiveEventLabel(message, formatter: formatter, ru: ru)
 +            entries.append(XGramArchiveBrowserEntry(section: 1, position: position, stableId: message.id.uuidString, title: name, subtitle: preview, detail: detail, message: message))
 +        }
-+        let ids = Set(matches.map(\.id))
++        let ids = Set(visibleIds)
 +        clearVisible = {
 +            guard let owner, !ids.isEmpty else { return }
-+            let scope = [title, tabs[index], search].filter { !$0.isEmpty }.joined(separator: " · ")
++            let scope = [title, tabs[index], filter == .all ? "" : filter.title(ru: ru), search].filter { !$0.isEmpty }.joined(separator: " · ")
 +            xgramConfirmArchiveRemoval(context: context, owner: owner, ids: ids, scope: scope, closeDetail: false)
 +        }
 +        let navigation = ItemListControllerState(presentationData: data, title: .sectionControl(tabs, index), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
 +        let list = ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled)
-+        return (navigation, (list, run))
++        return (navigation, (list, XGramArchiveBrowserArguments(context: context, run: run)))
 +    }
 +    let controller = ItemListController(context: context, state: signal)
 +    owner = controller
++    controller.didAppear = { [weak controller] firstTime in
++        if firstTime, let controller { swipe.install(on: controller) }
++    }
 +    controller.titleControlValueChanged = { index in
 +        guard (0 ... 2).contains(index) else { return }
 +        owner?.view.endEditing(true)
++        swipe.index = index
 +        tab.set(index)
 +    }
 +    return controller
@@ -15366,11 +16401,23 @@ index 0000000000000000000000000000000000000000..2c600ca87affcf347cf0fe1e999fc85f
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramArchivePolicy.swift b/submodules/TelegramCore/Sources/Settings/XGramArchivePolicy.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e1a1d7bd875c0b5b104c99eb7affe30ef051cb60
+index 0000000000000000000000000000000000000000..99fead5dc541366e10f0b13c66842678d6ca61a9
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramArchivePolicy.swift
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,51 @@
 +import Foundation
++
++/// Unknown legacy chats remain visible under All until a local peer can identify them.
++public enum XGramArchiveChatKind: String, Codable, CaseIterable {
++    case all
++    case direct
++    case channels
++    case groups
++
++    public func includes(_ value: Self?) -> Bool {
++        return self == .all || value == self
++    }
++}
 +
 +/// Local archive options for one signed-in account. New installations start with collection off.
 +public struct XGramMessageArchiveSettings: Codable, Equatable {
@@ -15690,10 +16737,10 @@ index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..4b648e4ed79fc4bdc1f6a05803eb1380fe5074d7
+index 0000000000000000000000000000000000000000..f0776626edd3fa45a9e71f139274354bf70c830a
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
-@@ -0,0 +1,1046 @@
+@@ -0,0 +1,1097 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -15776,6 +16823,9 @@ index 0000000000000000000000000000000000000000..4b648e4ed79fc4bdc1f6a05803eb1380
 +    public let author: String?
 +    public let text: String
 +    public let messageDate: Date
++    /// Local time of the deletion update, or the new edit's server timestamp. Older entries lack this field.
++    public fileprivate(set) var eventDate: Date? = nil
++    public fileprivate(set) var chatKind: XGramArchiveChatKind? = nil
 +    public fileprivate(set) var attachment: Attachment?
 +    public fileprivate(set) var formatting: [MessageTextEntity]? = nil
 +    /// Older archive copies do not carry a trusted chat or message identity.
@@ -15824,12 +16874,13 @@ index 0000000000000000000000000000000000000000..4b648e4ed79fc4bdc1f6a05803eb1380
 +        self.issue = issue
 +    }
 +
-+    public func deletedMessages(peerId: EnginePeer.Id, threadId: Int64?) -> [XGramArchivedMessage] {
-+        guard self.settings.archiveDeleted, let entries = self.entries else { return [] }
++    public func deletedMessages(peerId: EnginePeer.Id, threadId: Int64?, focusedId: EngineMessage.Id? = nil) -> [XGramArchivedMessage] {
++        guard self.settings.archiveDeleted || focusedId != nil, let entries = self.entries else { return [] }
 +        var seen = Set<EngineMessage.Id>()
 +        var messages: [(EngineMessage.Index, XGramArchivedMessage)] = []
 +        for entry in entries.reversed() where entry.kind == .deleted {
 +            guard let source = entry.source, source.index.id.peerId == peerId,
++                  self.settings.archiveDeleted || source.index.id == focusedId,
 +                  threadId == nil || source.threadId == threadId,
 +                  seen.insert(source.index.id).inserted else { continue }
 +            messages.append((source.index, entry))
@@ -15838,12 +16889,13 @@ index 0000000000000000000000000000000000000000..4b648e4ed79fc4bdc1f6a05803eb1380
 +    }
 +
 +    /// Browsing saved copies is independent of the switches controlling future capture.
-+    public func matchingEntries(peerId: EnginePeer.Id?, threadId: Int64?, kind: XGramArchivedMessage.Kind?, query: String) -> [XGramArchivedMessage] {
++    public func matchingEntries(peerId: EnginePeer.Id?, threadId: Int64?, kind: XGramArchivedMessage.Kind?, query: String, chatKind: XGramArchiveChatKind = .all) -> [XGramArchivedMessage] {
 +        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
 +        return (self.entries ?? []).reversed().filter { entry in
 +            if let peerId, entry.source?.index.id.peerId != peerId { return false }
 +            if let threadId, entry.source?.threadId != threadId { return false }
 +            if let kind, entry.kind != kind { return false }
++            guard chatKind.includes(entry.chatKind) else { return false }
 +            return XGramArchivePolicy.matches(term, text: entry.text, chat: entry.chatTitle, author: entry.author, fileName: entry.attachment?.fileName)
 +        }
 +    }
@@ -16124,6 +17176,7 @@ index 0000000000000000000000000000000000000000..4b648e4ed79fc4bdc1f6a05803eb1380
 +            }
 +        }
 +    }
++    var eventDate: Date? = viewOnce ? nil : Date()
 +    let previousFormatting = formatting(message.attributes)
 +    let previousVersion = message.attributes.compactMap { ($0 as? EditedMessageAttribute)?.date }.first ?? message.timestamp
 +    if kind == .edited {
@@ -16131,6 +17184,9 @@ index 0000000000000000000000000000000000000000..4b648e4ed79fc4bdc1f6a05803eb1380
 +            return nil
 +        }
 +        let edit = updated.attributes.compactMap { $0 as? EditedMessageAttribute }.first
++        if let edit, edit.date >= message.timestamp {
++            eventDate = Date(timeIntervalSince1970: Double(edit.date))
++        }
 +        let updatedVersion = edit?.date ?? updated.timestamp
 +        // Refreshes of view counts, file references, polls and webpage previews aren't user edits.
 +        let oldMedia = message.media.filter { $0 is TelegramMediaFile || $0 is TelegramMediaImage }.map { $0.id }
@@ -16160,8 +17216,20 @@ index 0000000000000000000000000000000000000000..4b648e4ed79fc4bdc1f6a05803eb1380
 +    let source = XGramArchivedMessage.Source(index: message.index, threadId: message.threadId, wasIncoming: message.flags.contains(.Incoming), versionTimestamp: previousVersion)
 +    var archived = XGramArchivedMessage(id: archiveId, kind: kind, chatTitle: chat.debugDisplayTitle, author: message.author?.debugDisplayTitle, text: message.text, messageDate: Date(timeIntervalSince1970: Double(message.timestamp)), attachment: media?.attachment, source: source)
 +    archived.formatting = previousFormatting.isEmpty ? nil : previousFormatting
++    archived.eventDate = eventDate
++    archived.chatKind = xgramArchiveChatKind(chat)
 +    if viewOnce { archived.viewOnce = true }
 +    return XGramArchiveCapture(message: archived, attachmentData: media?.data, download: media?.download, mediaPath: mediaBox?.basePath)
++}
++
++private func xgramArchiveChatKind(_ peer: Peer) -> XGramArchiveChatKind? {
++    if peer is TelegramUser { return .direct }
++    if peer is TelegramGroup { return .groups }
++    if let channel = peer as? TelegramChannel {
++        if case .broadcast = channel.info { return .channels }
++        return .groups
++    }
++    return nil
 +}
 +
 +struct XGramArchiveBatch {
@@ -16356,6 +17424,7 @@ index 0000000000000000000000000000000000000000..4b648e4ed79fc4bdc1f6a05803eb1380
 +                let newSize = message.attachment?.byteCount ?? 0
 +                let upgradesThumbnail = last.attachment?.isThumbnail == true && message.attachment?.isThumbnail != true && newSize > 0
 +                guard upgradesThumbnail || (oldSize == 0 && newSize > 0) else { continue }
++                message.eventDate = last.eventDate
 +                replaceIndex = index
 +            } else if message.kind == .edited, let index = edited[id] {
 +                let last = entries[index]
@@ -16669,6 +17738,35 @@ index 0000000000000000000000000000000000000000..4b648e4ed79fc4bdc1f6a05803eb1380
 +        |> distinctUntilChanged
 +        |> filter { $0 }
 +        |> mapToSignal { _ in observeXGramMessageArchive(postbox: postbox) }
++    }
++
++    /// Resolve legacy supergroups and channels only for the browser, never on every chat update.
++    var xgramArchiveBrowser: Signal<XGramMessageArchiveView, NoError> {
++        let postbox = self.postbox
++        return self.xgramMessageArchive
++        |> mapToSignal { archive -> Signal<XGramMessageArchiveView, NoError> in
++            guard var entries = archive.entries, entries.contains(where: { $0.chatKind == nil && $0.source != nil }) else {
++                return .single(archive)
++            }
++            return postbox.transaction { transaction -> XGramMessageArchiveView in
++                var kinds: [EnginePeer.Id: XGramArchiveChatKind] = [:]
++                var resolved = Set<EnginePeer.Id>()
++                for i in entries.indices where entries[i].chatKind == nil {
++                    guard let id = entries[i].source?.index.id.peerId else { continue }
++                    if resolved.insert(id).inserted {
++                        if id.namespace == Namespaces.Peer.CloudUser {
++                            kinds[id] = .direct
++                        } else if id.namespace == Namespaces.Peer.CloudGroup {
++                            kinds[id] = .groups
++                        } else if let peer = transaction.getPeer(id) {
++                            kinds[id] = xgramArchiveChatKind(peer)
++                        }
++                    }
++                    entries[i].chatKind = kinds[id]
++                }
++                return XGramMessageArchiveView(settings: archive.settings, entries: entries, issue: archive.issue)
++            }
++        }
 +    }
 +
 +    /// Updates one account's archive options without changing its existing saved records.
@@ -20091,6 +21189,35 @@ index 6f76a9ca897126f5a9f22f9ab7979550572cd949..a0e07ed6786b5356a8fb4269eba9ce10
                          badge = HorizontalTabsComponent.Tab.Badge(title: "\(unread.value)", isAccent: unread.hasUnmuted)
                          accessibilityValue = presentationData.strings.VoiceOver_Chat_UnreadMessages(Int32(clamping: unread.value))
                      }
+diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenRowActions.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenRowActions.swift
+index 97e2f26e69a9054412a514f80ab3f27a8211ce58..1195a66b87dc86844a6fdba1b865570e6adae318 100644
+--- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenRowActions.swift
++++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenRowActions.swift
+@@ -32,6 +32,24 @@ extension ChatListV2Screen {
+                 self.present(c, in: .window(.root))
+             }
+         }
++        host.openWebApp = { [weak self] user in
++            guard let self else { return }
++            self.context.sharedContext.openWebApp(
++                context: self.context,
++                parentController: self,
++                updatedPresentationData: nil,
++                botPeer: .user(user),
++                chatPeer: nil,
++                threadId: nil,
++                buttonText: "",
++                url: "",
++                simple: true,
++                source: .generic,
++                skipTermsOfService: true,
++                payload: nil,
++                verifyAgeCompletion: nil
++            )
++        }
+         host.openCommunity = { [weak self] communityId in
+             guard let self else {
+                 return
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2SelectionPan.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2SelectionPan.swift
 index 5311b3c3fa33c58c5f1dfaecfb87e202569cd6cb..d5278a4c129c4780124f2e5c4b825385c4726ade 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2SelectionPan.swift
@@ -21678,7 +22805,7 @@ index 7dcf0dc078351fe5d565bbcfeb611a12b2f7aead..ea1276b704a8867a790d3992a5810d6b
          var canAddMembers = false
          if case let .legacyGroup(group) = data.peer {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
-index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..e48ae2032e2c0a7d5262b46aa8b09c51cb42f94d 100644
+index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..84be2ca0e1b47273b7a532c047262168eb0c7959 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 @@ -165,6 +165,8 @@ enum PeerInfoContextSubject {
@@ -21924,7 +23051,20 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..e48ae2032e2c0a7d5262b46aa8b09c51
                      strongSelf.tabBarItem.accessibilityValue = badgeAccessibilityValue
                  }
              })
-@@ -7302,8 +7398,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7148,7 +7244,11 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+             }
+         }
+         self.displayNode = PeerInfoScreenNode(controller: self, context: self.context, peerId: self.peerId, avatarInitiallyExpanded: self.avatarInitiallyExpanded, isOpenedFromChat: self.isOpenedFromChat, reactionSourceMessageId: self.reactionSourceMessageId, sourceMessageId: self.sourceMessageId, callMessages: self.callMessages, isSettings: self.isSettings, isMyProfile: self.isMyProfile, hintGroupInCommon: self.hintGroupInCommon, requestsContext: self.requestsContext, profileGiftsContext: self.profileGiftsContext, starsContext: self.starsContext, tonContext: self.tonContext, chatLocation: self.chatLocation, chatLocationContextHolder: self.chatLocationContextHolder, switchToGiftsTarget: self.switchToGiftsTarget, switchToStoryFolder: self.switchToStoryFolder, switchToMediaTarget: self.switchToMediaTarget, initialPaneKey: initialPaneKey, sharedMediaFromForumTopic: self.sharedMediaFromForumTopic)
+-        self.controllerNode.accountsAndPeers.set(self.accountsAndPeers.get() |> map { $0.1 })
++        self.controllerNode.accountsAndPeers.set(xgramSettingsAccounts(
++            context: self.context,
++            hubSelected: self.xgramHubSelected.get(),
++            otherAccounts: self.accountsAndPeers.get() |> map { $0.1 }
++        ))
+         self.controllerNode.activeSessionsContextAndCount.set(self.activeSessionsContextAndCount.get())
+         self.cachedDataPromise.set(self.controllerNode.cachedDataPromise.get())
+         self._readyInternal.set(self.controllerNode.ready.get())
+@@ -7302,8 +7402,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          })
      }
      
@@ -21940,7 +23080,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..e48ae2032e2c0a7d5262b46aa8b09c51
          
          DispatchQueue.main.async { [weak self] in
              self?.didAppear = true
-@@ -7389,6 +7492,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7389,6 +7496,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          let strings = self.presentationData.strings
          
          var items: [ContextMenuItem] = []
@@ -21948,7 +23088,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..e48ae2032e2c0a7d5262b46aa8b09c51
          items.append(.action(ContextMenuActionItem(text: strings.Settings_AddAccount, icon: { theme in
              return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Add"), color: theme.contextMenu.primaryColor)
          }, action: { [weak self] _, f in
-@@ -7402,8 +7506,21 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7402,8 +7510,21 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          
          //let avatarSize = CGSize(width: 28.0, height: 28.0)
          
@@ -21972,7 +23112,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..e48ae2032e2c0a7d5262b46aa8b09c51
          }), true))
          
          /*items.append(.action(ContextMenuActionItem(text: primary.1.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder), icon: { _ in nil }, iconSource: ContextMenuActionItemIconSource(size: avatarSize, signal: peerAvatarCompleteImage(account: primary.0.account, peer: primary.1, size: avatarSize)), action: { _, f in
-@@ -7503,6 +7620,10 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7503,6 +7624,10 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
      public func togglePaneIsReordering(isReordering: Bool) {
          self.controllerNode.togglePaneIsReordering(isReordering: isReordering)
      }
@@ -22191,14 +23331,15 @@ index db6637da5cc38c958d886184f704d3809394be06..88e0a536aea9a1afaf2d8d1d4894713c
      items[.logout]!.append(PeerInfoScreenActionItem(id: ItemLogout, text: presentationData.strings.Settings_Logout, color: .destructive, alignment: .center, action: {
          interaction.openSettings(.logout)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
-index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..7a9557a0b6b41c5d2e65e36ba32f31096d3a45e4 100644
+index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..a89a0f28cef59ad8a9883f03cff7336990b2a33b 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
-@@ -13,54 +13,49 @@ import ComponentFlow
+@@ -13,58 +13,60 @@ import ComponentFlow
  import ComponentDisplayAdapters
  import EmojiStatusComponent
  import SettingsUI
 +import AccountPeerContextItem
++import ChatListUI
  
  extension PeerInfoScreenNode {
 -    func accountContextMenuItems(context: AccountContext, logout: @escaping () -> Void) -> Signal<[ContextMenuItem], NoError> {
@@ -22286,6 +23427,16 @@ index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..7a9557a0b6b41c5d2e65e36ba32f3109
          }
      }
  
+     func switchToAccount(id: AccountRecordId) {
++        if id == self.context.account.id {
++            if xgramHubIsSelected(context: self.context) {
++                xgramSelectHub(context: self.context, active: false)
++            }
++            return
++        }
+         self.accountsAndPeers.set(.never())
+         self.context.sharedContext.switchToAccount(id: id, fromSettingsController: nil, withChatListController: nil)
+     }
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..7124bd73f9a787d8d07faf3937de9c1fc4142235
@@ -24317,18 +25468,19 @@ index c1d9806f7e04a458c033bb919111b10b3ec3c66c..a8cd8fe6e8037ea75d0280018f0808d1
                  guard let self else {
                      return
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
-index 83cf8fda967fea2e64dee609393222f0de26c953..8d99253d8b4f2b33bb96a927b594abdeb796faac 100644
+index 83cf8fda967fea2e64dee609393222f0de26c953..2ff1953e90821c337de2d86574d860709c07e508 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
-@@ -6,6 +6,7 @@ import TelegramCore
+@@ -6,6 +6,8 @@ import TelegramCore
  import TelegramPresentationData
  import PresentationDataUtils
  import AccountContext
 +import AccountPeerContextItem
++import ChatListUI
  import ContextUI
  import SettingsUI
  import WebUI
-@@ -19,6 +20,16 @@ extension SettingsScreen {
+@@ -19,6 +21,16 @@ extension SettingsScreen {
          switch action {
          case let .open(destination):
              self.openSettings(destination)
@@ -24345,7 +25497,17 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..8d99253d8b4f2b33bb96a927b594abde
          case let .switchAccount(id):
              #if DEBUG
              if settingsV2DebugFakeRows && id == self.context.account.id {
-@@ -46,29 +57,19 @@ extension SettingsScreen {
+@@ -42,33 +54,29 @@ extension SettingsScreen {
+ 
+     /// Today's: stops the accounts' updates (the tab is about to be rebuilt for the other account) and switches.
+     func switchToAccount(id: AccountRecordId) {
++        if id == self.context.account.id {
++            if xgramHubIsSelected(context: self.context) {
++                xgramSelectHub(context: self.context, active: false)
++            }
++            return
++        }
+         self.accountsAndPeers.set(.never())
          self.context.sharedContext.switchToAccount(id: id, fromSettingsController: nil, withChatListController: nil)
      }
  
@@ -24383,7 +25545,7 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..8d99253d8b4f2b33bb96a927b594abde
      }
  
      /// Today's confirmation (its text from `logoutConfirmationText`), then the log out.
-@@ -226,28 +227,6 @@ extension SettingsScreen {
+@@ -226,28 +234,6 @@ extension SettingsScreen {
      }
  }
  
@@ -24515,7 +25677,7 @@ index d1f97fdcacb2f734aa90cc8e54dad622a4a4709c..638fc18737552a64c2cd8179b7eccd7f
                      let value: ProfileDisclosureRowContent.Value
                      if showsBalance, let balance = data.globalSettings?.walletBalance {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreen.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreen.swift
-index e7cec918b759ea3ea2b456e97a93cfd885c64b74..504ffd01d5f4ff74c22ac60fa311519a6a2f8a42 100644
+index e7cec918b759ea3ea2b456e97a93cfd885c64b74..d954fbbc3a34280d890467a7d39f2ec9a89ae6d0 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreen.swift
 @@ -1,10 +1,12 @@
@@ -24613,6 +25775,20 @@ index e7cec918b759ea3ea2b456e97a93cfd885c64b74..504ffd01d5f4ff74c22ac60fa311519a
          }), true))
          if !other.isEmpty {
              items.append(.separator)
+@@ -475,7 +499,12 @@ public final class SettingsScreen: ViewControllerComponentContainer, PeerInfoScr
+         |> map { data -> Bool in
+             return data?.hasSecretValues ?? false
+         }
+-        let data = peerInfoScreenSettingsData(context: context, peerId: self.peerId, accountsAndPeers: self.accountsAndPeers.get() |> map { $0.1 }, activeSessionsContextAndCount: self.activeSessionsContextAndCount.get(), notificationExceptions: self.notificationExceptions.get(), privacySettings: self.privacySettings.get(), archivedStickerPacks: self.archivedPacks.get(), hasPassport: hasPassport, starsContext: self.starsContext, tonContext: self.tonContext)
++        let settingsAccounts = xgramSettingsAccounts(
++            context: context,
++            hubSelected: self.xgramHubSelected.get(),
++            otherAccounts: self.accountsAndPeers.get() |> map { $0.1 }
++        )
++        let data = peerInfoScreenSettingsData(context: context, peerId: self.peerId, accountsAndPeers: settingsAccounts, activeSessionsContextAndCount: self.activeSessionsContextAndCount.get(), notificationExceptions: self.notificationExceptions.get(), privacySettings: self.privacySettings.get(), archivedStickerPacks: self.archivedPacks.get(), hasPassport: hasPassport, starsContext: self.starsContext, tonContext: self.tonContext)
+         self.dataDisposable = (combineLatest(queue: .mainQueue(), data, context.sharedContext.presentationData)
+         |> deliverOnMainQueue).startStrict(next: { [weak self] data, presentationData in
+             guard let self else {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
 index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..050c0ff7b55500ebfa8df3c99422bb6207648951 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
@@ -26185,19 +27361,12 @@ index 0000000000000000000000000000000000000000..b72293cd44240441dbbef5e8698f1ee0
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift b/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..809b1a19f77104a7dfdf5990455554aac92ec3ca
+index 0000000000000000000000000000000000000000..18be03646dcf5448d6a9647efb2f4f24e7936b42
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramArchiveMediaDecoder.swift
-@@ -0,0 +1,111 @@
-+import AVFoundation
+@@ -0,0 +1,69 @@
 +import CoreGraphics
 +import Foundation
-+import ImageIO
-+import SwiftSignalKit
-+
-+// SwiftSignalKit dispatches next and completion separately. A concurrent queue can
-+// complete the stream while its image decode is still running.
-+let xgramArchivePreviewQueue = Queue(name: "XGram.ArchivePreview", qos: .userInitiated)
 +
 +// Match the thresholds and resistance of ChatMessageBubbleItemNode. The
 +// release decision uses the unmodified gesture, even if the drag reverses.
@@ -26214,41 +27383,6 @@ index 0000000000000000000000000000000000000000..809b1a19f77104a7dfdf5990455554aa
 +        self.threshold = threshold
 +        self.canCommit = travel > threshold
 +        self.distance = min(travel, threshold) + 100.0 * (1.0 - 1.0 / (1.0 + excess * 0.004))
-+    }
-+}
-+
-+func xgramArchiveImageThumbnail(_ data: Data) -> CGImage? {
-+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-+    let options: [CFString: Any] = [
-+        kCGImageSourceCreateThumbnailFromImageAlways: true,
-+        kCGImageSourceCreateThumbnailWithTransform: true,
-+        kCGImageSourceShouldCacheImmediately: true,
-+        kCGImageSourceThumbnailMaxPixelSize: 720
-+    ]
-+    return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-+}
-+
-+func xgramArchiveVideoPoster(url: URL) -> Signal<CGImage?, NoError> {
-+    return Signal { subscriber in
-+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-+        generator.appliesPreferredTrackTransform = true
-+        generator.maximumSize = CGSize(width: 720.0, height: 720.0)
-+        let finish: (CGImage?) -> Void = { image in
-+            subscriber.putNext(image)
-+            subscriber.putCompletion()
-+        }
-+        if #available(iOS 16.0, macOS 13.0, *) {
-+            generator.generateCGImageAsynchronously(for: .zero) { image, _, _ in
-+                finish(image)
-+            }
-+        } else {
-+            generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: .zero)]) { _, image, _, _, _ in
-+                finish(image)
-+            }
-+        }
-+        return ActionDisposable {
-+            generator.cancelAllCGImageGeneration()
-+        }
 +    }
 +}
 +
@@ -26300,132 +27434,12 @@ index 0000000000000000000000000000000000000000..809b1a19f77104a7dfdf5990455554aa
 +        self.size = CGSize(width: innerWidth, height: y)
 +    }
 +}
-diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedAttachmentPreview.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedAttachmentPreview.swift
-new file mode 100644
-index 0000000000000000000000000000000000000000..f3f48935920987a9fb020dc1260e3e335e1450f2
---- /dev/null
-+++ b/submodules/TelegramUI/Sources/Chat/XGramArchivedAttachmentPreview.swift
-@@ -0,0 +1,114 @@
-+import Foundation
-+import SettingsUI
-+import SwiftSignalKit
-+import TelegramCore
-+import TinyThumbnail
-+import UIKit
-+import WebPBinding
-+
-+enum XGramArchivedAttachmentKind: Equatable {
-+    case image
-+    case video
-+    case sticker(XGramArchivedMessage.Attachment.Sticker)
-+    case file
-+
-+    var isSticker: Bool {
-+        if case .sticker = self { return true }
-+        return false
-+    }
-+
-+    var isVisual: Bool {
-+        return self != .file
-+    }
-+
-+    init(attachment: XGramArchivedMessage.Attachment) {
-+        if let sticker = attachment.sticker {
-+            self = .sticker(sticker)
-+            return
-+        }
-+        if attachment.video != nil {
-+            self = .video
-+            return
-+        }
-+        let mimeType = attachment.mimeType.lowercased()
-+        let fileExtension = (attachment.fileName as NSString).pathExtension.lowercased()
-+        // Earlier archives retained the file name and MIME type as their only format hints.
-+        if attachment.isThumbnail == nil && (mimeType == "image/webp" || fileExtension == "webp") {
-+            self = .sticker(.staticImage)
-+        } else if attachment.isThumbnail == nil && (mimeType == "application/x-tgsticker" || fileExtension == "tgs") {
-+            self = .sticker(.animatedTGS)
-+        } else if attachment.isThumbnail == nil && (mimeType == "video/webm" || fileExtension == "webm") {
-+            self = .sticker(.videoWebM)
-+        } else if mimeType.hasPrefix("image/") {
-+            self = .image
-+        } else if mimeType.hasPrefix("video/") {
-+            self = .video
-+        } else {
-+            self = .file
-+        }
-+    }
-+}
-+
-+enum XGramArchivedAttachmentPreview {
-+    case image(UIImage)
-+    case video(UIImage?)
-+    case animatedSticker(XGramArchiveStickerSource)
-+    case unavailable
-+}
-+
-+private func xgramArchivedAttachmentImage(_ data: Data) -> UIImage? {
-+    if let image = xgramArchiveImageThumbnail(data) {
-+        return UIImage(cgImage: image)
-+    }
-+    if let image = UIImage(data: data), image.cgImage != nil {
-+        return image
-+    }
-+    return WebP.convert(fromWebP: data)
-+}
-+
-+private func xgramArchivedAttachmentData(_ data: Data?, attachment: XGramArchivedMessage.Attachment) -> Data? {
-+    guard let data, !data.isEmpty, data.count == attachment.byteCount else { return nil }
-+    if attachment.mimeType == "image/x-telegram-stripped" {
-+        return decodeTinyThumbnail(data: data)
-+    }
-+    return data
-+}
-+
-+func xgramArchivedAttachmentPreview(account: Account, message: XGramArchivedMessage) -> Signal<XGramArchivedAttachmentPreview, NoError> {
-+    guard let attachment = message.attachment, attachment.byteCount > 0 else { return .single(.unavailable) }
-+    if attachment.isThumbnail != true, attachment.video != nil, attachment.byteCount > 2 * 1024 * 1024 {
-+        return account.xgramArchivePoster(message: message)
-+        |> deliverOn(xgramArchivePreviewQueue)
-+        |> map { result -> XGramArchivedAttachmentPreview in
-+            guard let (bytes, stripped) = result else { return .video(nil) }
-+            let data = stripped ? decodeTinyThumbnail(data: bytes) : bytes
-+            return .video(data.flatMap { xgramArchivedAttachmentImage($0) })
-+        }
-+    }
-+    return account.xgramArchiveExport(message: message, fileName: xgramArchiveFileName(attachment))
-+    |> deliverOn(xgramArchivePreviewQueue)
-+    |> mapToSignal { file -> Signal<XGramArchivedAttachmentPreview, NoError> in
-+        guard let file else { return .single(.unavailable) }
-+        let kind = XGramArchivedAttachmentKind(attachment: attachment)
-+        if attachment.isThumbnail != true {
-+            switch kind {
-+            case .video:
-+                return xgramArchiveVideoPoster(url: file.url)
-+                |> map { image in
-+                    return withExtendedLifetime(file) {
-+                        XGramArchivedAttachmentPreview.video(image.map { UIImage(cgImage: $0) })
-+                    }
-+                }
-+            case let .sticker(format) where format != .staticImage:
-+                return .single(.animatedSticker(XGramArchiveStickerSource(file: file, isVideo: format == .videoWebM)))
-+            case .file:
-+                return .single(.unavailable)
-+            default:
-+                break
-+            }
-+        }
-+        let bytes = try? Data(contentsOf: file.url, options: .mappedIfSafe)
-+        guard let data = xgramArchivedAttachmentData(bytes, attachment: attachment) else { return .single(.unavailable) }
-+        return .single(xgramArchivedAttachmentImage(data).map { .image($0) } ?? .unavailable)
-+    }
-+}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b7b0c3e43defce0edcf7f09309ede2b0712ecc9d
+index 0000000000000000000000000000000000000000..a6ee6dca9478dc797a57ad504d107e15d6d8b357
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
-@@ -0,0 +1,926 @@
+@@ -0,0 +1,928 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -27325,8 +28339,9 @@ index 0000000000000000000000000000000000000000..b7b0c3e43defce0edcf7f09309ede2b0
 +
 +func xgramEditHistoryController(context: AccountContext, messageId: EngineMessage.Id) -> ViewController {
 +    var push: ((ViewController) -> Void)?
++    var visibleIds: [UUID] = []
 +    let open: (XGramArchivedMessage) -> Void = { message in
-+        push?(xgramArchiveMessageController(context: context, message: message))
++        push?(xgramArchiveMessageController(context: context, message: message, visibleIds: visibleIds))
 +    }
 +    let revisions = context.account.xgramMessageArchive
 +    |> map { $0.previousEdits(messageId: messageId) }
@@ -27340,6 +28355,7 @@ index 0000000000000000000000000000000000000000..b7b0c3e43defce0edcf7f09309ede2b0
 +        formatter.locale = Locale(identifier: presentation.strings.baseLanguageCode)
 +        formatter.dateStyle = .short
 +        formatter.timeStyle = .medium
++        visibleIds = revisions.map(\.id)
 +        let entries = revisions.enumerated().map { position, message in
 +            let date = message.source.map { Date(timeIntervalSince1970: Double($0.versionTimestamp)) } ?? message.messageDate
 +            let preview = message.text.split(whereSeparator: \.isNewline).first.map { String($0.prefix(160)) } ?? message.attachment?.fileName ?? ""
@@ -28515,7 +29531,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..cc3191594679f0a5bdb1d2d2564dafec
          return (entries.reversed(), currentState)
      } else {
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
-index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..cf7a576a069f75a7b0f424ec24ed7062919ecdd3 100644
+index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..9c53c2ba35f8c6cde8a084f70ebf1f415eb39f07 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 @@ -282,6 +282,9 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
@@ -28554,7 +29570,20 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..cf7a576a069f75a7b0f424ec24ed7062
          
          if let data = context.currentAppConfiguration.with({ $0 }).data {
              if let _ = data["ios_killswitch_disable_unread_alignment"] {
-@@ -2137,6 +2145,22 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -1344,7 +1352,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+                 initialSearchLocation = .id(id)
+             case let .timestamp(timestamp):
+                 if let peerId = self.chatLocation.peerId {
+-                    initialSearchLocation = .index(MessageIndex(id: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 1), timestamp: timestamp))
++                    if let target = highlight?.xgramArchiveIndex, target.id.peerId == peerId, target.timestamp == timestamp {
++                        initialSearchLocation = .index(target)
++                    } else {
++                        initialSearchLocation = .index(MessageIndex(id: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 1), timestamp: timestamp))
++                    }
+                 } else {
+                     //TODO:implement
+                     initialSearchLocation = .index(MessageIndex.absoluteUpperBound())
+@@ -2137,6 +2149,29 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
          )
          
          let contentSettings = self.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ContentSettings())
@@ -28562,14 +29591,21 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..cf7a576a069f75a7b0f424ec24ed7062
 +        if rotated, !self.isChatPreview, case .bubbles = mode, case .default = source, tag == nil,
 +           subject?.isService != true, let peerId = chatLocation.peerId, peerId.namespace != Namespaces.Peer.SecretChat {
 +            let threadId = chatLocation.threadId
-+            archivedDeletedMessages = .single([])
-+            |> then(context.account.xgramArchivePreferences
-+            |> mapToSignal { settings -> Signal<[XGramArchivedMessage], NoError> in
-+                guard settings.archiveDeleted else { return .single([]) }
-+                return context.account.xgramMessageArchive
-+                |> map { $0.deletedMessages(peerId: peerId, threadId: threadId) }
-+            })
-+            |> distinctUntilChanged
++            if case let .message(_, highlight, _, _, _)? = subject, let target = highlight?.xgramArchiveIndex, target.id.peerId == peerId {
++                // Include the local row in the initial transition so a deleted target is not skipped.
++                archivedDeletedMessages = context.account.xgramMessageArchive
++                |> map { $0.deletedMessages(peerId: peerId, threadId: threadId, focusedId: target.id) }
++                |> distinctUntilChanged
++            } else {
++                archivedDeletedMessages = .single([])
++                |> then(context.account.xgramArchivePreferences
++                |> mapToSignal { settings -> Signal<[XGramArchivedMessage], NoError> in
++                    guard settings.archiveDeleted else { return .single([]) }
++                    return context.account.xgramMessageArchive
++                    |> map { $0.deletedMessages(peerId: peerId, threadId: threadId) }
++                })
++                |> distinctUntilChanged
++            }
 +        } else {
 +            archivedDeletedMessages = .single([])
 +        }
@@ -28577,7 +29613,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..cf7a576a069f75a7b0f424ec24ed7062
          
          let maxReadStoryId: Signal<Int32?, NoError>
          if let peerId = self.chatLocation.peerId, peerId.namespace == Namespaces.Peer.CloudUser {
-@@ -2158,7 +2182,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2158,7 +2193,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
          
          let recommendedChannels: Signal<RecommendedChannels?, NoError>
          if let peerId = self.chatLocation.peerId, peerId.namespace == Namespaces.Peer.CloudChannel {
@@ -28590,7 +29626,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..cf7a576a069f75a7b0f424ec24ed7062
          } else {
              recommendedChannels = .single(nil)
          }
-@@ -2244,10 +2272,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2244,10 +2283,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
              audioTranscriptionTrial |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_audioTranscriptionTrial"),
              chatThemes |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_chatThemes"),
              deviceContactsNumbers |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_deviceContactsNumbers"),
@@ -28604,7 +29640,20 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..cf7a576a069f75a7b0f424ec24ed7062
              
              if measure_isFirstTime {
                  measure_isFirstTime = false
-@@ -2572,7 +2601,10 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2303,7 +2343,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+                                     initialSearchLocation = .id(id)
+                                 case let .timestamp(timestamp):
+                                     if let peerId = strongSelf.chatLocation.peerId {
+-                                        initialSearchLocation = .index(MessageIndex(id: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 1), timestamp: timestamp))
++                                        if let target = highlight?.xgramArchiveIndex, target.id.peerId == peerId, target.timestamp == timestamp {
++                                            initialSearchLocation = .index(target)
++                                        } else {
++                                            initialSearchLocation = .index(MessageIndex(id: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 1), timestamp: timestamp))
++                                        }
+                                     } else {
+                                         //TODO:implement
+                                         initialSearchLocation = .index(.absoluteUpperBound())
+@@ -2572,7 +2616,10 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                      adMessage: allAdMessages.fixed,
                      dynamicAdMessages: allAdMessages.opportunistic,
                      isMusicPlaylist: isMusicPlaylist,
@@ -28616,7 +29665,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..cf7a576a069f75a7b0f424ec24ed7062
                  )
                  let lastHeaderId = filteredEntries.last.flatMap { listMessageDateHeaderId(timestamp: $0.index.timestamp) } ?? 0
                  let processedView = ChatHistoryView(originalView: view, filteredEntries: filteredEntries, associatedData: associatedData, lastHeaderId: lastHeaderId, id: id, locationInput: update.2, ignoreMessagesInTimestampRange: update.3, ignoreMessageIds: update.4)
-@@ -2869,12 +2901,20 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2869,12 +2916,20 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
      
      private func beginReadHistoryManagement() {
          let previousMaxIncomingMessageIndexByNamespace = Atomic<[MessageId.Namespace: MessageIndex]>(value: [:])
@@ -28639,7 +29688,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..cf7a576a069f75a7b0f424ec24ed7062
              if !canRead {
                  return
              }
-@@ -4650,7 +4690,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -4650,7 +4705,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                  }
              }
          }
