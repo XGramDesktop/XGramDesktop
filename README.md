@@ -1,12 +1,12 @@
 # XGram Desktop
 
-![XGram logo](.github/XGram.png)
+[Download for Windows](https://github.com/XGramDesktop/XGramDesktop/releases/latest) · [Guides](https://xgramdesktop.github.io/XGramDocs/) · [XGram Talk](https://t.me/xgramtalk)
 
 XGram is a desktop Telegram client focused on multi-account workflows, privacy controls and interface customization.
 
 > XGram is under active development. Back up your local data before testing new builds.
 
-This branch integrates [Telegram Desktop 7.5.4](https://github.com/telegramdesktop/tdesktop/releases/tag/v7.5.4) and [AyuGram Desktop](https://github.com/AyuGram/AyuGramDesktop) with XGram.
+This branch contains the source for XGram Desktop 7.5.4.
 
 ## Highlights
 
