@@ -1,35 +1,18 @@
-# XGram Desktop overview
+# XGram Desktop
 
-![XGram logo](../.github/XGram.png)
+[Download for Windows](https://github.com/XGramDesktop/XGramDesktop/releases/latest) · [Guides](https://xgramdesktop.github.io/XGramDocs/) · [XGram Talk](https://t.me/xgramtalk)
 
-XGram is a desktop Telegram client for managing multiple accounts, controlling privacy, and customizing the interface.
+XGram is an independent Telegram client for Windows. It lets you manage several accounts in a single chat list, preview conversations and choose how much of a message is shown on screen.
 
-XGram is under active development. Back up your local data before testing a new build.
+## Using XGram
 
-## Features
+- [Installation and updates](https://xgramdesktop.github.io/XGramDocs/installation.html) — extract the portable package and keep your local data.
+- [Accounts and chats](https://xgramdesktop.github.io/XGramDocs/desktop.html) — combine conversations, select chats and preview them with Alt-click.
+- [Settings and features](https://xgramdesktop.github.io/XGramDocs/features.html) — find detox, gift filters and the cryptocurrency widget.
+- [Privacy and support](https://xgramdesktop.github.io/XGramDocs/privacy.html) — protect local sessions and report bugs.
 
-- Individual feature controls in XGram Preferences
-- Account Hub and shared pinned chats across accounts
-- Global and per-chat Ghost Mode
-- History for deleted messages and expiring media
-- Optional cryptocurrency price widget
-- Batch actions for contacts and accounts
-- Extended profile information and interface customization
+## Developing XGram
 
-## Downloads
+The [7.5.4 release](https://github.com/XGramDesktop/XGramDesktop/releases/tag/v7.5.4) includes a source archive. To match a published build, use its tag when cloning the repository.
 
-Stable and test builds are available on the [Releases page](https://github.com/XGramDesktop/XGramDesktop/releases). Download builds from this repository. XGram will never ask you to share your `tdata` folder.
-
-## Building
-
-- [Windows](building-win-x64.md)
-- [Linux](building-linux.md)
-- [macOS](building-mac.md)
-
-## Community
-
-[Telegram channel](https://t.me/tomatuvorsov)
-
-## License
-
-XGram Desktop is distributed under the GNU General Public License version 3 with the OpenSSL linking exception described in [LICENSE](../LICENSE).
+[Windows](building-win-x64.md) · [Linux](building-linux.md) · [macOS](building-mac.md) · [Contribution guide](../.github/CONTRIBUTING.md) · [License](../LICENSE)
