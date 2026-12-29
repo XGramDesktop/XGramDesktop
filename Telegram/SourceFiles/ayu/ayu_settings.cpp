@@ -1169,6 +1169,14 @@ void AyuSettings::setRoundVideoTools(bool val) {
 	save();
 }
 
+void AyuSettings::setCrossAccountSending(bool val) {
+	if (_crossAccountSending.current() == val) {
+		return;
+	}
+	_crossAccountSending = val;
+	save();
+}
+
 void AyuSettings::setDetoxMode(bool val) {
 	if (_detoxMode.current() == val) return;
 	_detoxMode = val;
@@ -1279,6 +1287,7 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"streamerMode", s._streamerMode.current()},
 		{"textFilePreviews", s._textFilePreviews.current()},
 		{"roundVideoTools", s._roundVideoTools.current()},
+		{"crossAccountSending", s._crossAccountSending.current()},
 		{"detoxMode", s._detoxMode.current()},
 		{"messageShotSettings", s._messageShotSettings}
 	};
@@ -1400,6 +1409,7 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._streamerMode = ValueOr(j, "streamerMode", defaults._streamerMode.current());
 	s._textFilePreviews = ValueOr(j, "textFilePreviews", true);
 	s._roundVideoTools = ValueOr(j, "roundVideoTools", true);
+	s._crossAccountSending = ValueOr(j, "crossAccountSending", true);
 	s._detoxMode = ValueOr(j, "detoxMode", defaults._detoxMode.current());
 
 	const auto messageShotSettings = j.find("messageShotSettings");

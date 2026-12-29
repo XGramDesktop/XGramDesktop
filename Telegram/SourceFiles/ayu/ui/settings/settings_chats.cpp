@@ -509,6 +509,12 @@ const auto kMeta = BuildHelper({
 		.getter = &AyuSettings::roundVideoTools,
 		.setter = &AyuSettings::setRoundVideoTools,
 	});
+	ayu.addSettingToggle({
+		.id = u"ayu/crossAccountSending"_q,
+		.title = tr::ayu_CrossAccountSending(),
+		.getter = &AyuSettings::crossAccountSending,
+		.setter = &AyuSettings::setCrossAccountSending,
+	});
 	ayu.addSectionDivider();
 	BuildStickersAndEmoji(builder, ayu);
 	BuildGroupsAndChannels(builder, ayu);

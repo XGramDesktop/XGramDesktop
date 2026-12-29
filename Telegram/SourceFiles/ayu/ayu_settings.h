@@ -375,6 +375,9 @@ public:
 	[[nodiscard]] bool roundVideoTools() const { return _roundVideoTools.current(); }
 	[[nodiscard]] rpl::producer<bool> roundVideoToolsChanges() const { return _roundVideoTools.changes(); }
 	void setRoundVideoTools(bool val);
+	[[nodiscard]] bool crossAccountSending() const { return _crossAccountSending.current(); }
+	[[nodiscard]] rpl::producer<bool> crossAccountSendingChanges() const { return _crossAccountSending.changes(); }
+	void setCrossAccountSending(bool val);
 	[[nodiscard]] bool detoxMode() const { return _detoxMode.current(); }
 
 	void setSaveDeletedMessages(bool val);
@@ -761,6 +764,7 @@ private:
 	rpl::variable<bool> _streamerMode = false;
 	rpl::variable<bool> _textFilePreviews = true;
 	rpl::variable<bool> _roundVideoTools = true;
+	rpl::variable<bool> _crossAccountSending = true;
 	rpl::variable<bool> _detoxMode = false;
 
 	rpl::variable<bool> _useGlobalGhostMode = true;

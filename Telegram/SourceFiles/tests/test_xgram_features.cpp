@@ -1,5 +1,6 @@
 #include "xgram/features/text_file.h"
 #include "xgram/features/round_crop.h"
+#include "xgram/features/transfer_rules.h"
 #include <cstdlib>
 
 namespace {
@@ -30,6 +31,11 @@ void TextFiles() {
 
 int main() {
 	TextFiles();
+	using namespace XGram::Transfer;
+	Check(Pick(false, true, true) == Mode::Blocked);
+	Check(Pick(true, false, true) == Mode::Copy);
+	Check(Pick(true, true, false) == Mode::Copy);
+	Check(Pick(true, true, true) == Mode::Forward);
 	using namespace XGram::RoundVideo;
 	Check(ValidSlice(30000, 90000, 110000));
 	Check(!ValidSlice(30000, 90001, 110000));

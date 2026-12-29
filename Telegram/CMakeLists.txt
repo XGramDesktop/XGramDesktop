@@ -163,6 +163,9 @@ set(ayugram_files
         xgram/features/round_crop.h
         xgram/features/round_video.cpp
         xgram/features/round_video.h
+        xgram/features/cross_send.cpp
+        xgram/features/cross_send.h
+        xgram/features/transfer_rules.h
         ayu/ayu_lang.cpp
         ayu/ayu_lang.h
         ayu/ayu_infra.cpp

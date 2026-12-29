@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "window/window_peer_menu.h"
+#include "xgram/features/cross_send.h"
 
 #include "api/api_blocked_peers.h"
 #include "api/api_chat_filters.h"
@@ -3861,6 +3862,21 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 		const auto shown = state->controller->hasSelected();
 
 		state->box->clearButtons();
+		if (XGram::Transfer::Available(session)) {
+			state->box->addLeftButton(tr::ayu_CrossSend(), [=] {
+				if (state->controller->hasSelected()
+					|| !field->getTextWithTags().text.isEmpty()) {
+					show->showToast(tr::ayu_CrossComment(tr::now));
+					return;
+				}
+				XGram::Transfer::PickAccount(show, msgIds, [=] {
+					if (weak) {
+						weak->closeBox();
+						show->showToast(tr::ayu_CrossQueued(tr::now));
+					}
+				});
+			});
+		}
 		state->refreshStarsToSend();
 		if (shown) {
 			const auto send = state->box->addButton(
