@@ -62,6 +62,121 @@ bool Ready(BoxPtr box, Recorder &log) {
 
 }
 
+void Activity(Controller controller, Id peer) {
+	controller->show(Box([=](BoxPtr box) {
+		box->setTitle(tr::ayu_JournalActivity());
+		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+		auto &log = controller->session().journal();
+		if (!Ready(box, log)) {
+			return;
+		}
+		const auto guard = QPointer<Ui::GenericBox>(box.get());
+		const auto id = peerToUser(PeerId(PeerIdHelper(uint64(peer))));
+		const auto user = controller->session().data().userLoaded(id);
+		const auto allowed = user && user->isContact() && !user->isSelf()
+			&& !user->isBot() && !user->isServiceUser();
+		const auto selected = log.settings().watched.contains(peer);
+		const auto name = user ? user->name() : QString::number(qlonglong(id.bare));
+		box->addRow(object_ptr<Ui::FlatLabel>(box, name, st::boxLabel));
+		box->addRow(object_ptr<Ui::FlatLabel>(box,
+			tr::ayu_JournalPresenceAbout(), st::boxLabel));
+		if (allowed || selected) {
+			const auto toggle = box->addRow(object_ptr<Ui::Checkbox>(
+				box, tr::ayu_JournalWatch(), selected));
+			const auto hint = box->addRow(object_ptr<Ui::FlatLabel>(box, st::boxLabel));
+			const auto update = [=] {
+				const auto &s = controller->session().journal().settings();
+				hint->setText((!s.activity && s.watched.contains(peer))
+					? tr::ayu_JournalPaused(tr::now) : QString());
+			};
+			update();
+			toggle->checkedChanges() | rpl::on_next([=](bool enabled) {
+				auto &log = controller->session().journal();
+				auto settings = log.settings();
+				const auto user = controller->session().data().userLoaded(id);
+				if (enabled && user && user->isContact() && !user->isBot()) {
+					if (settings.watched.empty()) {
+						settings.activity = true;
+					}
+					settings.watched.insert(peer);
+				} else {
+					settings.watched.erase(peer);
+				}
+				log.save(settings);
+				update();
+				if (!enabled) {
+					ConfirmClear(controller, Clear::Activity, peer, [=] {
+						if (guard) {
+							guard->closeBox();
+						}
+					});
+				}
+			}, toggle->lifetime());
+		}
+		Button(box, tr::ayu_JournalClearPerson(), [=] {
+			ConfirmClear(controller, Clear::Activity, peer, [=] {
+				if (guard) {
+					guard->closeBox();
+				}
+			});
+		});
+		struct Page {
+			Id cursor = 0;
+			bool busy = false;
+			QDate date;
+			QPointer<Ui::RoundButton> more;
+		};
+		const auto state = box->lifetime().make_state<Page>();
+		const auto next = [=] {
+			if (state->busy) {
+				return;
+			}
+			state->busy = true;
+			controller->session().journal().page(peer, state->cursor, [=](
+					std::vector<Event> events) {
+				if (!guard) {
+					return;
+				}
+				state->busy = false;
+				if (events.empty() && !state->cursor) {
+					box->addRow(object_ptr<Ui::FlatLabel>(
+						box, tr::ayu_JournalEmpty(), st::boxLabel));
+				}
+				auto rows = QStringList();
+				for (const auto &event : events) {
+					state->cursor = event.row;
+					const auto at = QDateTime::fromSecsSinceEpoch(event.at).toLocalTime();
+					if (state->date != at.date()) {
+						state->date = at.date();
+						if (!rows.isEmpty()) {
+							rows.push_back(QString());
+						}
+						rows.push_back(QLocale().toString(at.date(), QLocale::LongFormat));
+					}
+					rows.push_back(at.time().toString(u"HH:mm:ss"_q)
+						+ u"   "_q + (event.online
+							? tr::ayu_JournalOnline(tr::now)
+							: tr::ayu_JournalOffline(tr::now)));
+					if (event.last > 0) {
+						rows.push_back(tr::ayu_JournalLast(tr::now)
+							+ u" · "_q + LocalTime(event.last));
+					}
+				}
+				if (!rows.isEmpty()) {
+					box->addRow(object_ptr<Ui::FlatLabel>(
+						box, rows.join(QChar('\n')), st::boxLabel));
+				}
+				if (state->more) {
+					state->more->setVisible(events.size() == 50);
+				}
+			});
+		};
+		state->more = box->addLeftButton(tr::ayu_JournalMore(), next);
+		state->more->hide();
+		next();
+	}));
+}
+
 void Preferences(Controller controller) {
 	controller->show(Box([=](BoxPtr box) {
 		box->setTitle(tr::ayu_JournalTitle());
@@ -85,6 +200,30 @@ void Preferences(Controller controller) {
 				ConfirmClear(controller, Clear::Read);
 			}
 		}, read->lifetime());
+		const auto activity = box->addRow(object_ptr<Ui::Checkbox>(
+			box, tr::ayu_JournalManage(), log.settings().activity));
+		box->addRow(object_ptr<Ui::FlatLabel>(
+			box, tr::ayu_JournalPresenceAbout(), st::boxLabel));
+		activity->checkedChanges() | rpl::on_next([=](bool enabled) {
+			auto &log = controller->session().journal();
+			auto settings = log.settings();
+			settings.activity = enabled;
+			log.save(settings);
+			if (!enabled) {
+				ConfirmClear(controller, Clear::Activity);
+			}
+		}, activity->lifetime());
+		for (const auto peer : log.settings().watched) {
+			const auto id = peerToUser(PeerId(PeerIdHelper(uint64(peer))));
+			const auto user = controller->session().data().userLoaded(id);
+			const auto name = user ? user->name() : QString::number(qlonglong(id.bare));
+			Button(box, rpl::single(QString(name)), [=] {
+				Activity(controller, peer);
+			});
+		}
+		Button(box, tr::ayu_JournalClearActivity(), [=] {
+			ConfirmClear(controller, Clear::Activity);
+		});
 		const auto keep = [](int days) {
 			return tr::ayu_JournalKeep(tr::now) + u" · "_q
 				+ (days ? QString::number(days) : tr::ayu_JournalForever(tr::now));

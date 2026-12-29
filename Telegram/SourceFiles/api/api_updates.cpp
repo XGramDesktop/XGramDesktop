@@ -2292,6 +2292,16 @@ void Updates::feedUpdate(const MTPUpdate &update) {
 	case mtpc_updateUserStatus: {
 		const auto &d = update.c_updateUserStatus();
 		if (const auto user = session().data().userLoaded(d.vuser_id())) {
+			using Status = XGram::Log::Status;
+			const auto &status = d.vstatus();
+			const auto online = status.type() == mtpc_userStatusOnline;
+			const auto offline = status.type() == mtpc_userStatusOffline;
+			session().journal().status(
+				user,
+				online ? Status::Online : offline ? Status::Offline : Status::Unknown,
+				online ? status.c_userStatusOnline().vexpires().v
+					: offline ? status.c_userStatusOffline().vwas_online().v : 0,
+				!requestingDifference());
 			const auto now = LastseenFromMTP(d.vstatus(), user->lastseen());
 			if (user->updateLastseen(now)) {
 				session().changes().peerUpdated(

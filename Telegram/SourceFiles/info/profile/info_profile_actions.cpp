@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/profile/info_profile_actions.h"
+#include "xgram/data/recorder.h"
 
 #include "api/api_blocked_peers.h"
 #include "api/api_chat_participants.h"
@@ -3424,6 +3425,17 @@ void ActionsFiller::fillUserActions(not_null<UserData*> user) {
 		addInviteToGroupAction(user);
 	}
 	addShareContactAction(user);
+	if (!user->isSelf() && !user->isBot() && !user->isServiceUser()
+		&& !user->isSupport() && !user->isVerifyCodes()) {
+		const auto controller = _controller->parentController();
+		const auto peer = XGram::Log::Id(user->id.value);
+		AddActionButton(
+			_wrap,
+			tr::ayu_JournalActivity(),
+			IsContactValue(user),
+			[=] { XGram::Log::Activity(controller, peer); },
+			&st::menuIconTimer);
+	}
 	if (!user->isSelf()) {
 		addEditContactAction(user);
 		addDeleteContactAction(user);

@@ -67,6 +67,7 @@ void AddReadTime(
 	not_null<Ui::PopupMenu*> menu,
 	not_null<HistoryItem*> item,
 	not_null<Window::SessionController*> controller);
+void Activity(not_null<Window::SessionController*> controller, Id peer);
 void Preferences(not_null<Window::SessionController*> controller);
 
 }

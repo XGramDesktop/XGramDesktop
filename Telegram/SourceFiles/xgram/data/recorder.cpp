@@ -182,6 +182,38 @@ void Recorder::outbox(not_null<UserData*> user, Id previous, Id through, bool li
 	}
 }
 
+void Recorder::status(
+		not_null<UserData*> user,
+		Status next,
+		Id when,
+		bool live) {
+	const auto peer = Id(user->id.value);
+	if (!ready() || !_settings.activity || !_settings.watched.contains(peer)) {
+		return;
+	}
+	if (!user->isContact() || !Personal(user) || !live
+		|| _session->mtp().dcstate() != MTP::ConnectedState) {
+		_presence.erase(peer);
+		return;
+	}
+	const auto now = Id(base::unixtime::now());
+	if (now < _lastTick || now - _lastTick > 15) {
+		gap();
+	}
+	if (_presence[peer].apply(next, now, when)) {
+		const auto online = (next == Status::Online);
+		const auto last = (!online && when > 0 && when <= now) ? when : 0;
+		run([=](Store &store) { store.addEvent(peer, now, last, online); });
+	}
+}
+
+void Recorder::page(Id peer, Id before, Fn<void(std::vector<Event>)> done) {
+	const auto page = std::make_shared<std::vector<Event>>();
+	run([=](Store &store) {
+		*page = store.events(peer, before);
+	}, [=] { done(std::move(*page)); });
+}
+
 void Recorder::readTime(Id peer, Id msg, Id sent, Fn<void(Stamp)> done) {
 	const auto result = std::make_shared<Stamp>();
 	run([=](Store &store) {

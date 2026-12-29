@@ -683,6 +683,12 @@ void BuildSpyEssentials(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	builder.addSubsectionTitle(tr::ayu_SpyEssentialsHeader());
 	const auto owner = builder.controller();
 	builder.addButton({
+		.id = u"xgram/contactActivityHistory"_q,
+		.title = tr::ayu_JournalActivity(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] { XGram::Log::Preferences(owner); },
+	});
+	builder.addButton({
 		.id = u"xgram/readTimeHistory"_q,
 		.title = tr::ayu_JournalRead(),
 		.st = &st::settingsButtonNoIcon,
