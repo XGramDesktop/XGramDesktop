@@ -2225,6 +2225,7 @@ bool ChatWidget::confirmSendingFiles(
 		_peer,
 		Api::SendType::Normal,
 		sendMenuDetails());
+	box->allowRoundVideo();
 	box->setReplyTo(_composeControls->replyingToMessage());
 	box->setComposerReplyTo(crl::guard(this, [=] {
 		return SendFilesComposerReply{

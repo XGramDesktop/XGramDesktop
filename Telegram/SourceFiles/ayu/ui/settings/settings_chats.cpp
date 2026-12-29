@@ -503,6 +503,12 @@ const auto kMeta = BuildHelper({
 		.getter = &AyuSettings::textFilePreviews,
 		.setter = &AyuSettings::setTextFilePreviews,
 	});
+	ayu.addSettingToggle({
+		.id = u"ayu/roundVideoTools"_q,
+		.title = tr::ayu_RoundVideoTools(),
+		.getter = &AyuSettings::roundVideoTools,
+		.setter = &AyuSettings::setRoundVideoTools,
+	});
 	ayu.addSectionDivider();
 	BuildStickersAndEmoji(builder, ayu);
 	BuildGroupsAndChannels(builder, ayu);

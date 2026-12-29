@@ -8751,6 +8751,7 @@ void HistoryWidget::setupSendFilesConfirmation(
 		not_null<SendFilesBox*> box) {
 	const auto reply = replyTo();
 	const auto keyboardId = _replyTo ? FullMsgId() : reply.messageId;
+	box->allowRoundVideo();
 	box->setReplyTo(reply);
 	box->setComposerReplyTo(crl::guard(this, [=] {
 		return SendFilesComposerReply{

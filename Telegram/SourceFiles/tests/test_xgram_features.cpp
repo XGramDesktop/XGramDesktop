@@ -1,4 +1,5 @@
 #include "xgram/features/text_file.h"
+#include "xgram/features/round_crop.h"
 #include <cstdlib>
 
 namespace {
@@ -29,5 +30,16 @@ void TextFiles() {
 
 int main() {
 	TextFiles();
+	using namespace XGram::RoundVideo;
+	Check(ValidSlice(30000, 90000, 110000));
+	Check(!ValidSlice(30000, 90001, 110000));
+	Check(!ValidSlice(30000, 30000, 110000));
+	for (const auto size : { QSize(1920, 1080), QSize(1080, 1920) }) {
+		for (const auto p : { QPointF(0, 0), QPointF(.5, .5), QPointF(1, 1) }) {
+			const auto r = Crop(size, p, .75);
+			Check(r.width() == r.height() && r.width() == 810);
+			Check(QRect(QPoint(), size).contains(r));
+		}
+	}
 	return 0;
 }

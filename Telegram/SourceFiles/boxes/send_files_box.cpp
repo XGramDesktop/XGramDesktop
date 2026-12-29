@@ -6,6 +6,8 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/send_files_box.h"
+#include "xgram/features/round_video.h"
+#include "history/history.h"
 
 #include "base/call_delayed.h"
 #include "base/event_filter.h"
@@ -1551,9 +1553,79 @@ QImage SendFilesBox::preparePriceTagBg(QSize size) const {
 	return Images::Round(std::move(result), Images::CornersMask(radius));
 }
 
+bool SendFilesBox::canMakeRoundVideo() const {
+	if (!_allowRoundVideo || !AyuSettings::getInstance().roundVideoTools()
+		|| _confirmed || !_confirmedCallback || _preparing
+		|| _list.files.size() != 1 || !_list.filesToProcess.empty()
+		|| _list.files.front().type != Ui::PreparedFile::Type::Video
+		|| _list.files.front().path.isEmpty()) {
+		return false;
+	}
+	auto action = Api::SendAction(_toPeer->owner().history(_toPeer));
+	action.replyTo = _replyTo;
+	return CanSendVoiceTo(action, true);
+}
+
+void SendFilesBox::editRoundVideo() {
+	if (!canMakeRoundVideo()) {
+		return;
+	}
+	const auto &file = _list.files.front();
+	using Video = Ui::PreparedFileInformation::Video;
+	const auto video = file.information
+		? std::get_if<Video>(&file.information->media) : nullptr;
+	if (!video || file.ttlSeconds || file.spoiler || tagPrice()
+		|| _privateReplyId || !file.caption.text.isEmpty()
+		|| !fieldText().text.isEmpty() || file.videoCover
+		|| video->modifications.from || video->modifications.till
+		|| video->modifications.geometry
+		|| (video->hasAudio && video->modifications.gif)) {
+		showToast(tr::ayu_RoundUnsupported(tr::now));
+		return;
+	}
+	const auto path = file.path;
+	const auto reply = _replyTo;
+	const auto peer = _toPeer->id;
+	const auto account = _show->session().uniqueId();
+	const auto ready = crl::guard(this, [=](XGram::RoundVideo::Result result) {
+		const auto submit = crl::guard(this, [=](Api::SendOptions options) {
+			if (!canMakeRoundVideo() || _replyTo != reply
+				|| _toPeer->id != peer || _show->session().uniqueId() != account
+				|| _list.files.front().path != path || !fieldText().text.isEmpty()
+				|| tagPrice() || result.content.isEmpty()) {
+				showToast(tr::ayu_RoundFailed(tr::now));
+				return;
+			}
+			auto &item = _list.files.front();
+			item.content = result.content;
+			item.size = item.content.size();
+			item.roundVideoDuration = result.duration;
+			item.path.clear();
+			if (result.silent) {
+				options.silent = true;
+			}
+			_confirmed = true;
+			auto bundle = Ui::MakeSingleFileBundle(std::move(_list));
+			_confirmedCallback(std::move(bundle), options, reply);
+			closeBox();
+		});
+		if (_sendType == Api::SendType::Scheduled
+			|| _sendType == Api::SendType::ScheduledToUser) {
+			SendMenu::DefaultCallback(_show, submit)(
+				{ .type = SendMenu::ActionType::Schedule },
+				_sendMenuDetails());
+		} else {
+			submit(Api::SendOptions());
+		}
+	});
+	_show->showBox(Box(XGram::RoundVideo::Editor, path,
+		Fn<void(XGram::RoundVideo::Result)>(ready)));
+}
+
 void SendFilesBox::addMenuButton() {
 	const auto details = _sendMenuDetails();
-	if (!hasSendMenu(details) && !canArchiveAll() && !hasArchives()) {
+	if (!hasSendMenu(details) && !canArchiveAll() && !hasArchives()
+		&& !canMakeRoundVideo()) {
 		return;
 	}
 
@@ -1564,6 +1636,11 @@ void SendFilesBox::addMenuButton() {
 		_menu->setForcedOrigin(Ui::PanelAnimation::Origin::TopRight);
 		const auto position = QCursor::pos();
 
+		if (canMakeRoundVideo()) {
+			_menu->addAction(tr::ayu_SendRound(tr::now), [=] {
+				editRoundVideo();
+			}, &st::menuIconVideoChat);
+		}
 		using ImageInfo = Ui::PreparedFileInformation::Image;
 		const auto singleImage = [=]() -> const ImageInfo* {
 			if (_list.files.size() != 1

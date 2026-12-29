@@ -667,6 +667,7 @@ bool ScheduledWidget::confirmSendingFiles(
 			? Api::SendType::ScheduledToUser
 			: Api::SendType::Scheduled),
 		SendMenu::Details());
+	box->allowRoundVideo();
 	_sendFilesBox = box.data();
 
 	box->setConfirmedCallback(crl::guard(this, [=](

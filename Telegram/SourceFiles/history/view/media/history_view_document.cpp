@@ -692,7 +692,7 @@ void Document::scheduleTextPreview() const {
 				const auto controller = my.sessionWindow.get();
 				if (controller && valid()
 					&& &controller->session() == &weak.get()->_data->session()) {
-					controller->show(Ui::Box(ShowTextFile, name, source, Fn<bool()>(valid)));
+					controller->show(Box(ShowTextFile, name, source, Fn<bool()>(valid)));
 				}
 			});
 			self->history()->owner().requestViewResize(self->_parent);

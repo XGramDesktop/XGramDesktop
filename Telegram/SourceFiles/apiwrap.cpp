@@ -4730,6 +4730,21 @@ void ApiWrap::sendFiles(
 		SendMediaType type,
 		std::shared_ptr<SendingAlbum> album,
 		SendAction action) {
+	if (ranges::any_of(list.files, &Ui::PreparedFile::roundVideoDuration)) {
+		auto &video = list.files.front();
+		if (list.files.size() == 1 && !album && !video.content.isEmpty()
+			&& video.roundVideoDuration > 0 && video.roundVideoDuration <= 60000
+			&& CanSendVoiceTo(action, true)) {
+			sendVoiceMessage(
+				std::move(video.content),
+				VoiceWaveform(),
+				video.roundVideoDuration,
+				true,
+				nullptr,
+				action);
+		}
+		return;
+	}
 	const auto &ephemeral = _session->ephemeralMessages();
 	if (album && !ephemeral.isEphemeralBotReply(action.replyTo.messageId)) {
 		const auto peer = action.history->peer;

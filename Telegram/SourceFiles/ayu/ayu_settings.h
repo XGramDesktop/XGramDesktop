@@ -372,6 +372,9 @@ public:
 	[[nodiscard]] bool textFilePreviews() const { return _textFilePreviews.current(); }
 	[[nodiscard]] rpl::producer<bool> textFilePreviewsChanges() const { return _textFilePreviews.changes(); }
 	void setTextFilePreviews(bool val);
+	[[nodiscard]] bool roundVideoTools() const { return _roundVideoTools.current(); }
+	[[nodiscard]] rpl::producer<bool> roundVideoToolsChanges() const { return _roundVideoTools.changes(); }
+	void setRoundVideoTools(bool val);
 	[[nodiscard]] bool detoxMode() const { return _detoxMode.current(); }
 
 	void setSaveDeletedMessages(bool val);
@@ -757,6 +760,7 @@ private:
 	rpl::variable<bool> _singleCornerRadius = false;
 	rpl::variable<bool> _streamerMode = false;
 	rpl::variable<bool> _textFilePreviews = true;
+	rpl::variable<bool> _roundVideoTools = true;
 	rpl::variable<bool> _detoxMode = false;
 
 	rpl::variable<bool> _useGlobalGhostMode = true;

@@ -149,6 +149,7 @@ public:
 		SendMenu::Details sendMenuDetails);
 	SendFilesBox(QWidget*, SendFilesBoxDescriptor &&descriptor);
 
+	void allowRoundVideo() { _allowRoundVideo = true; }
 	void setConfirmedCallback(
 			SendFilesConfirmed callback,
 			bool cancelQueuedIfPrivateReplyGone = false) {
@@ -359,6 +360,9 @@ private:
 	std::unique_ptr<Ui::RpWidget> _priceTag;
 	QImage _priceTagBg;
 	bool _confirmed = false;
+	bool _allowRoundVideo = false;
+	[[nodiscard]] bool canMakeRoundVideo() const;
+	void editRoundVideo();
 	bool _stashed = false;
 	bool _textTaken = false;
 	bool _invertCaption = false;
