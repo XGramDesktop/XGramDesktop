@@ -1419,6 +1419,9 @@ void AddMessageActions(
 		AyuUi::AddUserMessagesAction(menu, request.item);
 		AyuUi::AddRepeatMessageAction(menu, request.item, context);
 		AyuUi::AddMessageDetailsAction(menu, request.item);
+		if (!IsAnchoredEphemeral(request.item)) {
+			XGram::Tools::MessageDetails(menu, request.item, list->controller());
+		}
 	}
 
 	AddPostLinkAction(menu, request, list);
@@ -2645,7 +2648,6 @@ void AddWhenEditedForwardedAuthorActionHelper(
 		not_null<Window::SessionController*> controller,
 		bool insertSeparator) {
 	XGram::Log::AddReadTime(menu, item, controller);
-	XGram::Tools::MessageDetails(menu, item, controller);
 	if (const auto forwarded = item->Get<HistoryMessageForwarded>()) {
 		if (!forwarded->story && forwarded->psaType.isEmpty()) {
 			if (insertSeparator && !menu->empty()) {

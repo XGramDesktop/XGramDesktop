@@ -106,10 +106,10 @@ void SongRow(
 		};
 		add(tr::ayu_QueueNext(tr::now), Edit::Next, st::menuIconChangeOrder);
 		if (!first) {
-			add(tr::ayu_QueueUp(tr::now), Edit::Up, st::menuIconPin);
+			add(tr::ayu_QueueUp(tr::now), Edit::Up, st::menuIconReorder);
 		}
 		if (!last) {
-			add(tr::ayu_QueueDown(tr::now), Edit::Down, st::menuIconDownload);
+			add(tr::ayu_QueueDown(tr::now), Edit::Down, st::menuIconReorder);
 		}
 		add(tr::ayu_QueueRemove(tr::now), Edit::Remove, st::menuIconRemove);
 		menu->popup(QCursor::pos());
@@ -131,7 +131,7 @@ void Player(
 	};
 	const auto state = box->lifetime().make_state<PlayerState>();
 	box->setTitle(tr::ayu_QueueMain());
-	box->setWidth(style::ConvertScale(430));
+	box->setWidth(style::ConvertScale(460));
 	const auto header = box->addRow(object_ptr<Ui::FixedHeightWidget>(
 		box, style::ConvertScale(128)));
 	const auto name = Ui::CreateChild<Ui::FlatLabel>(header, st::boxLabel);

@@ -3,6 +3,7 @@
 #include "xgram/ui/music_player.h"
 #include "xgram/features/message_tools.h"
 #include "ayu/ayu_settings.h"
+#include "ayu/ui/context_menu/context_menu.h"
 #include "data/data_document.h"
 #include "data/data_media_types.h"
 #include "data/data_session.h"
@@ -255,7 +256,10 @@ void MessageDetails(
 	Pdf::AddAction(menu, item, controller);
 #endif
 	Music::AddActions(menu, item, controller);
-	if (!AyuSettings::getInstance().messageInfo()) {
+	const auto &settings = AyuSettings::getInstance();
+	const auto details = settings.showMessageDetailsInContextMenu();
+	if (!settings.messageInfo() || item->isLocal()
+		|| AyuUi::needToShowItem(details) || details == ContextMenuVisibility::Hidden) {
 		return;
 	}
 	const auto id = item->fullId();

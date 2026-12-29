@@ -579,15 +579,21 @@ void AddAccounts(
 					Choose(show, target.get(), ids, done);
 				}
 			});
-		const auto view = action->lifetime().make_state<Ui::PeerUserpicView>();
-		action->paintRequest() | rpl::on_next([=] {
+		const auto avatar = Ui::CreateChild<Ui::RpWidget>(action.get());
+		avatar->setAttribute(Qt::WA_TransparentForMouseEvents);
+		const auto side = style::ConvertScale(24);
+		avatar->resize(side, side);
+		action->sizeValue() | rpl::on_next([=](QSize size) {
+			avatar->moveToLeft(style::ConvertScale(12), (size.height() - side) / 2);
+		}, avatar->lifetime());
+		const auto view = avatar->lifetime().make_state<Ui::PeerUserpicView>();
+		avatar->paintRequest() | rpl::on_next([=] {
 			if (target) {
-				auto painter = QPainter(action.get());
-				const auto side = style::ConvertScale(24);
-				target->user()->paintUserpic(painter, *view,
-					style::ConvertScale(12), (action->height() - side) / 2, side);
+				auto painter = QPainter(avatar);
+				target->user()->paintUserpic(painter, *view, 0, 0, side);
 			}
-		}, action->lifetime());
+		}, avatar->lifetime());
+		avatar->show();
 	}
 }
 
