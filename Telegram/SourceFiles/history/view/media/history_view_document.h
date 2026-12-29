@@ -113,6 +113,12 @@ protected:
 
 private:
 	struct TranscribeHighlight;
+	struct TextPreview;
+	std::unique_ptr<TextPreview> _preview;
+
+	[[nodiscard]] bool textAllowed() const;
+	[[nodiscard]] int previewHeight(int innerWidth) const;
+	void scheduleTextPreview() const;
 
 	enum class LayoutMode {
 		Full,

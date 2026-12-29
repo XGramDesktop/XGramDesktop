@@ -1153,6 +1153,14 @@ void AyuSettings::setStreamerMode(bool val) {
 	save();
 }
 
+void AyuSettings::setTextFilePreviews(bool val) {
+	if (_textFilePreviews.current() == val) {
+		return;
+	}
+	_textFilePreviews = val;
+	save();
+}
+
 void AyuSettings::setDetoxMode(bool val) {
 	if (_detoxMode.current() == val) return;
 	_detoxMode = val;
@@ -1261,6 +1269,7 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"avatarCorners", s._avatarCorners.current()},
 		{"singleCornerRadius", s._singleCornerRadius.current()},
 		{"streamerMode", s._streamerMode.current()},
+		{"textFilePreviews", s._textFilePreviews.current()},
 		{"detoxMode", s._detoxMode.current()},
 		{"messageShotSettings", s._messageShotSettings}
 	};
@@ -1380,6 +1389,7 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._avatarCorners = ValueOr(j, "avatarCorners", defaults._avatarCorners.current());
 	s._singleCornerRadius = ValueOr(j, "singleCornerRadius", defaults._singleCornerRadius.current());
 	s._streamerMode = ValueOr(j, "streamerMode", defaults._streamerMode.current());
+	s._textFilePreviews = ValueOr(j, "textFilePreviews", true);
 	s._detoxMode = ValueOr(j, "detoxMode", defaults._detoxMode.current());
 
 	const auto messageShotSettings = j.find("messageShotSettings");

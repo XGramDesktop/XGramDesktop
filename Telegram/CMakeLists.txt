@@ -55,6 +55,14 @@ include(cmake/td_webauthn.cmake)
 include(cmake/telegram_apple_swift_runtime.cmake)
 include(cmake/generate_appstream_changelog.cmake)
 
+if (DESKTOP_APP_TEST_APPS OR XGRAM_FEATURE_TESTS)
+    add_executable(test_xgram_features)
+    init_target(test_xgram_features "(tests)")
+    target_include_directories(test_xgram_features PRIVATE ${src_loc})
+    target_sources(test_xgram_features PRIVATE ${src_loc}/tests/test_xgram_features.cpp)
+    target_link_libraries(test_xgram_features PRIVATE desktop-app::external_qt)
+endif()
+
 if (DESKTOP_APP_TEST_APPS)
     include(cmake/tests.cmake)
 endif()
@@ -151,6 +159,7 @@ set(ayugram_files
         ayu/ayu_state.h
         ayu/ayu_settings.cpp
         ayu/ayu_settings.h
+        xgram/features/text_file.h
         ayu/ayu_lang.cpp
         ayu/ayu_lang.h
         ayu/ayu_infra.cpp

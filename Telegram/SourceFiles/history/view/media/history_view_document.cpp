@@ -52,6 +52,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/features/message_shot/message_shot.h"
 #include "ayu/utils/metadata_parsers.h"
 
+#include "xgram/features/text_file.h"
+#include "data/data_media_types.h"
+#include "data/data_peer.h"
+#include "ui/text/text_options.h"
+#include "ui/layers/generic_box.h"
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/labels.h"
+#include "window/window_session_controller.h"
+#include "styles/style_boxes.h"
+#include <QtCore/QFile>
+#include <map>
 #include <QtGui/QPaintEngine>
 
 namespace HistoryView {
@@ -480,6 +491,228 @@ struct Document::TranscribeHighlight {
 	bool shown = false;
 };
 
+namespace {
+
+struct TextSource {
+	QString path;
+	QByteArray data;
+	qint64 size = 0;
+
+	XGram::TextFile::Part read(qint64 offset, bool preview) const {
+		using namespace XGram::TextFile;
+		auto bytes = QByteArray();
+		if (!data.isEmpty()) {
+			bytes = data.mid(offset, kBlock);
+		} else {
+			auto file = QFile(path);
+			if (!file.open(QIODevice::ReadOnly)
+				|| file.size() != size
+				|| !file.seek(offset)) {
+				return {};
+			}
+			bytes = file.read(kBlock);
+		}
+		return Decode(std::move(bytes), offset + kBlock < size, preview);
+	}
+};
+
+struct TextJob {
+	bool ready = false;
+	QString sample;
+	std::vector<Fn<void()>> callbacks;
+};
+
+void ShowTextFile(
+		not_null<Ui::GenericBox*> box,
+		QString title,
+		TextSource source,
+		Fn<bool()> valid) {
+	struct State {
+		qint64 offset = 0;
+		bool busy = false;
+		bool more = true;
+		QPointer<Ui::RoundButton> next;
+	};
+	const auto state = box->lifetime().make_state<State>();
+	box->setTitle(rpl::single(std::move(title)));
+	box->setWidth(st::msgMaxWidth);
+	const auto label = box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		st::boxLabel));
+	label->setSelectable(true);
+	const auto read = [=] {
+		if (state->busy || !state->more) {
+			return;
+		} else if (!valid()) {
+			box->closeBox();
+			return;
+		}
+		state->busy = true;
+		const auto offset = state->offset;
+		const auto guard = QPointer<Ui::GenericBox>(box.get());
+		const auto done = [=](XGram::TextFile::Part part) {
+			if (!guard) {
+				return;
+			} else if (!valid()) {
+				guard->closeBox();
+				return;
+			}
+			state->busy = false;
+			state->offset += part.consumed;
+			state->more = part.more && part.consumed;
+			label->setText(part.consumed
+				? part.text
+				: tr::ayu_TextError(tr::now));
+			guard->scrollToY(0);
+			if (state->next) {
+				state->next->setVisible(state->more);
+			}
+		};
+		crl::async([=] {
+			const auto part = source.read(offset, false);
+			crl::on_main([=] { done(part); });
+		});
+	};
+	state->next = box->addLeftButton(tr::ayu_ReadMoreFile(), read);
+	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+	read();
+}
+
+}
+
+struct Document::TextPreview {
+	Ui::Text::String text;
+	ClickHandlerPtr open;
+	std::shared_ptr<TextJob> job;
+	rpl::lifetime lifetime;
+	bool queued = false;
+};
+
+bool Document::textAllowed() const {
+	const auto media = _realParent->media();
+	return media
+		&& media->document() == _data.get()
+		&& !media->ttlSeconds()
+		&& !media->hasSpoiler()
+		&& !_realParent->forbidsSaving()
+		&& !_realParent->isAyuNoForwards()
+		&& !_realParent->history()->peer->isAyuNoForwards()
+		&& AyuSettings::getInstance().textFilePreviews();
+}
+
+void Document::scheduleTextPreview() const {
+	if (!_preview || _preview->queued || _preview->job || !textAllowed()) {
+		return;
+	}
+	_preview->queued = true;
+	crl::on_main(this, [=] {
+		_preview->queued = false;
+		if (!_dataMedia || !textAllowed() || !_dataMedia->loaded()) {
+			return;
+		}
+		const auto source = TextSource{
+			_data->filepath(),
+			_dataMedia->bytes(),
+			_data->size,
+		};
+		if (source.data.isEmpty() && source.path.isEmpty()) {
+			return;
+		}
+		using Key = std::tuple<uint64, uint64, QByteArray, qint64, QString>;
+		static auto jobs = std::map<Key, std::weak_ptr<TextJob>>();
+		const auto key = Key{
+			_data->session().uniqueId(),
+			_data->id,
+			_data->fileReference(),
+			source.size,
+			source.path,
+		};
+		auto job = jobs[key].lock();
+		if (!job) {
+			if (jobs.size() > 96) {
+				std::erase_if(jobs, [](const auto &entry) {
+					return entry.second.expired();
+				});
+				while (jobs.size() > 96) {
+					jobs.erase(jobs.begin());
+				}
+			}
+			job = std::make_shared<TextJob>();
+			jobs[key] = job;
+			const auto weak = std::weak_ptr<TextJob>(job);
+			crl::async([=] {
+				const auto sample = (source.size <= XGram::TextFile::kPreviewLimit)
+					? source.read(0, true).text
+					: QString();
+				crl::on_main([=] {
+					if (const auto current = weak.lock()) {
+						current->ready = true;
+						current->sample = sample;
+						for (const auto &call : base::take(current->callbacks)) {
+							call();
+						}
+					}
+				});
+			});
+		}
+		_preview->job = job;
+		const auto apply = [weak = base::make_weak(this), source,
+				expected = std::weak_ptr<TextJob>(job)] {
+			const auto self = weak.get();
+			const auto ready = expected.lock();
+			if (!self || !ready || self->_preview->job != ready
+				|| !self->textAllowed()
+				|| (ready->sample.isEmpty()
+					&& source.size <= XGram::TextFile::kPreviewLimit)) {
+				return;
+			}
+			auto &preview = *self->_preview;
+			const auto name = self->_data->filename();
+			if (!ready->sample.isEmpty()) {
+				auto marked = TextWithEntities{ ready->sample };
+				marked.entities.emplace_back(
+					EntityType::Pre,
+					0,
+					int(marked.text.size()),
+					XGram::TextFile::Language(name).value_or(QString()));
+				preview.text = Ui::Text::String(st::msgMinWidth);
+				preview.text.setMarkedText(
+					st::messageTextStyle,
+					marked,
+					Ui::ItemTextDefaultOptions());
+			}
+			const auto valid = [=] {
+				const auto view = weak.get();
+				return view && view->textAllowed()
+					&& !expected.expired()
+					&& view->_preview->job == expected.lock();
+			};
+			preview.open = std::make_shared<LambdaClickHandler>([=](ClickContext ctx) {
+				const auto my = ctx.other.value<ClickHandlerContext>();
+				const auto controller = my.sessionWindow.get();
+				if (controller && valid()
+					&& &controller->session() == &weak.get()->_data->session()) {
+					controller->show(Ui::Box(ShowTextFile, name, source, Fn<bool()>(valid)));
+				}
+			});
+			self->history()->owner().requestViewResize(self->_parent);
+			self->history()->owner().requestItemResize(self->_realParent);
+		};
+		if (job->ready) {
+			apply();
+		} else {
+			job->callbacks.push_back(apply);
+		}
+	});
+}
+
+int Document::previewHeight(int innerWidth) const {
+	return (_preview && _preview->open && textAllowed())
+		? _preview->text.countHeight(std::max(innerWidth, 1))
+			+ st::normalFont->height + 2 * st::mediaCaptionSkip
+		: 0;
+}
+
 Document::Document(
 	not_null<Element*> parent,
 	not_null<HistoryItem*> realParent,
@@ -511,6 +744,20 @@ Document::Document(
 		setDocumentLinks(_data, realParent);
 	}
 
+	if (!isRound && !_data->isVoiceMessage()
+		&& !_data->isVideoFile() && _data->size > 0
+		&& !IsHostedInstantViewMedia(_parent)
+		&& XGram::TextFile::Language(_data->filename())) {
+		_preview = std::make_unique<TextPreview>();
+		AyuSettings::getInstance().textFilePreviewsChanges(
+		) | rpl::on_next([=](bool enabled) {
+			_preview->job.reset();
+			_preview->open = nullptr;
+			_preview->text = {};
+			history()->owner().requestViewResize(_parent);
+			history()->owner().requestItemResize(_realParent);
+		}, _preview->lifetime);
+	}
 	setStatusSize(Ui::FileStatusSizeReady);
 }
 
@@ -740,6 +987,11 @@ QSize Document::countOptimalSize() {
 			minHeight += st::msgPadding.bottom();
 		}
 	}
+	if (_preview && _preview->open && textAllowed()) {
+		maxWidth = st::msgMaxWidth;
+		minHeight += previewHeight(maxWidth - st::msgPadding.left()
+			- st::msgPadding.right());
+	}
 	return { maxWidth, minHeight };
 }
 
@@ -750,7 +1002,7 @@ QSize Document::countCurrentSize(int newWidth) {
 	const auto thumbed = Get<HistoryDocumentThumbed>();
 	const auto &st = thumbed ? st::msgFileThumbLayout : st::msgFileLayout;
 	const auto hostedInstantView = IsHostedInstantViewMedia(_parent);
-	if (!captioned && !hasTranscribe) {
+	if (!captioned && !hasTranscribe && !previewHeight(newWidth)) {
 		auto result = File::countCurrentSize(newWidth);
 		if (hostedInstantView) {
 			result.setWidth(std::max(newWidth, result.width()));
@@ -791,6 +1043,7 @@ QSize Document::countCurrentSize(int newWidth) {
 		newHeight -= st::msgFileTopMinus;
 	}
 	auto captionw = newWidth - st::msgPadding.left() - st::msgPadding.right();
+	newHeight += previewHeight(captionw);
 	if (hasTranscribe) {
 		newHeight += voice->transcribeText.countHeight(captionw);
 		if (captioned) {
@@ -830,6 +1083,9 @@ void Document::draw(
 		_dataMedia->automaticLoad(_realParent->fullId(), _realParent);
 	}
 	bool loaded = dataLoaded(), displayLoading = _data->displayLoading();
+	if (loaded && mode == LayoutMode::Full && !mediaEditor) {
+		scheduleTextPreview();
+	}
 	const auto sti = context.imageStyle();
 	const auto stm = context.messageStyle();
 
@@ -1203,6 +1459,29 @@ void Document::draw(
 
 	auto selection = context.selection;
 	auto captiontop = bottom;
+	if (const auto extra = (mode == LayoutMode::Full)
+			? previewHeight(captionw) : 0) {
+		p.save();
+		p.setPen(stm->historyTextFg);
+		const auto left = st::msgPadding.left();
+		if (!_preview->text.isEmpty()) {
+			_preview->text.draw(p, {
+				.position = { left, bottom },
+				.availableWidth = captionw,
+				.palette = &stm->textPalette,
+				.pre = stm->preCache.get(),
+			});
+		}
+		p.setFont(st::semiboldFont->f);
+		p.setPen(stm->textPalette.linkFg->p);
+		const auto w = std::max(1, captionw - _parent->skipBlockWidth());
+		p.drawText(QRect(left, bottom + extra - st::mediaCaptionSkip
+			- st::normalFont->height, w, st::normalFont->height),
+			Qt::AlignVCenter | Qt::AlignLeft,
+			st::semiboldFont->elided(tr::ayu_OpenText(tr::now), w));
+		p.restore();
+		captiontop += extra;
+	}
 	const auto captioned = Get<HistoryDocumentCaptioned>();
 	if (voice && !voice->transcribeText.isEmpty()) {
 		paintTranscribed(
@@ -1309,6 +1588,11 @@ bool Document::hasHeavyPart() const {
 }
 
 void Document::unloadHeavyPart() {
+	if (_preview) {
+		_preview->job.reset();
+		_preview->open = nullptr;
+		_preview->text = {};
+	}
 	_dataMedia = nullptr;
 	if (const auto captioned = Get<HistoryDocumentCaptioned>()) {
 		captioned->caption.unloadPersistentAnimation();
@@ -1543,6 +1827,17 @@ TextState Document::textState(
 			}
 			bottom += transcribeHeight;
 		}
+	}
+
+	if (mode == LayoutMode::Full) {
+		const auto extra = previewHeight(width
+			- st::msgPadding.left() - st::msgPadding.right());
+		if (point.y() >= bottom && point.y() < bottom + extra) {
+			result.link = _preview->open;
+			return result;
+		}
+		bottom += extra;
+		painth -= extra;
 	}
 
 	if (const auto captioned = Get<HistoryDocumentCaptioned>()) {

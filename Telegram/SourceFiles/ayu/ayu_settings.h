@@ -369,6 +369,9 @@ public:
 	[[nodiscard]] int avatarCorners() const { return _avatarCorners.current(); }
 	[[nodiscard]] bool singleCornerRadius() const { return _singleCornerRadius.current(); }
 	[[nodiscard]] bool streamerMode() const { return _streamerMode.current(); }
+	[[nodiscard]] bool textFilePreviews() const { return _textFilePreviews.current(); }
+	[[nodiscard]] rpl::producer<bool> textFilePreviewsChanges() const { return _textFilePreviews.changes(); }
+	void setTextFilePreviews(bool val);
 	[[nodiscard]] bool detoxMode() const { return _detoxMode.current(); }
 
 	void setSaveDeletedMessages(bool val);
@@ -753,6 +756,7 @@ private:
 	rpl::variable<int> _avatarCorners = 23;
 	rpl::variable<bool> _singleCornerRadius = false;
 	rpl::variable<bool> _streamerMode = false;
+	rpl::variable<bool> _textFilePreviews = true;
 	rpl::variable<bool> _detoxMode = false;
 
 	rpl::variable<bool> _useGlobalGhostMode = true;

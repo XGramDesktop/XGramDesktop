@@ -496,6 +496,14 @@ const auto kMeta = BuildHelper({
 	const auto previewState = std::make_shared<PreviewState>();
 
 	builder.addSkip();
+	builder.addSubsectionTitle(tr::ayu_ChatTools());
+	ayu.addSettingToggle({
+		.id = u"ayu/textFilePreviews"_q,
+		.title = tr::ayu_TextFilePreviews(),
+		.getter = &AyuSettings::textFilePreviews,
+		.setter = &AyuSettings::setTextFilePreviews,
+	});
+	ayu.addSectionDivider();
 	BuildStickersAndEmoji(builder, ayu);
 	BuildGroupsAndChannels(builder, ayu);
 	BuildMarks(builder, ayu, previewState);
