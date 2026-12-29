@@ -243,6 +243,9 @@ void Transcoder::preview(
 			&& avcodec_send_packet(_videoDecoder.get(), &packet.fields()) >= 0) {
 			while (!job->stop && avcodec_receive_frame(
 					_videoDecoder.get(), frame.get()) >= 0) {
+				if (frame->best_effort_timestamp == AV_NOPTS_VALUE) {
+					continue;
+				}
 				const auto time = int(FFmpeg::PtsToTime(
 					frame->best_effort_timestamp,
 					stream->time_base) - _origin);
@@ -453,6 +456,7 @@ void Transcoder::writeAudio(not_null<AVFrame*> frame) {
 		(const uint8_t**)frame->extended_data,
 		frame->nb_samples);
 	if (converted <= 0) {
+		_failed = converted < 0;
 		return;
 	}
 	const auto append = [&](float *samples, int size) {
@@ -594,11 +598,13 @@ void Editor(
 		bool playing = false;
 	};
 	const auto state = box->lifetime().make_state<State>();
-	box->lifetime().add([=] {
+	const auto cancel = [=] {
 		if (state->job) {
 			state->job->stop = true;
 		}
-	});
+	};
+	box->boxClosing() | rpl::on_next(cancel, box->lifetime());
+	box->lifetime().add(cancel);
 	box->setTitle(tr::ayu_SendRound());
 	box->setWidth(st::boxWideWidth);
 	const auto guard = QPointer<Ui::GenericBox>(box.get());
@@ -646,6 +652,13 @@ void Editor(
 	const auto sendRow = row();
 	const auto silent = new QCheckBox(tr::ayu_RoundQuiet(tr::now), sendRow->parentWidget());
 	sendRow->addWidget(silent);
+	const auto editing = [=](bool enabled) {
+		actions->parentWidget()->setEnabled(enabled);
+		from->setEnabled(enabled);
+		till->setEnabled(enabled);
+		silent->setEnabled(enabled);
+	};
+	editing(false);
 	const auto refresh = [=] {
 		const auto format = [](int ms) {
 			return QString::number(ms / 1000., 'f', 1);
@@ -694,6 +707,7 @@ void Editor(
 				from->setRange(0, std::max(length - 100, 0));
 				till->setRange(std::min(length, 100), length);
 				till->setValue(state->edit.till);
+				editing(true);
 			}
 			state->playing = false;
 			refresh();
@@ -814,6 +828,9 @@ void Editor(
 			return;
 		}
 		state->busy = true;
+		state->playing = false;
+		editing(false);
+		const auto quiet = silent->isChecked();
 		const auto job = restart();
 		timer->start(120);
 		const auto finish = [=](Result result) {
@@ -823,10 +840,12 @@ void Editor(
 			timer->stop();
 			if (result.content.isEmpty()) {
 				state->busy = false;
+				editing(true);
+				refresh();
 				status->setText(tr::ayu_RoundFailed(tr::now));
 				return;
 			}
-			result.silent = silent->isChecked();
+			result.silent = quiet;
 			guard->closeBox();
 			ready(std::move(result));
 		};

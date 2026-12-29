@@ -69,7 +69,8 @@ struct Operation {
 	std::vector<Part> parts;
 	std::vector<Ui::PreparedList> lists;
 	Mode mode = Mode::Blocked;
-	bool submitted = false;
+	Submission submission;
+	bool plainMentions = false;
 	qint64 totalBytes = 0;
 };
 
@@ -77,7 +78,7 @@ using Task = std::shared_ptr<Operation>;
 
 bool Allowed(HistoryItem *item) {
 	return item && item->isRegular() && !item->isService()
-		&& !item->isScheduled() && !item->isDeleted()
+		&& !item->isScheduled() && !item->isDeleted() && !item->ttlDestroyAt()
 		&& !item->isAyuNoForwards()
 		&& !item->history()->peer->isAyuNoForwards()
 		&& item->allowsForward()
@@ -123,7 +124,12 @@ bool Collect(const Task &task) {
 		if (!Allowed(item)) {
 			return false;
 		}
-		const auto text = item->originalText();
+		auto text = item->originalText();
+		if (text.entities.removeIf([](const EntityInText &entity) {
+				return entity.type() == EntityType::MentionName;
+			})) {
+			task->plainMentions = true;
+		}
 		auto part = Part{
 			.id = id,
 			.group = item->groupId(),
@@ -243,8 +249,24 @@ bool PrepareCopies(std::vector<Part> &parts, std::vector<Ui::PreparedList> &list
 	return true;
 }
 
+class TextTask final : public ::Task {
+public:
+	explicit TextTask(Fn<void()> callback) : _callback(std::move(callback)) {
+	}
+
+	void process() override {
+	}
+
+	void finish() override {
+		_callback();
+	}
+
+private:
+	Fn<void()> _callback;
+};
+
 bool Queue(const Task &task) {
-	if (!Valid(task) || task->submitted) {
+	if (!Valid(task) || task->submission.submitted()) {
 		return false;
 	}
 	const auto thread = task->thread.get();
@@ -260,7 +282,9 @@ bool Queue(const Task &task) {
 			})) {
 			return false;
 		}
-		task->submitted = true;
+		if (!task->submission.confirm(true)) {
+			return false;
+		}
 		api->forwardMessages({ .items = std::move(resolved) }, action);
 		return true;
 	}
@@ -282,16 +306,33 @@ bool Queue(const Task &task) {
 			return false;
 		}
 	}
-	task->submitted = true;
+	if (!task->submission.confirm(true)) {
+		return false;
+	}
+	auto pendingFiles = false;
 	for (auto i = 0; i < int(task->parts.size());) {
 		const auto &part = task->parts[i];
 		const auto j = i++;
 		if (part.right == ChatRestriction::SendOther) {
-			auto message = Api::MessageToSend(action);
-			message.textWithTags = part.text;
-			api->sendMessage(std::move(message));
+			const auto send = [task, j] {
+				if (!Valid(task) || !Data::CanSend(task->thread.get(), ChatRestriction::SendOther)) {
+					return;
+				}
+				auto action = Api::SendAction(task->thread.get());
+				action.clearDraft = false;
+				auto message = Api::MessageToSend(action);
+				message.textWithTags = task->parts[j].text;
+				task->target->api().sendMessage(std::move(message));
+			};
+			if (pendingFiles) {
+				api->fileLoader()->addTask(std::make_unique<TextTask>(send));
+			} else {
+				send();
+			}
 			continue;
-		} else if (part.right == ChatRestriction::SendVoiceMessages
+		}
+		pendingFiles = true;
+		if (part.right == ChatRestriction::SendVoiceMessages
 				|| part.right == ChatRestriction::SendVideoMessages) {
 			api->sendVoiceMessage(part.bytes, {}, part.duration,
 				part.right == ChatRestriction::SendVideoMessages, nullptr, action);
@@ -355,11 +396,17 @@ void Confirm(
 		const auto forward = task->mode == Mode::Forward;
 		status->setText(forward
 			? tr::ayu_CrossOriginal(tr::now)
-			: tr::ayu_CrossCopyInfo(tr::now));
+			: tr::ayu_CrossCopyInfo(tr::now) + (task->plainMentions
+				? u"\n"_q + tr::ayu_CrossMentions(tr::now) : QString()));
 		for (auto i = 0; i != std::min(int(task->ids.size()), 5); ++i) {
 			const auto item = task->source->data().message(task->ids[i]);
 			const auto media = item->media();
-			auto label = item->originalText().text.simplified().left(96);
+			const auto text = item->originalText();
+			const auto spoiler = ranges::any_of(text.entities, [](const EntityInText &e) {
+				return e.type() == EntityType::Spoiler;
+			});
+			auto label = spoiler ? QStringLiteral("••••••")
+				: text.text.simplified().left(96);
 			if (media && media->document()) {
 				label = media->document()->filename() + u"  "_q + label;
 			}
