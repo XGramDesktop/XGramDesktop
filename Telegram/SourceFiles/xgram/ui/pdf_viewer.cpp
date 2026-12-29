@@ -3,7 +3,6 @@
 #ifdef Q_OS_WIN
 #include "xgram/ui/tool_strip.h"
 #include "ayu/ayu_settings.h"
-#include "base/platform/win/base_windows_winrt.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_media_types.h"
@@ -20,6 +19,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QPointer>
 #include <QtGui/QMouseEvent>
+#include "base/platform/win/base_windows_winrt.h"
 #include <winrt/Windows.Data.Pdf.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Storage.h>
