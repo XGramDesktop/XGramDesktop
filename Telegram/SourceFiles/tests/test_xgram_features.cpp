@@ -1,6 +1,8 @@
 #include "xgram/features/text_file.h"
 #include "xgram/features/round_crop.h"
 #include "xgram/features/transfer_rules.h"
+#include "xgram/features/message_tools.h"
+#include "xgram/features/music_queue.h"
 #include <cstdlib>
 
 namespace {
@@ -9,6 +11,51 @@ void Check(bool ok) {
 	if (!ok) {
 		std::abort();
 	}
+}
+
+void ChatTools() {
+	using namespace XGram::Tools;
+	Check(!SensitiveText(QStringLiteral("Please send the password later")));
+	Check(!SensitiveText(QStringLiteral("Код товара 1234")));
+	Check(SensitiveText(QStringLiteral("password = testvalue")));
+	Check(SensitiveText(QStringLiteral("пароль: пример")));
+	Check(SensitiveText(QStringLiteral("-----BEGIN TEST PRIVATE KEY-----")));
+	Check(SensitiveText(QStringLiteral("token: fake-sample")));
+	Check(SensitiveText(QStringLiteral("Bearer ") + QString(19, QChar('X'))));
+	Check(SensitiveText(QStringLiteral("sk-") + QString(20, QChar('x'))));
+	Check(!SensitiveText(QStringLiteral("token: ")));
+	Check(CounterText(0, 200).isEmpty());
+	Check(CounterText(10, 0).isEmpty());
+	Check(CounterText(179, 200) == QStringLiteral("179"));
+	Check(CounterText(180, 200) == QStringLiteral("180 / 200"));
+	Check(CounterText(234, 200) == QStringLiteral("234 / 200"));
+	Check(ActionIds(QStringLiteral("x,delete,reply,reply,edit,select,copy,forward"))
+		.join(QChar(',')) == QStringLiteral("delete,reply,edit,select,copy"));
+}
+
+void SongQueue() {
+	using namespace XGram::Music;
+	Check(Neighbor(0, -1, 3, true) == 2);
+	Check(Neighbor(2, 1, 3, false) == -1);
+	Check(Neighbor(0, -1, 3, false) == -1);
+	Check(Neighbor(2, 1, 3, true) == 0);
+	Check(Neighbor(0, 1, 0, true) == -1);
+	Check(Neighbor(0, 1, 1, true) == 0);
+	auto songs = std::vector<int>{ 1, 2, 3 };
+	Check(!Modify(songs, 2, 2, Edit::Remove));
+	Check(!Modify(songs, 5, 1, Edit::Next));
+	Check(Modify(songs, 2, 1, Edit::Next));
+	Check(songs == std::vector<int>({ 2, 1, 3 }));
+	Check(Modify(songs, 2, 4, Edit::Append));
+	Check(Modify(songs, 2, 1, Edit::Append));
+	Check(Modify(songs, 2, 1, Edit::Up));
+	Check(songs == std::vector<int>({ 2, 3, 1, 4 }));
+	Check(Modify(songs, 2, 1, Edit::Down));
+	Check(!Modify(songs, 2, 1, Edit::Down));
+	Check(Modify(songs, 2, 4, Edit::Remove));
+	Check(songs == std::vector<int>({ 2, 3, 1 }));
+	Check(Modify(songs, 3, 0, Edit::ClearNext));
+	Check(songs == std::vector<int>({ 2, 3 }));
 }
 
 void TextFiles() {
@@ -45,6 +92,8 @@ void TextFiles() {
 }
 
 int main() {
+	ChatTools();
+	SongQueue();
 	TextFiles();
 	using namespace XGram::Transfer;
 	Check(Pick(false, true, true) == Mode::Blocked);

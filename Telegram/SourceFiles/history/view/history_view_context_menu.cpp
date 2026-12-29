@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_context_menu.h"
+#include "xgram/ui/chat_tools.h"
 #include "xgram/data/recorder.h"
 
 #include "api/api_attached_stickers.h"
@@ -376,7 +377,7 @@ void AddPhotoActions(
 				&photo->session(),
 				[=] { SavePhotoToFile(photo); }),
 			&st::menuIconSaveImage);
-		menu->addAction(tr::lng_context_copy_image(tr::now), [=] {
+		XGram::Tools::Action(menu, tr::lng_context_copy_image(tr::now), [=] {
 			const auto item = photo->owner().message(contextId);
 			if (item && !list->showCopyMediaRestriction(item)) {
 				CopyImage(photo);
@@ -606,7 +607,7 @@ bool AddForwardMessageAction(
 		}
 	}
 	const auto itemId = item->fullId();
-	menu->addAction(tr::lng_context_forward_msg(tr::now), [=] {
+	XGram::Tools::Action(menu, tr::lng_context_forward_msg(tr::now), [=] {
 		if (const auto item = owner->message(itemId)) {
 			Window::ShowForwardMessagesBox(
 				request.navigation,
@@ -857,7 +858,7 @@ bool AddReplyToMessageAction(
 		: tr::lng_context_quote_and_reply)(
 			tr::now,
 			Ui::Text::FixAmpersandInAction);
-	menu->addAction(std::move(text), [=, itemId = item->fullId()] {
+	XGram::Tools::Action(menu, std::move(text), [=, itemId = item->fullId()] {
 		list->replyToMessageRequestNotify({
 			.messageId = itemId,
 			.quote = quote.highlight.quote,
@@ -963,7 +964,7 @@ bool AddEditMessageAction(
 	}
 	const auto owner = &item->history()->owner();
 	const auto itemId = item->fullId();
-	menu->addAction(tr::lng_context_edit_msg(tr::now), [=] {
+	XGram::Tools::Action(menu, tr::lng_context_edit_msg(tr::now), [=] {
 		const auto item = owner->message(itemId);
 		if (!item) {
 			return;
@@ -1054,7 +1055,7 @@ bool AddPinMessageAction(
 	}
 	const auto pinItemId = pinItem->fullId();
 	const auto isPinned = pinItem->isPinned();
-	menu->addAction(isPinned ? tr::lng_context_unpin_msg(tr::now) : tr::lng_context_pin_msg(tr::now), crl::guard(controller, [=] {
+	XGram::Tools::Action(menu, isPinned ? tr::lng_context_unpin_msg(tr::now) : tr::lng_context_pin_msg(tr::now), crl::guard(controller, [=] {
 		Window::ToggleMessagePinned(controller, pinItemId, !isPinned);
 	}), isPinned ? &st::menuIconUnpin : &st::menuIconPin);
 	return true;
@@ -1196,6 +1197,11 @@ bool AddDeleteMessageAction(
 			&st::menuIconCancel);
 		return true;
 	}
+	if (!item->ttlDestroyAt() && AyuSettings::getInstance().quickActionBar()) {
+		XGram::Tools::Action(menu, tr::lng_context_delete_msg(tr::now),
+			callback, &st::menuIconDelete, &st::menuIconDelete);
+		return true;
+	}
 	menu->addAction(Ui::DeleteMessageContextAction(
 		menu->menu(),
 		callback,
@@ -1329,7 +1335,7 @@ bool AddSelectMessageAction(
 	const auto owner = &item->history()->owner();
 	const auto itemId = item->fullId();
 	const auto asGroup = (request.pointState != PointState::GroupPart);
-	menu->addAction(tr::lng_context_select_msg(tr::now), [=] {
+	XGram::Tools::Action(menu, tr::lng_context_select_msg(tr::now), [=] {
 		if (const auto item = owner->message(itemId)) {
 			if (asGroup) {
 				list->selectItemAsGroup(item);
@@ -2015,7 +2021,7 @@ void FillContextMenuItems(
 			&& (view->hasVisibleText() || mediaHasTextForCopy)) {
 			if (!list->hasCopyRestriction(view->data())) {
 				const auto asGroup = (request.pointState != PointState::GroupPart);
-				result->addAction(tr::lng_context_copy_text(tr::now), [=] {
+				XGram::Tools::Action(result, tr::lng_context_copy_text(tr::now), [=] {
 					if (const auto item = owner->message(itemId)) {
 						if (!list->showCopyRestriction(item)) {
 							if (asGroup) {
@@ -2105,6 +2111,7 @@ base::unique_qptr<Ui::PopupMenu> FillContextMenu(
 
 	// Build the full message menu.
 	FillContextMenuItems(result, list, request, hasPollOption);
+	XGram::Tools::FinishMenu(result.get());
 
 	if (item) {
 		const auto media = item->media();
@@ -2638,6 +2645,7 @@ void AddWhenEditedForwardedAuthorActionHelper(
 		not_null<Window::SessionController*> controller,
 		bool insertSeparator) {
 	XGram::Log::AddReadTime(menu, item, controller);
+	XGram::Tools::MessageDetails(menu, item, controller);
 	if (const auto forwarded = item->Get<HistoryMessageForwarded>()) {
 		if (!forwarded->story && forwarded->psaType.isEmpty()) {
 			if (insertSeparator && !menu->empty()) {
@@ -3192,7 +3200,7 @@ void AddEphemeralMessageActions(
 			}));
 		return;
 	}
-	menu->addAction(tr::lng_context_delete_msg(tr::now), [=] {
+	XGram::Tools::Action(menu, tr::lng_context_delete_msg(tr::now), [=] {
 		show->show(Ui::MakeConfirmBox({
 			.text = tr::lng_selected_delete_sure_this(),
 			.confirmed = [=](Fn<void()> &&close) {

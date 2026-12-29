@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "core/application.h" // Application::showDocument.
 #include "core/core_settings.h"
+#include "ayu/ayu_settings.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_file_click_handler.h"
@@ -344,7 +345,8 @@ QSize Gif::countThumbSize(int &inOutWidthMax) const {
 		} else if (_data->isVideoFile()) {
 			return st::maxMediaSize;
 		} else if (_data->isVideoMessage()) {
-			return st::maxVideoMessageSize;
+			return (st::maxVideoMessageSize
+				* AyuSettings::getInstance().roundPercent()) / 100;
 		}
 		return st::maxGifSize;
 	}();

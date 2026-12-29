@@ -32,6 +32,7 @@
 #include "ui/userpic_view.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
+#include "ui/widgets/popup_menu.h"
 #include "ui/wrap/padding_wrap.h"
 #include "styles/style_boxes.h"
 #include <QtCore/QFileInfo>
@@ -555,47 +556,39 @@ bool Available(not_null<Main::Session*> source) {
 	return false;
 }
 
-void PickAccount(
+void AddAccounts(
+		not_null<Ui::PopupMenu*> menu,
+		Fn<bool()> allowed,
 		std::shared_ptr<ChatHelpers::Show> show,
 		MessageIdsList ids,
 		Fn<void()> done) {
-	if (!Available(&show->session())) {
+	const auto source = base::make_weak(&show->session());
+	if (!Available(source.get())) {
 		return;
 	}
-	show->showBox(Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(tr::ayu_CrossSend());
-		for (const auto account : Core::App().domain().orderedAccounts()) {
-			if (!account->sessionExists() || &account->session() == &show->session()
-				|| account->session().isTestMode() != show->session().isTestMode()) {
-				continue;
-			}
-			const auto target = base::make_weak(&account->session());
-			const auto name = target->user()->name();
-			const auto button = box->addRow(object_ptr<Ui::SettingsButton>(
-				box, rpl::single(u"         "_q + name)));
-			const auto view = button->lifetime().make_state<Ui::PeerUserpicView>();
-			button->paintRequest() | rpl::on_next([=] {
-				if (target) {
-					auto painter = QPainter(button);
-					const auto side = style::ConvertScale(30);
-					target->user()->paintUserpic(painter, *view,
-						style::ConvertScale(4), (button->height() - side) / 2, side);
-				}
-			}, button->lifetime());
-			const auto guard = QPointer<Ui::GenericBox>(box.get());
-			button->setClickedCallback([=] {
-				if (target && guard) {
-					Choose(show, target.get(), ids, [=] {
-						if (guard) {
-							guard->closeBox();
-						}
-						done();
-					});
+	for (const auto account : Core::App().domain().orderedAccounts()) {
+		if (!account->sessionExists() || &account->session() == source.get()
+			|| account->session().isTestMode() != source->isTestMode()) {
+			continue;
+		}
+		const auto target = base::make_weak(&account->session());
+		const auto action = menu->addAction(
+			tr::ayu_CrossSendAs(tr::now) + u"  ·  "_q + target->user()->name(),
+			[=] {
+				if (target && source && allowed() && Available(source.get())) {
+					Choose(show, target.get(), ids, done);
 				}
 			});
-		}
-		box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
-	}));
+		const auto view = action->lifetime().make_state<Ui::PeerUserpicView>();
+		action->paintRequest() | rpl::on_next([=] {
+			if (target) {
+				auto painter = QPainter(action.get());
+				const auto side = style::ConvertScale(24);
+				target->user()->paintUserpic(painter, *view,
+					style::ConvertScale(12), (action->height() - side) / 2, side);
+			}
+		}, action->lifetime());
+	}
 }
 
 }

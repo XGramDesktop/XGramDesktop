@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/player/media_player_instance.h"
 
+#include "ayu/ayu_settings.h"
+#include "xgram/ui/music_player.h"
 #include "base/options.h"
 #include "base/power_save_blocker.h"
 #include "base/random.h"
@@ -190,6 +192,17 @@ Instance::Data::~Data() = default;
 Instance::Instance()
 : _songData(AudioMsgId::Type::Song, SharedMediaType::MusicFile)
 , _voiceData(AudioMsgId::Type::Voice, SharedMediaType::RoundVoiceFile) {
+	_sleepTimer.setCallback([=] {
+		pause(AudioMsgId::Type::Song);
+		_songData.playlistChanges.fire({});
+	});
+	AyuSettings::getInstance().audioQueueChanges(
+	) | rpl::on_next([=](bool enabled) {
+		if (!enabled) {
+			resetQueue();
+			_songData.playlistChanges.fire({});
+		}
+	}, _lifetime);
 	Media::Player::Updated(
 	) | rpl::on_next([=](const AudioMsgId &audioId) {
 		handleSongUpdate(audioId);
@@ -206,6 +219,7 @@ Instance::Instance()
 	orderChanges(
 		&_songData
 	) | rpl::on_next([=](OrderMode mode) {
+		reorderQueue(mode);
 		if (mode == OrderMode::Shuffle) {
 			validateShuffleData(&_songData);
 		} else {
@@ -291,6 +305,11 @@ void Instance::setCurrent(const AudioMsgId &audioId) {
 				nullptr,
 				audioId.audio() ? &audioId.audio()->session() : nullptr);
 		}
+		if (data == &_songData && !_songs.empty()
+			&& ranges::find(_songs, audioId.contextId()) == _songs.end()) {
+			_songs.clear();
+			_originalSongs.clear();
+		}
 		_trackChanged.fire_copy(data->type);
 		refreshPlaylist(data);
 	}
@@ -337,8 +356,19 @@ void Instance::setSession(not_null<Data*> data, Main::Session *session) {
 	data->playlistLifetime.destroy();
 	data->playlistOtherLifetime.destroy();
 	data->sessionLifetime.destroy();
+	if (data == &_songData) {
+		resetQueue();
+	}
 	data->session = session;
 	if (session) {
+		if (data == &_songData) {
+			session->data().itemRemoved() | rpl::on_next([=](not_null<const HistoryItem*> item) {
+				if (std::erase(_songs, item->fullId())) {
+					std::erase(_originalSongs, item->fullId());
+					data->playlistChanges.fire({});
+				}
+			}, data->sessionLifetime);
+		}
 		session->account().sessionChanges(
 		) | rpl::on_next([=] {
 			setSession(data, nullptr);
@@ -617,10 +647,153 @@ bool Instance::moveInItem(not_null<Data*> data, int delta, bool autonext) {
 	return true;
 }
 
+std::vector<FullMsgId> Instance::songQueue() const {
+	const auto &data = _songData;
+	const auto id = data.current.contextId();
+	if (!data.session || !id || !AyuSettings::getInstance().audioQueue()) {
+		return {};
+	}
+	if (!_songs.empty()) {
+		return _songs;
+	}
+	auto list = std::vector<FullMsgId>();
+	if (data.playlistSlice && data.playlistIndex) {
+		const auto &slice = *data.playlistSlice;
+		for (auto i = 0; i < int(slice.size()); ++i) {
+			if (XGram::Music::Track(data.session->data().message(slice[i]))) {
+				list.push_back(slice[i]);
+			}
+		}
+	}
+	if (ranges::find(list, id) == list.end()
+		&& XGram::Music::Track(data.session->data().message(id))) {
+		list.push_back(id);
+	}
+	if (order(&data) == OrderMode::Reverse) {
+		std::reverse(list.begin(), list.end());
+	}
+	return list;
+}
+
+void Instance::editQueue(FullMsgId id, XGram::Music::Edit action) {
+	const auto session = _songData.session;
+	const auto current = _songData.current.contextId();
+	if (!session || !current || !AyuSettings::getInstance().audioQueue()
+		|| (action != XGram::Music::Edit::ClearNext
+			&& !XGram::Music::Track(session->data().message(id)))) {
+		return;
+	}
+	auto list = songQueue();
+	if (!XGram::Music::Modify(list, current, id, action)) {
+		return;
+	}
+	if (_songs.empty()) {
+		_reversedSongs = (order(&_songData) == OrderMode::Reverse);
+	}
+	_songs = std::move(list);
+	if (order(&_songData) == OrderMode::Shuffle && !_originalSongs.empty()) {
+		if (action == XGram::Music::Edit::ClearNext) {
+			_originalSongs = _songs;
+		} else {
+			XGram::Music::Modify(_originalSongs, current, id, action);
+		}
+	} else {
+		_originalSongs = _songs;
+	}
+	_songData.playlistChanges.fire({});
+}
+
+void Instance::reorderQueue(OrderMode mode) {
+	if (_songs.empty()) {
+		return;
+	}
+	if (mode == OrderMode::Shuffle) {
+		_originalSongs = _songs;
+		const auto i = ranges::find(_songs, _songData.current.contextId());
+		if (i != _songs.end()) {
+			std::iter_swap(_songs.begin(), i);
+		}
+		for (auto j = int(_songs.size()) - 1; j > 1; --j) {
+			std::swap(_songs[j], _songs[1 + base::RandomIndex(j)]);
+		}
+	} else {
+		if (!_originalSongs.empty()) {
+			_songs = _originalSongs;
+		}
+		if ((mode == OrderMode::Reverse) != _reversedSongs) {
+			std::reverse(_songs.begin(), _songs.end());
+			_originalSongs = _songs;
+		}
+		_reversedSongs = (mode == OrderMode::Reverse);
+	}
+	_songData.playlistChanges.fire({});
+}
+
+void Instance::resetQueue() {
+	_songs.clear();
+	_originalSongs.clear();
+	_reversedSongs = false;
+	_sleepTimer.cancel();
+	_stopAfterSong = false;
+}
+
+void Instance::setSleepTimer(int minutes) {
+	_sleepTimer.cancel();
+	_stopAfterSong = (minutes < 0);
+	if (minutes > 0) {
+		_sleepTimer.callOnce(crl::time(minutes) * 60000);
+	}
+	_songData.playlistChanges.fire({});
+}
+
+int Instance::sleepMinutes() const {
+	return _stopAfterSong
+		? -1
+		: (_sleepTimer.isActive() ? int((_sleepTimer.remainingTime() + 59999) / 60000) : 0);
+}
+
+std::optional<AudioMsgId> Instance::queueNeighbor(int delta) const {
+	if (_songs.empty() || !_songData.session) {
+		return std::nullopt;
+	}
+	const auto current = _songData.current.contextId();
+	const auto i = ranges::find(_songs, current);
+	if (i == _songs.end()) {
+		return std::nullopt;
+	}
+	const auto size = int(_songs.size());
+	const auto wrap = (repeat(&_songData) == RepeatMode::All);
+	auto index = int(i - _songs.begin());
+	for (auto count = 0; count < size; ++count) {
+		index = XGram::Music::Neighbor(index, delta, size, wrap);
+		if (index < 0) {
+			break;
+		}
+		const auto id = _songs[index];
+		const auto item = _songData.session->data().message(id);
+		if (const auto file = XGram::Music::Track(item)) {
+			return AudioMsgId(file, id);
+		}
+	}
+	return AudioMsgId();
+}
+
 bool Instance::moveInPlaylist(
 		not_null<Data*> data,
 		int delta,
 		bool autonext) {
+	if (data == &_songData) {
+		if (const auto next = queueNeighbor(delta)) {
+			if (!next->audio()) {
+				return false;
+			}
+			if (autonext) {
+				_switchToNext.fire({ data->current, next->contextId() });
+			}
+			play(*next);
+			return true;
+		}
+	}
 	if (moveInItem(data, delta, autonext)) {
 		return true;
 	} else if (!data->playlistIndex) {
@@ -820,6 +993,11 @@ bool Instance::previousAvailable(AudioMsgId::Type type) const {
 	const auto data = getData(type);
 	Assert(data != nullptr);
 
+	if (data == &_songData) {
+		if (const auto next = queueNeighbor(-1)) {
+			return next->audio() != nullptr;
+		}
+	}
 	if (trackInItem(data, -1)) {
 		return true;
 	} else if (!data->playlistIndex || !data->playlistSlice) {
@@ -839,6 +1017,11 @@ bool Instance::nextAvailable(AudioMsgId::Type type) const {
 	const auto data = getData(type);
 	Assert(data != nullptr);
 
+	if (data == &_songData) {
+		if (const auto next = queueNeighbor(1)) {
+			return next->audio() != nullptr;
+		}
+	}
 	if (trackInItem(data, 1)) {
 		return true;
 	} else if (!data->playlistIndex || !data->playlistSlice) {
@@ -1040,6 +1223,9 @@ void Instance::stop(AudioMsgId::Type type, bool asFinished) {
 void Instance::stopAndClear(not_null<Data*> data) {
 	getData(AudioMsgId::Type::Song)->resumeOnVoiceEnd = false;
 	stop(data->type);
+	if (data == &_songData) {
+		resetQueue();
+	}
 	*data = Data(data->type, data->overview);
 	_tracksFinished.fire_copy(data->type);
 }
@@ -1512,7 +1698,10 @@ void Instance::emitUpdate(AudioMsgId::Type type, CheckCallback check) {
 		auto finished = false;
 		_updatedNotifier.fire_copy({state});
 		if (data->isPlaying && state.state == State::StoppedAtEnd) {
-			if (repeat(data) == RepeatMode::One) {
+			if (data == &_songData && _stopAfterSong) {
+				_stopAfterSong = false;
+				finished = true;
+			} else if (repeat(data) == RepeatMode::One) {
 				play(data->current);
 			} else if (OptionDisableAutoplayNext.value()) {
 				finished = true;

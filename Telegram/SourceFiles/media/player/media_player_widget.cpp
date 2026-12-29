@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/player/media_player_widget.h"
 
+#include "ayu/ayu_settings.h"
+#include "xgram/ui/music_player.h"
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "data/data_document.h"
@@ -523,6 +525,11 @@ void Widget::mouseReleaseEvent(QMouseEvent *e) {
 		if (_labelsOver != downLabels) {
 			return;
 		}
+		if (_type == AudioMsgId::Type::Song && !_lastSongFromAnotherSession
+			&& AyuSettings::getInstance().audioQueue() && e->button() == Qt::LeftButton) {
+			XGram::Music::Show(_controller);
+			return;
+		}
 		if ((_type == AudioMsgId::Type::Voice)
 				|| _lastSongFromAnotherSession) {
 			const auto current = instance()->current(_type);
@@ -552,7 +559,8 @@ void Widget::updateOverLabelsState(bool over) {
 	_labelsOver = over;
 	const auto pressShowsItem = _labelsOver
 		&& ((_type == AudioMsgId::Type::Voice)
-			|| _lastSongFromAnotherSession);
+			|| _lastSongFromAnotherSession
+			|| (_type == AudioMsgId::Type::Song && AyuSettings::getInstance().audioQueue()));
 	setCursor(pressShowsItem ? style::cur_pointer : style::cur_default);
 	_togglePlaylistRequests.fire(over && (_type == AudioMsgId::Type::Song));
 }

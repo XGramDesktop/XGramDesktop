@@ -486,6 +486,36 @@ Session::Session(not_null<Main::Session*> session)
 		}
 	});
 
+	const auto &tools = AyuSettings::getInstance();
+	rpl::merge(
+		tools.roundPercentChanges(),
+		tools.stickerPercentChanges()
+	) | rpl::on_next([=] {
+		auto ids = std::vector<FullMsgId>();
+		for (const auto &[item, views] : _views) {
+			const auto media = item->media();
+			const auto doc = media ? media->document() : nullptr;
+			if (doc && (doc->sticker() || doc->isVideoMessage())) {
+				ids.push_back(item->fullId());
+			}
+		}
+		for (const auto id : ids) {
+			if (const auto item = message(id)) {
+				requestItemViewRefresh(item);
+			}
+		}
+	}, _lifetime);
+	tools.roomyMessagesChanges() | rpl::on_next([=] {
+		auto ids = std::vector<FullMsgId>();
+		for (const auto &[item, views] : _views) {
+			ids.push_back(item->fullId());
+		}
+		for (const auto id : ids) {
+			if (const auto item = message(id)) {
+				requestItemResize(item);
+			}
+		}
+	}, _lifetime);
 	session->appConfig().ignoredRestrictionReasonsChanges(
 	) | rpl::on_next([=](std::vector<QString> &&changed) {
 		auto refresh = std::vector<not_null<const HistoryItem*>>();

@@ -5,16 +5,14 @@
 #include "xgram/features/round_crop.h"
 #include "ui/wrap/padding_wrap.h"
 #include "ui/widgets/buttons.h"
-#include <QtWidgets/QPushButton>
-#include <QtWidgets/QSlider>
-#include <QtWidgets/QHBoxLayout>
-#include <QtWidgets/QCheckBox>
+#include "editor/video/video_timeline.h"
+#include "xgram/ui/tool_strip.h"
+#include "ui/widgets/checkbox.h"
 #include <QtCore/QPointer>
 #include <QtGui/QPainterPath>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QWheelEvent>
 #include <QtCore/QTimer>
-#include <QtCore/QSignalBlocker>
 #include <atomic>
 #include <thread>
 #include <chrono>
@@ -594,6 +592,8 @@ void Editor(
 		std::shared_ptr<Job> job;
 		int length = 0;
 		int position = 0;
+		::Editor::VideoTimeline *timeline = nullptr;
+		bool scrubbing = false;
 		bool busy = false;
 		bool playing = false;
 	};
@@ -610,74 +610,75 @@ void Editor(
 	const auto guard = QPointer<Ui::GenericBox>(box.get());
 	const auto area = box->addRow(object_ptr<Ui::FixedHeightWidget>(
 		box, style::ConvertScale(234)));
-	const auto row = [&] {
-		const auto widget = box->addRow(object_ptr<Ui::FixedHeightWidget>(
-			box, style::ConvertScale(32)));
-		const auto layout = new QHBoxLayout(widget);
-		layout->setContentsMargins(0, 0, 0, 0);
-		widget->setStyleSheet(QStringLiteral(
-			"QPushButton, QCheckBox { color:%1; background: transparent; padding: 3px; }"
-			"QPushButton:hover, QPushButton:focus { color:%2; }"
-			"QSlider::groove:horizontal { height:4px; background:%3; border-radius:2px; }"
-			"QSlider::handle:horizontal { width:14px; margin:-5px 0; border-radius:7px; background:%2; }")
-			.arg(st::windowFg->c.name(), st::windowActiveTextFg->c.name(),
-				st::windowBgOver->c.name()));
-		return layout;
+	const auto strip = box->addRow(object_ptr<Ui::FixedHeightWidget>(
+		box, style::ConvertScale(64)));
+	strip->paintRequest() | rpl::on_next([=] {
+		auto p = QPainter(strip);
+		auto hq = PainterHighQualityEnabler(p);
+		const auto radius = style::ConvertScale(12);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(22, 27, 35));
+		p.drawRoundedRect(strip->rect(), radius, radius);
+	}, strip->lifetime());
+	const auto actions = box->addRow(object_ptr<Ui::FixedHeightWidget>(
+		box, style::ConvertScale(44)));
+	const auto play = UiTools::Play(actions, tr::ayu_PlayToggle(tr::now),
+		[=] { return state->playing; });
+	const auto smaller = UiTools::Icon(actions, tr::ayu_ToolZoomOut(tr::now), st::menuIconZoomOut);
+	const auto larger = UiTools::Icon(actions, tr::ayu_ToolZoomIn(tr::now), st::menuIconZoomIn);
+	const auto reset = Ui::CreateChild<Ui::LinkButton>(
+		actions, tr::ayu_RoundReset(tr::now));
+	const auto clock = Ui::CreateChild<Ui::FlatLabel>(actions, st::boxLabel);
+	const auto layout = [=] {
+		const auto side = play->width();
+		const auto top = (actions->height() - side) / 2;
+		play->moveToLeft(0, top);
+		smaller->moveToRight(side, top);
+		larger->moveToRight(0, top);
+		reset->moveToRight(side * 2 + style::ConvertScale(8),
+			(actions->height() - reset->height()) / 2);
+		const auto left = side + style::ConvertScale(10);
+		const auto available = actions->width() - left - 2 * side
+			- reset->width() - style::ConvertScale(20);
+		clock->setVisible(available >= style::ConvertScale(72));
+		clock->resizeToNaturalWidth(std::max(available, 1));
+		clock->moveToLeft(left, (actions->height() - clock->height()) / 2);
 	};
-	const auto actions = row();
-	const auto button = [&](const QString &text) {
-		const auto b = new QPushButton(text, actions->parentWidget());
-		b->setAutoDefault(false);
-		b->setCursor(Qt::PointingHandCursor);
-		actions->addWidget(b);
-		return b;
-	};
-	const auto play = button(QStringLiteral("▶"));
-	const auto smaller = button(QStringLiteral("−"));
-	const auto larger = button(QStringLiteral("+"));
-	const auto reset = button(tr::ayu_RoundReset(tr::now));
-	const auto slider = [&](const QString &title) {
-		const auto layout = row();
-		const auto value = new QSlider(Qt::Horizontal, layout->parentWidget());
-		value->setAccessibleName(title);
-		value->setSingleStep(100);
-		value->setPageStep(1000);
-		layout->addWidget(value);
-		return value;
-	};
-	const auto from = slider(tr::ayu_TrimStart(tr::now));
-	const auto till = slider(tr::ayu_TrimEnd(tr::now));
+	actions->widthValue() | rpl::on_next(layout, actions->lifetime());
 	const auto status = box->addRow(object_ptr<Ui::FlatLabel>(
-		box, tr::ayu_RoundLoading(), st::boxLabel));
-	const auto sendRow = row();
-	const auto silent = new QCheckBox(tr::ayu_RoundQuiet(tr::now), sendRow->parentWidget());
-	sendRow->addWidget(silent);
+		box, tr::ayu_RoundLoading(), st::boxDividerLabel));
+	const auto silent = box->addRow(object_ptr<Ui::Checkbox>(
+		box, tr::ayu_RoundQuietNotify(), false));
 	const auto editing = [=](bool enabled) {
-		actions->parentWidget()->setEnabled(enabled);
-		from->setEnabled(enabled);
-		till->setEnabled(enabled);
+		actions->setEnabled(enabled);
+		strip->setEnabled(enabled);
 		silent->setEnabled(enabled);
 	};
 	editing(false);
 	const auto refresh = [=] {
-		const auto format = [](int ms) {
-			return QString::number(ms / 1000., 'f', 1);
-		};
-		status->setText(tr::ayu_TrimStart(tr::now) + u" "_q + format(state->edit.from)
-			+ u"   ·   "_q + tr::ayu_TrimEnd(tr::now) + u" "_q + format(state->edit.till)
-			+ u"   ·   "_q + format(state->edit.till - state->edit.from)
-			+ u" s\n"_q + format(state->position) + u" / "_q + format(state->length)
-			+ u" s    "_q + tr::ayu_RoundHint(tr::now));
-		play->setText(state->playing ? u"Ⅱ"_q : u"▶"_q);
+		clock->setText(UiTools::Time(state->position)
+			+ u" / "_q + UiTools::Time(state->length));
+		layout();
+		if (state->timeline) {
+			state->timeline->setPlaybackPosition(state->position);
+		}
+		const auto length = state->edit.till - state->edit.from;
+		status->setText(tr::ayu_RoundSelection(tr::now) + u"  "_q
+			+ UiTools::Time(state->edit.from) + u" – "_q + UiTools::Time(state->edit.till)
+			+ u"   ·   "_q + UiTools::Time(length) + u"\n"_q
+			+ tr::ayu_RoundDrag(tr::now));
+		play->update();
 		area->update();
 	};
+
 	const auto restart = [=] {
 		if (state->job) {
 			state->job->stop = true;
 		}
 		return state->job = std::make_shared<Job>();
 	};
-	const auto preview = [=](int start, bool run) {
+	const auto showFrame = box->lifetime().make_state<Fn<void(int, bool)>>();
+	*showFrame = [=](int start, bool run) {
 		if (state->busy) {
 			return;
 		}
@@ -702,11 +703,49 @@ void Editor(
 			if (!state->length) {
 				state->length = length;
 				state->edit.till = std::min(length, kLimit);
-				const auto blockFrom = QSignalBlocker(from);
-				const auto blockTill = QSignalBlocker(till);
-				from->setRange(0, std::max(length - 100, 0));
-				till->setRange(std::min(length, 100), length);
-				till->setValue(state->edit.till);
+				const auto timeline = Ui::CreateChild<::Editor::VideoTimeline>(
+					strip, ::Editor::VideoTimelineDescriptor{
+						.path = path,
+						.preview = state->frame,
+						.dimensions = state->frame.size(),
+						.duration = length,
+						.maxDuration = kLimit,
+						.minDuration = 100,
+						.till = state->edit.till,
+						.trimOnly = true,
+					});
+				state->timeline = timeline;
+				strip->widthValue() | rpl::on_next([=](int width) {
+					const auto margin = style::ConvertScale(14);
+					timeline->resizeToWidth(std::max(1, width - 2 * margin));
+					timeline->moveToLeft(margin, (strip->height() - timeline->height()) / 2);
+				}, timeline->lifetime());
+				const auto seek = [=](crl::time when) {
+					if (state->busy) {
+						return;
+					}
+					state->playing = false;
+					state->edit.from = int(timeline->from());
+					state->edit.till = int(timeline->till());
+					state->position = int(std::clamp<crl::time>(when,
+						timeline->from(), std::max(timeline->from(), timeline->till() - 70)));
+					refresh();
+					if (!state->scrubbing) {
+						(*showFrame)(state->position, false);
+					}
+				};
+				timeline->trimChanges() | rpl::on_next(seek, timeline->lifetime());
+				timeline->coverChanges() | rpl::on_next(seek, timeline->lifetime());
+				timeline->draggingChanges() | rpl::on_next([=](bool active) {
+					state->scrubbing = active;
+					if (active) {
+						cancel();
+						state->playing = false;
+					} else if (!state->busy) {
+						(*showFrame)(state->position, false);
+					}
+				}, timeline->lifetime());
+				timeline->show();
 				editing(true);
 			}
 			state->playing = false;
@@ -721,30 +760,6 @@ void Editor(
 			crl::on_main([=] { finish(duration); });
 		});
 	};
-	const auto adjust = [=](bool left) {
-		if (!state->length || state->busy) {
-			return;
-		}
-		const auto a = QSignalBlocker(from);
-		const auto b = QSignalBlocker(till);
-		if (left) {
-			till->setValue(std::clamp(till->value(), from->value() + 100,
-				from->value() + kLimit));
-		} else {
-			from->setValue(std::clamp(from->value(), till->value() - kLimit,
-				till->value() - 100));
-		}
-		state->edit.from = from->value();
-		state->edit.till = till->value();
-		refresh();
-		if (!from->isSliderDown() && !till->isSliderDown()) {
-			preview(left ? state->edit.from : std::max(0, state->edit.till - 100), false);
-		}
-	};
-	for (const auto s : { from, till }) {
-		QObject::connect(s, &QSlider::valueChanged, s, [=] { adjust(s == from); });
-		QObject::connect(s, &QSlider::sliderReleased, s, [=] { adjust(s == from); });
-	}
 	const auto imageRect = [=] {
 		const auto size = state->frame.size().scaled(area->size(), Qt::KeepAspectRatio);
 		return QRect((area->width() - size.width()) / 2,
@@ -764,6 +779,10 @@ void Editor(
 		const auto r = imageRect();
 		const auto crop = Crop(r.size(), state->edit.center, state->edit.zoom)
 			.translated(r.topLeft());
+		auto mask = QPainterPath();
+		const auto radius = style::ConvertScale(12);
+		mask.addRoundedRect(r, radius, radius);
+		p.setClipPath(mask);
 		p.drawImage(r, state->frame);
 		auto shade = QPainterPath();
 		shade.addRect(r);
@@ -798,30 +817,40 @@ void Editor(
 			area->update();
 		}
 	}, area->lifetime());
-	QObject::connect(play, &QPushButton::clicked, play, [=] {
+	play->setClickedCallback([=] {
+		if (state->busy || !state->length) {
+			return;
+		}
 		if (state->playing) {
-			state->job->stop = true;
+			cancel();
 			state->playing = false;
 			refresh();
-		} else if (state->length) {
-			preview(state->edit.from, true);
+		} else {
+			const auto current = state->position;
+			const auto start = (current >= state->edit.from && current + 125 < state->edit.till)
+				? current
+				: state->edit.from;
+			(*showFrame)(start, true);
 		}
 	});
-	QObject::connect(reset, &QPushButton::clicked, reset, [=] {
-		state->edit.center = { 0.5, 0.5 };
-		state->edit.zoom = 1.;
-		from->setValue(0);
-		till->setValue(std::min(state->length, kLimit));
-		area->update();
+	reset->setClickedCallback([=] {
+		if (!state->busy && state->timeline) {
+			state->edit = Edit{ .till = std::min(state->length, kLimit) };
+			state->timeline->setTrim(0, state->edit.till);
+			(*showFrame)(0, false);
+		}
 	});
-	QObject::connect(smaller, &QPushButton::clicked, smaller, [=] { zoom(0.1); });
-	QObject::connect(larger, &QPushButton::clicked, larger, [=] { zoom(-0.1); });
+	smaller->setClickedCallback([=] { zoom(0.1); });
+	larger->setClickedCallback([=] { zoom(-0.1); });
 	const auto timer = new QTimer(area);
 	QObject::connect(timer, &QTimer::timeout, timer, [=] {
 		status->setText(tr::ayu_RoundLoading(tr::now)
 			+ u" "_q + QString::number(state->job->progress.load()) + u"%"_q);
 	});
 	box->addButton(tr::lng_send_button(), [=] {
+		if (state->timeline) {
+			state->timeline->commitPendingEdit();
+		}
 		const auto edit = state->edit;
 		if (state->busy || state->frame.isNull()
 			|| !ValidSlice(edit.from, edit.till, state->length)) {
@@ -830,7 +859,7 @@ void Editor(
 		state->busy = true;
 		state->playing = false;
 		editing(false);
-		const auto quiet = silent->isChecked();
+		const auto quiet = silent->checked();
 		const auto job = restart();
 		timer->start(120);
 		const auto finish = [=](Result result) {
@@ -855,7 +884,7 @@ void Editor(
 		});
 	});
 	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
-	preview(0, false);
+	(*showFrame)(0, false);
 }
 
 }

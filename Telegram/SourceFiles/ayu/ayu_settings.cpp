@@ -1153,6 +1153,83 @@ void AyuSettings::setStreamerMode(bool val) {
 	save();
 }
 
+void AyuSettings::setQuickReplies(bool val) {
+	if (_quickReplies.current() != val) {
+		_quickReplies = val;
+		save();
+	}
+}
+
+void AyuSettings::setQuickActionBar(bool val) {
+	if (_quickActionBar.current() != val) {
+		_quickActionBar = val;
+		save();
+	}
+}
+
+void AyuSettings::setMessageInfo(bool val) {
+	if (_messageInfo.current() != val) {
+		_messageInfo = val;
+		save();
+	}
+}
+
+void AyuSettings::setTextCounter(bool val) {
+	if (_textCounter.current() != val) {
+		_textCounter = val;
+		save();
+	}
+}
+
+void AyuSettings::setPasteWarning(bool val) {
+	if (_pasteWarning.current() != val) {
+		_pasteWarning = val;
+		save();
+	}
+}
+
+void AyuSettings::setRoomyMessages(bool val) {
+	if (_roomyMessages.current() != val) {
+		_roomyMessages = val;
+		save();
+	}
+}
+
+void AyuSettings::setAudioQueue(bool val) {
+	if (_audioQueue.current() != val) {
+		_audioQueue = val;
+		save();
+	}
+}
+
+void AyuSettings::setInternalPdf(bool val) {
+	if (_internalPdf.current() != val) {
+		_internalPdf = val;
+		save();
+	}
+}
+
+void AyuSettings::setStickerPercent(int val) {
+	if (_stickerPercent.current() != val) {
+		_stickerPercent = val;
+		save();
+	}
+}
+
+void AyuSettings::setRoundPercent(int val) {
+	if (_roundPercent.current() != val) {
+		_roundPercent = val;
+		save();
+	}
+}
+
+void AyuSettings::setActionOrder(const QString &val) {
+	if (_actionOrder.current() != val) {
+		_actionOrder = val;
+		save();
+	}
+}
+
 void AyuSettings::setTextFilePreviews(bool val) {
 	if (_textFilePreviews.current() == val) {
 		return;
@@ -1285,6 +1362,17 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"avatarCorners", s._avatarCorners.current()},
 		{"singleCornerRadius", s._singleCornerRadius.current()},
 		{"streamerMode", s._streamerMode.current()},
+		{"quickReplies", s._quickReplies.current()},
+		{"quickActionBar", s._quickActionBar.current()},
+		{"messageInfo", s._messageInfo.current()},
+		{"textCounter", s._textCounter.current()},
+		{"pasteWarning", s._pasteWarning.current()},
+		{"roomyMessages", s._roomyMessages.current()},
+		{"audioQueue", s._audioQueue.current()},
+		{"internalPdf", s._internalPdf.current()},
+		{"stickerPercent", s._stickerPercent.current()},
+		{"roundPercent", s._roundPercent.current()},
+		{"actionOrder", s._actionOrder.current()},
 		{"textFilePreviews", s._textFilePreviews.current()},
 		{"roundVideoTools", s._roundVideoTools.current()},
 		{"crossAccountSending", s._crossAccountSending.current()},
@@ -1407,6 +1495,17 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._avatarCorners = ValueOr(j, "avatarCorners", defaults._avatarCorners.current());
 	s._singleCornerRadius = ValueOr(j, "singleCornerRadius", defaults._singleCornerRadius.current());
 	s._streamerMode = ValueOr(j, "streamerMode", defaults._streamerMode.current());
+	s._quickReplies = ValueOr(j, "quickReplies", defaults._quickReplies.current());
+	s._quickActionBar = ValueOr(j, "quickActionBar", defaults._quickActionBar.current());
+	s._messageInfo = ValueOr(j, "messageInfo", defaults._messageInfo.current());
+	s._textCounter = ValueOr(j, "textCounter", defaults._textCounter.current());
+	s._pasteWarning = ValueOr(j, "pasteWarning", defaults._pasteWarning.current());
+	s._roomyMessages = ValueOr(j, "roomyMessages", defaults._roomyMessages.current());
+	s._audioQueue = ValueOr(j, "audioQueue", defaults._audioQueue.current());
+	s._internalPdf = ValueOr(j, "internalPdf", defaults._internalPdf.current());
+	s._stickerPercent = std::clamp(ValueOr(j, "stickerPercent", defaults._stickerPercent.current()), 50, 140);
+	s._roundPercent = std::clamp(ValueOr(j, "roundPercent", defaults._roundPercent.current()), 50, 140);
+	s._actionOrder = ValueOr(j, "actionOrder", defaults._actionOrder.current());
 	s._textFilePreviews = ValueOr(j, "textFilePreviews", true);
 	s._roundVideoTools = ValueOr(j, "roundVideoTools", true);
 	s._crossAccountSending = ValueOr(j, "crossAccountSending", true);

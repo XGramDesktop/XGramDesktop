@@ -171,6 +171,16 @@ set(ayugram_files
         xgram/data/recorder.cpp
         xgram/data/recorder.h
         xgram/ui/journal.cpp
+        xgram/ui/chat_tools.h
+        xgram/ui/compose_tools.cpp
+        xgram/features/message_tools.h
+        xgram/ui/message_menu.cpp
+        xgram/ui/tool_strip.h
+        xgram/ui/pdf_viewer.h
+        xgram/ui/pdf_viewer.cpp
+        xgram/features/music_queue.h
+        xgram/ui/music_player.h
+        xgram/ui/music_player.cpp
         ayu/ayu_lang.cpp
         ayu/ayu_lang.h
         ayu/ayu_infra.cpp

@@ -5,6 +5,17 @@ Text document extension mapping, preview limits and code block layout adapted fr
 under [GPLv3](https://github.com/metawka/exDesktop/blob/e309d4aeebd9e0e0e46eda62d64bf0ec5eb2b656/LICENSE).
 XGram uses local files only, queued decoding and an independently opened text reader.
 
+Additional references are from the same GPLv3 revision of
+[exDesktop](https://github.com/metawka/exDesktop/tree/e309d4aeebd9e0e0e46eda62d64bf0ec5eb2b656/Telegram/SourceFiles/exd).
+The playback controls and queue use the player integration pattern from
+`media/player/media_player_instance.cpp` and `exd_player_queue.cpp`.
+XGram stores message IDs in the player and resolves each track in the current session.
+The Windows file reader adapts WinRT rendering from `exd_pdf_viewer.cpp` to
+a bounded in-memory stream and renders one page at a time.
+The message menu, paste confirmation, counter and templates were informed by
+`exd_menu.cpp`, `exd_safety.cpp`, `exd_chars_counter.h` and the chat controls.
+XGram uses the native Telegram layouts, account settings, menus and editor timeline.
+
 Video decoding and transcoding, crop preview and attachment menu adapted from
 [exDesktop round video](https://github.com/metawka/exDesktop/blob/e309d4aeebd9e0e0e46eda62d64bf0ec5eb2b656/Telegram/SourceFiles/exd/exd_round_video.cpp)
 and [SendFilesBox](https://github.com/metawka/exDesktop/blob/e309d4aeebd9e0e0e46eda62d64bf0ec5eb2b656/Telegram/SourceFiles/boxes/send_files_box.cpp)

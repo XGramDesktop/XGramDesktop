@@ -8,6 +8,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "data/data_audio_msg_id.h"
+#include "base/timer.h"
+#include "xgram/features/music_queue.h"
 #include "data/data_shared_media.h"
 
 class AudioMsgId;
@@ -85,6 +87,10 @@ public:
 	void playPause(AudioMsgId::Type type);
 	bool next(AudioMsgId::Type type);
 	bool previous(AudioMsgId::Type type);
+	[[nodiscard]] std::vector<FullMsgId> songQueue() const;
+	void editQueue(FullMsgId id, XGram::Music::Edit action);
+	void setSleepTimer(int minutes);
+	[[nodiscard]] int sleepMinutes() const;
 
 	AudioMsgId::Type getActiveType() const;
 
@@ -349,6 +355,15 @@ private:
 	std::optional<PlaylistContext> _pendingContext;
 	AudioMsgId _pendingContextFor;
 
+	void resetQueue();
+	void reorderQueue(OrderMode mode);
+	[[nodiscard]] std::optional<AudioMsgId> queueNeighbor(int delta) const;
+
+	std::vector<FullMsgId> _songs;
+	std::vector<FullMsgId> _originalSongs;
+	bool _reversedSongs = false;
+	bool _stopAfterSong = false;
+	base::Timer _sleepTimer;
 	Data _songData;
 	Data _voiceData;
 	std::unique_ptr<MusicListenTracker> _listenTracker;

@@ -369,6 +369,39 @@ public:
 	[[nodiscard]] int avatarCorners() const { return _avatarCorners.current(); }
 	[[nodiscard]] bool singleCornerRadius() const { return _singleCornerRadius.current(); }
 	[[nodiscard]] bool streamerMode() const { return _streamerMode.current(); }
+	[[nodiscard]] bool quickReplies() const { return _quickReplies.current(); }
+	[[nodiscard]] rpl::producer<bool> quickRepliesChanges() const { return _quickReplies.changes(); }
+	void setQuickReplies(bool val);
+	[[nodiscard]] bool quickActionBar() const { return _quickActionBar.current(); }
+	[[nodiscard]] rpl::producer<bool> quickActionBarChanges() const { return _quickActionBar.changes(); }
+	void setQuickActionBar(bool val);
+	[[nodiscard]] bool messageInfo() const { return _messageInfo.current(); }
+	[[nodiscard]] rpl::producer<bool> messageInfoChanges() const { return _messageInfo.changes(); }
+	void setMessageInfo(bool val);
+	[[nodiscard]] bool textCounter() const { return _textCounter.current(); }
+	[[nodiscard]] rpl::producer<bool> textCounterChanges() const { return _textCounter.changes(); }
+	void setTextCounter(bool val);
+	[[nodiscard]] bool pasteWarning() const { return _pasteWarning.current(); }
+	[[nodiscard]] rpl::producer<bool> pasteWarningChanges() const { return _pasteWarning.changes(); }
+	void setPasteWarning(bool val);
+	[[nodiscard]] bool roomyMessages() const { return _roomyMessages.current(); }
+	[[nodiscard]] rpl::producer<bool> roomyMessagesChanges() const { return _roomyMessages.changes(); }
+	void setRoomyMessages(bool val);
+	[[nodiscard]] bool audioQueue() const { return _audioQueue.current(); }
+	[[nodiscard]] rpl::producer<bool> audioQueueChanges() const { return _audioQueue.changes(); }
+	void setAudioQueue(bool val);
+	[[nodiscard]] bool internalPdf() const { return _internalPdf.current(); }
+	[[nodiscard]] rpl::producer<bool> internalPdfChanges() const { return _internalPdf.changes(); }
+	void setInternalPdf(bool val);
+	[[nodiscard]] int stickerPercent() const { return _stickerPercent.current(); }
+	[[nodiscard]] rpl::producer<int> stickerPercentChanges() const { return _stickerPercent.changes(); }
+	void setStickerPercent(int val);
+	[[nodiscard]] int roundPercent() const { return _roundPercent.current(); }
+	[[nodiscard]] rpl::producer<int> roundPercentChanges() const { return _roundPercent.changes(); }
+	void setRoundPercent(int val);
+	[[nodiscard]] QString actionOrder() const { return _actionOrder.current(); }
+	[[nodiscard]] rpl::producer<QString> actionOrderChanges() const { return _actionOrder.changes(); }
+	void setActionOrder(const QString &val);
 	[[nodiscard]] bool textFilePreviews() const { return _textFilePreviews.current(); }
 	[[nodiscard]] rpl::producer<bool> textFilePreviewsChanges() const { return _textFilePreviews.changes(); }
 	void setTextFilePreviews(bool val);
@@ -762,6 +795,17 @@ private:
 	rpl::variable<int> _avatarCorners = 23;
 	rpl::variable<bool> _singleCornerRadius = false;
 	rpl::variable<bool> _streamerMode = false;
+	rpl::variable<bool> _quickReplies = true;
+	rpl::variable<bool> _quickActionBar = false;
+	rpl::variable<bool> _messageInfo = true;
+	rpl::variable<bool> _textCounter = false;
+	rpl::variable<bool> _pasteWarning = true;
+	rpl::variable<bool> _roomyMessages = false;
+	rpl::variable<bool> _audioQueue = true;
+	rpl::variable<bool> _internalPdf = true;
+	rpl::variable<int> _stickerPercent = 100;
+	rpl::variable<int> _roundPercent = 100;
+	rpl::variable<QString> _actionOrder = QStringLiteral("reply,copy,forward,pin,select");
 	rpl::variable<bool> _textFilePreviews = true;
 	rpl::variable<bool> _roundVideoTools = true;
 	rpl::variable<bool> _crossAccountSending = true;

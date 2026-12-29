@@ -5,6 +5,8 @@
 //
 // Copyright @Radolyn, 2026
 #include "ayu/ui/settings/settings_chats.h"
+#include "xgram/ui/chat_tools.h"
+#include "xgram/ui/music_player.h"
 
 #include "lang_auto.h"
 #include "ayu/ui/boxes/edit_mark_box.h"
@@ -496,7 +498,108 @@ const auto kMeta = BuildHelper({
 	const auto previewState = std::make_shared<PreviewState>();
 
 	builder.addSkip();
+	const auto controller = builder.controller();
+	builder.addSubsectionTitle(tr::ayu_ChatToolset());
+	ayu.addSettingToggle({
+		.id = u"xgram/quickReplies"_q,
+		.title = tr::ayu_QuickReplies(),
+		.getter = &AyuSettings::quickReplies,
+		.setter = &AyuSettings::setQuickReplies,
+	});
+	builder.addButton({
+		.id = u"xgram/manageQuickReplies"_q,
+		.title = tr::ayu_OpenReplies(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] { XGram::Tools::ManageReplies(controller); },
+	});
+	ayu.addSettingToggle({
+		.id = u"xgram/quickActionBar"_q,
+		.title = tr::ayu_QuickActionBar(),
+		.getter = &AyuSettings::quickActionBar,
+		.setter = &AyuSettings::setQuickActionBar,
+	});
+	builder.addButton({
+		.id = u"xgram/actionOrder"_q,
+		.title = tr::ayu_ActionOrder(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] { XGram::Tools::ConfigureActions(controller); },
+	});
+	ayu.addSettingToggle({
+		.id = u"xgram/messageInfo"_q,
+		.title = tr::ayu_MessageInfo(),
+		.getter = &AyuSettings::messageInfo,
+		.setter = &AyuSettings::setMessageInfo,
+	});
+	ayu.addSettingToggle({
+		.id = u"xgram/textCounter"_q,
+		.title = tr::ayu_TextCounter(),
+		.getter = &AyuSettings::textCounter,
+		.setter = &AyuSettings::setTextCounter,
+	});
+	ayu.addSettingToggle({
+		.id = u"xgram/pasteWarning"_q,
+		.title = tr::ayu_PasteWarning(),
+		.getter = &AyuSettings::pasteWarning,
+		.setter = &AyuSettings::setPasteWarning,
+	});
+	ayu.addSectionDivider();
+	builder.addSubsectionTitle(tr::ayu_ChatDisplay());
+	ayu.addSettingToggle({
+		.id = u"xgram/roomyMessages"_q,
+		.title = tr::ayu_RoomyMessages(),
+		.getter = &AyuSettings::roomyMessages,
+		.setter = &AyuSettings::setRoomyMessages,
+	});
+	ayu.addSlider({
+		.id = u"xgram/stickerPercent"_q,
+		.title = tr::ayu_StickerPercent(),
+		.steps = 10,
+		.current = (AyuSettings::getInstance().stickerPercent() - 50) / 10,
+		.indexToValue = [](int i) { return i; },
+		.onChanged = nullptr,
+		.onFinalChanged = [](int i) {
+			AyuSettings::getInstance().setStickerPercent(50 + 10 * i);
+		},
+		.formatLabel = [](int i) {
+			return QString::number(50 + 10 * i) + u"%"_q;
+		},
+	});
+	ayu.addSlider({
+		.id = u"xgram/roundPercent"_q,
+		.title = tr::ayu_RoundPercent(),
+		.steps = 10,
+		.current = (AyuSettings::getInstance().roundPercent() - 50) / 10,
+		.indexToValue = [](int i) { return i; },
+		.onChanged = nullptr,
+		.onFinalChanged = [](int i) {
+			AyuSettings::getInstance().setRoundPercent(50 + 10 * i);
+		},
+		.formatLabel = [](int i) {
+			return QString::number(50 + 10 * i) + u"%"_q;
+		},
+	});
+	ayu.addSectionDivider();
 	builder.addSubsectionTitle(tr::ayu_ChatTools());
+	ayu.addSettingToggle({
+		.id = u"xgram/audioQueue"_q,
+		.title = tr::ayu_AudioQueue(),
+		.getter = &AyuSettings::audioQueue,
+		.setter = &AyuSettings::setAudioQueue,
+	});
+	builder.addButton({
+		.id = u"xgram/openQueue"_q,
+		.title = tr::ayu_OpenQueue(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] { XGram::Music::Show(controller); },
+	});
+#ifdef Q_OS_WIN
+	ayu.addSettingToggle({
+		.id = u"xgram/internalPdf"_q,
+		.title = tr::ayu_InternalPdf(),
+		.getter = &AyuSettings::internalPdf,
+		.setter = &AyuSettings::setInternalPdf,
+	});
+#endif
 	ayu.addSettingToggle({
 		.id = u"ayu/textFilePreviews"_q,
 		.title = tr::ayu_TextFilePreviews(),

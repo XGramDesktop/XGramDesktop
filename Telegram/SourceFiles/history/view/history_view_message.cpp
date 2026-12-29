@@ -1822,6 +1822,9 @@ int Message::marginTop() const {
 			result += st::msgMarginTopAttached;
 		} else {
 			result += st::msgMargin.top();
+			if (AyuSettings::getInstance().roomyMessages()) {
+				result += style::ConvertScale(5);
+			}
 		}
 	}
 	result += displayedDateHeight();

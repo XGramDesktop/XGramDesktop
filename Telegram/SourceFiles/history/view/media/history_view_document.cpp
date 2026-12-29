@@ -61,6 +61,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/labels.h"
 #include "window/window_session_controller.h"
 #include "styles/style_boxes.h"
+#include "styles/style_layers.h"
 #include <QtCore/QFile>
 #include <map>
 #include <QtGui/QPaintEngine>
@@ -529,26 +530,30 @@ void ShowTextFile(
 		Fn<bool()> valid) {
 	struct State {
 		qint64 offset = 0;
+		qint64 pageStart = 0;
+		std::vector<qint64> history;
 		bool busy = false;
-		bool more = true;
+		rpl::variable<QString> progress;
+		QPointer<Ui::RoundButton> back;
 		QPointer<Ui::RoundButton> next;
 	};
 	const auto state = box->lifetime().make_state<State>();
+	const auto language = XGram::TextFile::Language(title).value_or(QString());
 	box->setTitle(rpl::single(std::move(title)));
-	box->setWidth(st::msgMaxWidth);
+	box->setAdditionalTitle(state->progress.value());
+	box->setWidth(style::ConvertScale(540));
 	const auto label = box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		st::boxLabel));
 	label->setSelectable(true);
-	const auto read = [=] {
-		if (state->busy || !state->more) {
+	const auto read = [=](qint64 offset) {
+		if (state->busy) {
 			return;
 		} else if (!valid()) {
 			box->closeBox();
 			return;
 		}
 		state->busy = true;
-		const auto offset = state->offset;
 		const auto guard = QPointer<Ui::GenericBox>(box.get());
 		const auto done = [=](XGram::TextFile::Part part) {
 			if (!guard) {
@@ -558,24 +563,46 @@ void ShowTextFile(
 				return;
 			}
 			state->busy = false;
-			state->offset += part.consumed;
-			state->more = part.more && part.consumed;
-			label->setText(part.consumed
-				? part.text
-				: tr::ayu_TextError(tr::now));
-			guard->scrollToY(0);
-			if (state->next) {
-				state->next->setVisible(state->more);
+			state->pageStart = offset;
+			state->offset = offset + part.consumed;
+			if (part.consumed) {
+				auto marked = TextWithEntities{ part.text };
+				if (!language.isEmpty()) {
+					marked.entities.emplace_back(
+						EntityType::Pre, 0, int(marked.text.size()), language);
+				}
+				label->setMarkedText(marked);
+				state->progress = QString::number(
+					(state->offset * 100) / std::max(qint64(1), source.size)) + u"%"_q;
+			} else {
+				label->setText(tr::ayu_TextError(tr::now));
 			}
+			guard->scrollToY(0);
+			state->next->setVisible(part.more && part.consumed);
+			state->back->setVisible(!state->history.empty());
 		};
 		crl::async([=] {
 			const auto part = source.read(offset, false);
 			crl::on_main([=] { done(part); });
 		});
 	};
-	state->next = box->addLeftButton(tr::ayu_ReadMoreFile(), read);
+	state->back = box->addLeftButton(tr::ayu_GoBack(), [=] {
+		if (!state->busy && !state->history.empty()) {
+			const auto offset = state->history.back();
+			state->history.pop_back();
+			read(offset);
+		}
+	});
 	box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-	read();
+	state->next = box->addButton(tr::ayu_FileNext(), [=] {
+		if (!state->busy && state->offset < source.size) {
+			state->history.push_back(state->pageStart);
+			read(state->offset);
+		}
+	});
+	state->back->hide();
+	state->next->hide();
+	read(0);
 }
 
 }

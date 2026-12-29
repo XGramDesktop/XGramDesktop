@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_inner_widget.h"
+#include "xgram/ui/chat_tools.h"
 
 #include "api/api_attached_stickers.h"
 #include "api/api_polls.h"
@@ -3180,7 +3181,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			: nullptr;
 		if (editItem) {
 			const auto editItemId = editItem->fullId();
-			_menu->addAction(tr::lng_context_edit_msg(tr::now), [=] {
+			XGram::Tools::Action(_menu.get(), tr::lng_context_edit_msg(tr::now), [=] {
 				if (const auto item = session->data().message(editItemId)) {
 					const auto selection = getSelectedTextRange(item);
 					if (!selection.empty()) {
@@ -3216,7 +3217,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 		if (pinItem->canPin()) {
 			const auto isPinned = pinItem->isPinned();
 			const auto pinItemId = pinItem->fullId();
-			_menu->addAction(isPinned ? tr::lng_context_unpin_msg(tr::now) : tr::lng_context_pin_msg(tr::now), crl::guard(controller, [=] {
+			XGram::Tools::Action(_menu.get(), isPinned ? tr::lng_context_unpin_msg(tr::now) : tr::lng_context_pin_msg(tr::now), crl::guard(controller, [=] {
 				Window::ToggleMessagePinned(controller, pinItemId, !isPinned);
 			}), isPinned ? &st::menuIconUnpin : &st::menuIconPin);
 		}
@@ -3245,7 +3246,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			_menu->addAction(tr::lng_context_save_image(tr::now), base::fn_delayed(st::defaultDropdownMenu.menu.ripple.hideDuration, this, [=] {
 				savePhotoToFile(photo);
 			}), &st::menuIconSaveImage);
-			_menu->addAction(tr::lng_context_copy_image(tr::now), [=] {
+			XGram::Tools::Action(_menu.get(), tr::lng_context_copy_image(tr::now), [=] {
 				copyContextImage(photo, itemId);
 			}, &st::menuIconCopy);
 		}
@@ -3354,7 +3355,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 	const auto addSelectMessageAction = [&](not_null<HistoryItem*> item) {
 		if (item->canBeSelected() && !hasSelectRestriction()) {
 			const auto itemId = item->fullId();
-			_menu->addAction(tr::lng_context_select_msg(tr::now), [=] {
+			XGram::Tools::Action(_menu.get(), tr::lng_context_select_msg(tr::now), [=] {
 				if (const auto item = session->data().message(itemId)) {
 					if ([[maybe_unused]] const auto view = viewByItem(item)) {
 						clearTextSelection();
@@ -3479,7 +3480,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					Ui::Text::FixAmpersandInAction);
 			const auto replyToItem = selected.item ? selected.item : item;
 			const auto itemId = replyToItem->fullId();
-			_menu->addAction(std::move(text), [=] {
+			XGram::Tools::Action(_menu.get(), std::move(text), [=] {
 				_widget->replyToMessage({
 					.messageId = itemId,
 					.quote = selected.highlight.quote,
@@ -3638,7 +3639,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			const auto blockSender = item->history()->peer->isRepliesChat();
 			if (isUponSelected != -2) {
 				if (item->allowsForward() && !IsAnchoredEphemeral(item)) {
-					_menu->addAction(tr::lng_context_forward_msg(tr::now), [=] {
+					XGram::Tools::Action(_menu.get(), tr::lng_context_forward_msg(tr::now), [=] {
 						forwardItem(itemId);
 					}, &st::menuIconForward);
 				}
@@ -3658,6 +3659,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 								&st::menuIconEdit);
 						}
 						_menu->addAction(tr::lng_context_cancel_upload(tr::now), callback, &st::menuIconCancel);
+					} else if (!item->ttlDestroyAt() && AyuSettings::getInstance().quickActionBar()) {
+						XGram::Tools::Action(_menu.get(), tr::lng_context_delete_msg(tr::now),
+							callback, &st::menuIconDelete, &st::menuIconDelete);
 					} else {
 						_menu->addAction(Ui::DeleteMessageContextAction(
 							_menu->menu(),
@@ -3852,7 +3856,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					const auto hasRestriction = hasCopyRestriction(item);
 					if (!hasRestriction
 						&& (view->hasVisibleText() || mediaHasTextForCopy)) {
-						_menu->addAction(
+						XGram::Tools::Action(_menu.get(),
 							tr::lng_context_copy_text(tr::now),
 							[=] { copyContextText(itemId); },
 							&st::menuIconCopy);
@@ -3962,7 +3966,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 				|| item->isEphemeral())) {
 			if (isUponSelected != -2) {
 				if (canForward) {
-					_menu->addAction(tr::lng_context_forward_msg(tr::now), [=] {
+					XGram::Tools::Action(_menu.get(), tr::lng_context_forward_msg(tr::now), [=] {
 						forwardAsGroup(itemId);
 					}, &st::menuIconForward);
 				}
@@ -3984,6 +3988,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 								&st::menuIconEdit);
 						}
 						_menu->addAction(tr::lng_context_cancel_upload(tr::now), callback, &st::menuIconCancel);
+					} else if (!item->ttlDestroyAt() && AyuSettings::getInstance().quickActionBar()) {
+						XGram::Tools::Action(_menu.get(), tr::lng_context_delete_msg(tr::now),
+							callback, &st::menuIconDelete, &st::menuIconDelete);
 					} else {
 						_menu->addAction(Ui::DeleteMessageContextAction(
 							_menu->menu(),
@@ -4044,6 +4051,7 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			_controller);
 	}
 
+	XGram::Tools::FinishMenu(_menu.get());
 	if (!_menu->empty() && rateTranscriptionItem) {
 		_menu->insertAction(0, base::make_unique_q<Menu::RateTranscribe>(
 			_menu,

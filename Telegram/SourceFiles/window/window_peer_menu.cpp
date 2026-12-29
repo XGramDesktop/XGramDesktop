@@ -3749,6 +3749,22 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 			: SendMenu::Type::Scheduled;
 	};
 
+	const auto addAccounts = [=](not_null<Ui::PopupMenu*> menu) {
+		XGram::Transfer::AddAccounts(menu, [=] {
+			if (!weak) {
+				return false;
+			} else if (!field->getTextWithTags().text.isEmpty()) {
+				show->showToast(tr::ayu_CrossComment(tr::now));
+				return false;
+			}
+			return true;
+		}, show, msgIds, [=] {
+			if (weak) {
+				weak->closeBox();
+				show->showToast(tr::ayu_CrossQueued(tr::now));
+			}
+		});
+	};
 	const auto showMenu = [=](not_null<Ui::RpWidget*> parent) {
 		if (state->menu) {
 			state->menu = nullptr;
@@ -3785,6 +3801,10 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 				},
 				state->menu->lifetime());
 
+			state->menu->addSeparator();
+		}
+		if (XGram::Transfer::Available(session)) {
+			addAccounts(state->menu.get());
 			state->menu->addSeparator();
 		}
 		state->menu->setForcedVerticalOrigin(
@@ -3863,18 +3883,16 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 
 		state->box->clearButtons();
 		if (XGram::Transfer::Available(session)) {
-			state->box->addLeftButton(tr::ayu_CrossSend(), [=] {
-				if (state->controller->hasSelected()
-					|| !field->getTextWithTags().text.isEmpty()) {
-					show->showToast(tr::ayu_CrossComment(tr::now));
+			const auto top = state->box->addTopButton(st::boxTitleMenu);
+			top->setAccessibleName(tr::ayu_CrossSend(tr::now));
+			top->setClickedCallback([=] {
+				if (!weak || !top || !XGram::Transfer::Available(session)) {
 					return;
 				}
-				XGram::Transfer::PickAccount(show, msgIds, [=] {
-					if (weak) {
-						weak->closeBox();
-						show->showToast(tr::ayu_CrossQueued(tr::now));
-					}
-				});
+				state->menu.emplace(top.data(), st::popupMenuWithIcons);
+				addAccounts(state->menu.get());
+				state->menu->setForcedOrigin(Ui::PanelAnimation::Origin::TopRight);
+				state->menu->popup(top->mapToGlobal(QPoint(top->width(), top->height())));
 			});
 		}
 		state->refreshStarsToSend();

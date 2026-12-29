@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "chat_helpers/message_field.h"
+#include "xgram/ui/chat_tools.h"
 
 #include "base/qthelp_url.h"
 #include "base/unixtime.h"
@@ -759,6 +760,7 @@ std::shared_ptr<Ui::ChatStyle> InitMessageField(
 		.allowPremiumEmoji = std::move(allowPremiumEmoji),
 	});
 	InitMessageFieldGeometry(field);
+	XGram::Tools::Install(show, field);
 	return style;
 }
 
@@ -1846,10 +1848,15 @@ void FrozenInfoBox(
 
 Ui::InputField::MimeDataHook WrappedMessageFieldMimeHook(
 		Ui::InputField::MimeDataHook original,
-		not_null<Ui::InputField*> field) {
-	return [field, originalHook = std::move(original)](
+		not_null<Ui::InputField*> field,
+		std::shared_ptr<ChatHelpers::Show> show) {
+	return [field, show, originalHook = std::move(original)](
 			not_null<const QMimeData*> data,
 			Ui::InputField::MimeAction action) {
+		if (action == Ui::InputField::MimeAction::Insert
+			&& XGram::Tools::GuardPaste(show, field, data)) {
+			return true;
+		}
 		if (data->hasFormat(u"application/x-telegram-input-field"_q)) {
 			if (action == Ui::InputField::MimeAction::Check) {
 				return true;

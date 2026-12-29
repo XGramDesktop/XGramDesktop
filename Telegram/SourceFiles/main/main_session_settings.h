@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_auto_download.h"
 #include "data/data_message_reaction_id.h"
 #include "ui/rect_part.h"
+#include <QtCore/QStringList>
 
 namespace Support {
 enum class SwitchSettings;
@@ -30,6 +31,11 @@ namespace Main {
 class SessionSettings final {
 public:
 	SessionSettings();
+
+	[[nodiscard]] const QStringList &quickReplies() const { return _quickReplies; }
+	void setQuickReplies(QStringList replies) {
+		_quickReplies = std::move(replies);
+	}
 
 	void setAccountNotificationsMuted(bool muted) {
 		_accountNotificationsMuted = muted;
@@ -239,6 +245,7 @@ private:
 	bool _dialogsFiltersEnabled = false;
 	int _photoEditorHintShowsCount = 0;
 	int _disableSharingBoxShowsCount = 0;
+	QStringList _quickReplies;
 	bool _accountNotificationsMuted = false;
 	int _stashHintShowsCount = 0;
 	std::vector<TimeId> _mutePeriods;
