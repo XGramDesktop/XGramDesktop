@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_context_menu.h"
+#include "xgram/data/recorder.h"
 
 #include "api/api_attached_stickers.h"
 #include "api/api_editing.h"
@@ -2636,6 +2637,7 @@ void AddWhenEditedForwardedAuthorActionHelper(
 		not_null<HistoryItem*> item,
 		not_null<Window::SessionController*> controller,
 		bool insertSeparator) {
+	XGram::Log::AddReadTime(menu, item, controller);
 	if (const auto forwarded = item->Get<HistoryMessageForwarded>()) {
 		if (!forwarded->story && forwarded->psaType.isEmpty()) {
 			if (insertSeparator && !menu->empty()) {

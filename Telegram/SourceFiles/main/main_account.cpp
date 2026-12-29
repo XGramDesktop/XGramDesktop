@@ -6,6 +6,8 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "main/main_account.h"
+#include "xgram/data/recorder.h"
+#include "mtproto/facade.h"
 
 #include "api/api_updates.h"
 #include "base/platform/base_platform_info.h"
@@ -478,6 +480,9 @@ void Account::startMtp(std::unique_ptr<MTP::Config> config) {
 	});
 	_mtp->setStateChangedHandler([=](MTP::ShiftedDcId dc, int32 state) {
 		if (dc == _mtp->mainDcId()) {
+			if (const auto session = maybeSession(); session && state != MTP::ConnectedState) {
+				session->journal().gap();
+			}
 			Core::App().settings().proxy().connectionTypeChangesNotify();
 			Core::App().checkProxyRotation(this, state);
 		}

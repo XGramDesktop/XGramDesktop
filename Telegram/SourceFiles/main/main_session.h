@@ -13,6 +13,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 class ApiWrap;
 
+namespace XGram::Log {
+class Recorder;
+}
+
 namespace Api {
 class Updates;
 class SendProgressManager;
@@ -292,6 +296,7 @@ public:
 
 	// Can be called only right before ~Session.
 	void finishLogout();
+	[[nodiscard]] XGram::Log::Recorder &journal() const { return *_journal; }
 
 	// Uploads cancel with confirmation.
 	[[nodiscard]] bool uploadsInProgress() const;
@@ -383,6 +388,7 @@ private:
 	QByteArray _tmpPassword;
 	TimeId _tmpPasswordValidUntil = 0;
 
+	std::unique_ptr<XGram::Log::Recorder> _journal;
 	rpl::lifetime _lifetime;
 
 };

@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_who_reacted.h"
+#include "xgram/data/recorder.h"
 
 #include "api/api_global_privacy.h"
 #include "apiwrap.h"
@@ -292,6 +293,8 @@ struct State {
 		auto &entry = context->cacheRead(item);
 		if (entry.requestId) {
 		} else if (const auto user = item->history()->peer->asUser()) {
+			const auto fullId = item->fullId();
+			const auto generation = session->journal().generation();
 			entry.requestId = session->api().request(
 				MTPmessages_GetOutboxReadDate(
 					user->input(),
@@ -299,6 +302,9 @@ struct State {
 				)
 			).done([=](const MTPOutboxReadDate &result) {
 				const auto &data = result.data();
+				if (const auto current = session->data().message(fullId)) {
+					session->journal().remember(generation, current, data.vdate().v);
+				}
 				auto &entry = context->cacheRead(item);
 				entry.requestId = 0;
 				auto parsed = Peers();

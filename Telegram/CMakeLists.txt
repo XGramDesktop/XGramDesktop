@@ -166,6 +166,11 @@ set(ayugram_files
         xgram/features/cross_send.cpp
         xgram/features/cross_send.h
         xgram/features/transfer_rules.h
+        xgram/data/log_store.cpp
+        xgram/data/log_store.h
+        xgram/data/recorder.cpp
+        xgram/data/recorder.h
+        xgram/ui/journal.cpp
         ayu/ayu_lang.cpp
         ayu/ayu_lang.h
         ayu/ayu_infra.cpp

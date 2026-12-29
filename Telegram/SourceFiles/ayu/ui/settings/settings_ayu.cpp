@@ -31,6 +31,7 @@
 #include "ui/painter.h"
 #include "ui/vertical_list.h"
 #include "window/window_session_controller.h"
+#include "xgram/data/recorder.h"
 
 #include "styles/style_ayu_icons.h"
 #include "styles/style_ayu_styles.h"
@@ -680,6 +681,13 @@ void BuildGhostEssentials(SectionBuilder &builder) {
 
 void BuildSpyEssentials(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	builder.addSubsectionTitle(tr::ayu_SpyEssentialsHeader());
+	const auto owner = builder.controller();
+	builder.addButton({
+		.id = u"xgram/readTimeHistory"_q,
+		.title = tr::ayu_JournalRead(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] { XGram::Log::Preferences(owner); },
+	});
 
 	ayu.addSettingToggle({
 		.id = u"ayu/saveDeletedMessages"_q,

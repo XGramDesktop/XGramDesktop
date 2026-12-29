@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "main/main_session.h"
+#include "xgram/data/recorder.h"
 
 #include "api/api_peer_colors.h"
 #include "api/api_updates.h"
@@ -235,6 +236,7 @@ Session::Session(
 , _saveSettingsTimer([=] { saveSettings(); }) {
 	Expects(_settings != nullptr);
 
+	_journal = std::make_unique<XGram::Log::Recorder>(this);
 	_api->requestTermsUpdate();
 	_api->requestFullPeer(_user);
 
@@ -371,6 +373,7 @@ QByteArray Session::validTmpPassword() const {
 
 // Can be called only right before ~Session.
 void Session::finishLogout() {
+	_journal->logout();
 	Wallet::CloseWallet(this);
 	unlockTerms();
 	data().stories().drafts().clear();

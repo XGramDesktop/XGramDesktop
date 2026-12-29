@@ -14,3 +14,35 @@ Cross-account selection and media preparation were informed by
 [exDesktop cross send](https://github.com/metawka/exDesktop/blob/e309d4aeebd9e0e0e46eda62d64bf0ec5eb2b656/Telegram/SourceFiles/exd/exd_cross_send.cpp)
 under GPLv3. XGram uses a separate recipient controller and direct channel
 resolution or an explicit local copy. No intermediate chat is used.
+
+Read boundaries and per-user presence transitions take behavioural inspiration from
+[ReadTimeHelper](https://github.com/entinyGram/android/blob/fa3164b0009211896139ab2b13efcea6fe553f6d/src/fork/helpers/chat/ReadTimeHelper.kt)
+and [PresenceHelper](https://github.com/entinyGram/android/blob/fa3164b0009211896139ab2b13efcea6fe553f6d/src/fork/helpers/security/PresenceHelper.kt).
+The implementation is independent C++ with a separate SQLite data file. No Android assets or libraries are included.
+
+Copyright (c) 2026 Oleksii Kulinich
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the source code and associated documentation (the
+“Software”), to use, copy, modify, merge, publish, distribute,
+sublicense, and sell the Software for any purpose.
+
+The above copyright notices and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+The entinyGram name, logos, app icons, and other distinctive branding
+and visual identity are excluded from this license. You must obtain
+prior written permission from the relevant rights holder to use,
+reproduce, adapt, or distribute these elements, including in forks
+and modified versions. You may refer to entinyGram to identify the
+original project, provided you do not imply official affiliation,
+endorsement, or origin.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

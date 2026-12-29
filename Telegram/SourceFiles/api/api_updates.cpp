@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_updates.h"
+#include "xgram/data/recorder.h"
 
 #include "api/api_ai_compose_styles.h"
 #include "api/api_authorizations.h"
@@ -807,6 +808,7 @@ void Updates::getDifference() {
 		return;
 	}
 
+	session().journal().gap();
 	_bySeqUpdates.clear();
 	_bySeqTimer.cancel();
 
@@ -1531,6 +1533,13 @@ void Updates::applyUpdateNoPtsCheck(const MTPUpdate &update) {
 		const auto &d = update.c_updateReadHistoryOutbox();
 		const auto peer = peerFromMTP(d.vpeer());
 		if (const auto history = _session->data().historyLoaded(peer)) {
+			if (const auto user = history->peer->asUser()) {
+				session().journal().outbox(
+					user,
+					history->outboxReadTillId().bare,
+					d.vmax_id().v,
+					!requestingDifference());
+			}
 			history->outboxRead(d.vmax_id().v);
 			if (!requestingDifference()) {
 				if (const auto user = history->peer->asUser()) {
