@@ -8323,6 +8323,44 @@ index 0000000000000000000000000000000000000000..345facdbab7249f9e6c76ec3c3b31b2a
 +        content = (ROOT / "submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift").read_text(encoding='utf-8')
 +        self.assertIn("xgramVisibleAccessories", content)
 +        self.assertIn("B16.clip", content)
+diff --git a/build-system/xgram/test_lab_a18.py b/build-system/xgram/test_lab_a18.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba97f2fb43f1e51f731f6f773005deba2699878d
+--- /dev/null
++++ b/build-system/xgram/test_lab_a18.py
+@@ -0,0 +1,32 @@
++from pathlib import Path
++import unittest
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++class Wiring(unittest.TestCase):
++    def test_a18_entry_points(self):
++        content = (ROOT / "submodules/TelegramUI/Sources/Chat/XGramConfirmedActions.swift").read_text(encoding='utf-8')
++        self.assertIn("clearAuthorHistory(peerId: peerId, memberId: ownId)", content)
++        self.assertIn(".destructiveAction", content)
++        self.assertIn("xgramConsumeOnce", content)
++        self.assertIn("case .group", content)
++        content = (ROOT / "submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift").read_text(encoding='utf-8')
++        self.assertIn("xgramUnopenedOnce", content)
++        self.assertIn("expectedVersion", content)
++        self.assertIn("timer.timeout == viewOnceTimeout", content)
++        content = (ROOT / "submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift").read_text(encoding='utf-8')
++        self.assertIn("xgramConfirmedActions", content)
++
++    def test_only_confirmed_commands(self):
++        actions = (ROOT / 'submodules/TelegramUI/Sources/Chat/XGramConfirmedActions.swift').read_text(encoding="utf-8")
++        self.assertEqual(actions.count(".destructiveAction"), 2)
++        for block, command in zip(actions.split(".destructiveAction")[1:], ["xgramConsumeOnce", "clearAuthorHistory"]):
++            self.assertLess(block.index("account.id == account.id"), block.index(command))
++            self.assertLess(block.index("chatLocation.peerId == peerId"), block.index(command))
++        self.assertNotIn("deleteAllMessagesWithAuthor", actions)
++        self.assertNotIn("memberId: message.author", actions)
++        core = (ROOT / 'submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift').read_text(encoding="utf-8")
++        self.assertIn("message.stableVersion == expectedVersion, xgramUnopenedOnce(message)", core)
++        self.assertIn("message.flags.contains(.Incoming)", core)
++        self.assertIn("countdownBeginTime ?? 0) == 0", core)
 diff --git a/build-system/xgram/test_lab_b02.py b/build-system/xgram/test_lab_b02.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..0ba26657a597591c72fa98c8c4ee1fef3d707a05
@@ -15473,10 +15511,10 @@ index 0000000000000000000000000000000000000000..52d03889a33ddd060b9c6900932ac9f6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..5875014af0fe22c5304fc0919d54fc64f0d5420b
+index 0000000000000000000000000000000000000000..9e4b0421de07edd82ca24e8db3549573952ef7fd
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,60 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -15528,6 +15566,8 @@ index 0000000000000000000000000000000000000000..5875014af0fe22c5304fc0919d54fc64
 +        ("Музыка", "Music", [
 +        ]),
 +        ("Приватность", "Privacy", [
++            .init("A18", "Удалить свои сообщения в супергруппе", "Delete my messages in supergroups"),
++            .init("A26", "Отметка просмотра одноразового медиа", "Mark view-once media as viewed"),
 +        ]),
 +        ("Внешний вид", "Appearance", [
 +        ]),
@@ -19833,10 +19873,45 @@ index 949bad168bd5890c21deea9c4ce37c73a2875965..2ed6ba55b9d8de1b367e8a2f6d4ce109
                      let current = readMessageIndexByNamespace[id.namespace]
                      if current == nil || current! < index {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift
-index 5180a009d786fe348801e2bb39852b0fc9b79b7c..44431f6520dde2491f83985668786a871157dec8 100644
+index 5180a009d786fe348801e2bb39852b0fc9b79b7c..78cc3b89f98828a3311c3fe4654d7cccb7100782 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift
-@@ -167,7 +167,7 @@ func _internal_markReactionsOrPollVotesAsSeenInteractively(postbox: Postbox, mes
+@@ -3,12 +3,32 @@ import Postbox
+ internal import TelegramApi
+ import SwiftSignalKit
+ 
+-func _internal_markMessageContentAsConsumedInteractively(postbox: Postbox, messageId: MessageId) -> Signal<Void, NoError> {
++public func xgramUnopenedOnce(_ message: EngineRawMessage) -> Bool {
++    guard message.flags.contains(.Incoming), message.id.namespace == Namespaces.Message.Cloud,
++          message.id.peerId.namespace == Namespaces.Peer.CloudUser, message.id.id > 0,
++          let timer = message.attributes.compactMap({ $0 as? AutoclearTimeoutMessageAttribute }).first,
++          timer.timeout == viewOnceTimeout, (timer.countdownBeginTime ?? 0) == 0,
++          !message.attributes.contains(where: { ($0 as? ConsumableContentMessageAttribute)?.consumed == true || $0 is RestrictedContentMessageAttribute }),
++          !message.media.contains(where: { $0 is TelegramMediaExpiredContent || $0 is TelegramMediaPaidContent }) else { return false }
++    return message.media.contains { $0 is TelegramMediaImage || $0 is TelegramMediaFile }
++}
++
++public func xgramConsumeOnce(account: Account, message: EngineRawMessage) -> Signal<Void, NoError> {
++    return _internal_markMessageContentAsConsumedInteractively(postbox: account.postbox, messageId: message.id, expectedVersion: message.stableVersion)
++}
++
++func _internal_markMessageContentAsConsumedInteractively(postbox: Postbox, messageId: MessageId, expectedVersion: UInt32? = nil) -> Signal<Void, NoError> {
+     return postbox.transaction { transaction -> Void in
+         if let message = transaction.getMessage(messageId), message.flags.contains(.Incoming) {
++            if let expectedVersion {
++                guard XGramExperiments.enabled("A26"), message.stableVersion == expectedVersion, xgramUnopenedOnce(message) else { return }
++                if !message.attributes.contains(where: { $0 is ConsumableContentMessageAttribute }) {
++                    addSynchronizeConsumeMessageContentsOperation(transaction: transaction, messageIds: [message.id])
++                }
++            }
+             var updateMessage = false
+             var updatedAttributes = message.attributes
+-            
++
+             for i in 0 ..< updatedAttributes.count {
+                 if let attribute = updatedAttributes[i] as? ConsumableContentMessageAttribute {
+                     if !attribute.consumed {
+@@ -167,7 +187,7 @@ func _internal_markReactionsOrPollVotesAsSeenInteractively(postbox: Postbox, mes
  
  /// The server's read of a message's contents. A cloud read clears its unseen reactions and votes too (the owner); a
  /// secret chat's read only consumes.
@@ -19845,7 +19920,7 @@ index 5180a009d786fe348801e2bb39852b0fc9b79b7c..44431f6520dde2491f83985668786a87
      if let message = transaction.getMessage(messageId) {
          let clearsReactionsAndVotes = messageId.peerId.namespace != Namespaces.Peer.SecretChat
          var updateMessage = false
-@@ -257,6 +257,9 @@ func markMessageContentAsConsumedRemotely(transaction: Transaction, messageId: M
+@@ -257,6 +277,9 @@ func markMessageContentAsConsumedRemotely(transaction: Transaction, messageId: M
          }
          
          if updateMessage {
@@ -28707,10 +28782,10 @@ index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..88a535db691a0c2eef1d0f53fec619d2
              
              guard let peerId = self.chatLocation.peerId else {
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
-index fe873b27d659376f4d24fec316805f714ea34d7f..0ebd1ca7683db437c1eeb04e2c0c89a6a75a5712 100644
+index fe873b27d659376f4d24fec316805f714ea34d7f..cedc56df96ae147b9645902f4f8bcb4bb433b25b 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
-@@ -48,10 +48,31 @@ extension ChatControllerImpl {
+@@ -48,10 +48,32 @@ extension ChatControllerImpl {
              }
  
              let canBypassReactionRestrictions = canBypassRestrictions(chatPresentationInterfaceState: self.presentationInterfaceState)
@@ -28729,10 +28804,11 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..0ebd1ca7683db437c1eeb04e2c0c89a6
 +                guard let self else { return .complete() }
 +                return contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState: self.presentationInterfaceState, context: self.context, messages: updatedMessages, controllerInteraction: self.controllerInteraction, selectAll: selectAll, interfaceInteraction: self.interfaceInteraction, messageNode: node as? ChatMessageItemView, additionalMessageActions: { [weak self, weak node] message in
 +                    guard let self else { return [] }
++                    let confirmed = self.xgramConfirmedActions(message)
 +                    if self.presentationInterfaceState.copyProtectionEnabled || message.isCopyProtected() {
-+                        return self.xgramChannelPostActions(messages: selectAll ? updatedMessages : [message])
++                        return self.xgramChannelPostActions(messages: selectAll ? updatedMessages : [message]) + confirmed
 +                    }
-+                    return self.xgramMessageContextItems(message: message, messageNode: location == nil ? node as? ChatMessageItemView : nil, hasPreviousEdits: hasPreviousEdits)
++                    return self.xgramMessageContextItems(message: message, messageNode: location == nil ? node as? ChatMessageItemView : nil, hasPreviousEdits: hasPreviousEdits) + confirmed
 +                })
 +            }
  
@@ -28743,7 +28819,7 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..0ebd1ca7683db437c1eeb04e2c0c89a6
                  peerMessageAllowedReactions(context: self.context, message: topMessage, ignoreDefault: canBypassReactionRestrictions),
                  peerMessageSelectedReactions(context: self.context, message: EngineMessage(topMessage)),
                  topMessageReactions(context: self.context, message: topMessage, subPeerId: self.chatLocation.threadId.flatMap(EnginePeer.Id.init), ignoreDefault: canBypassReactionRestrictions),
-@@ -129,7 +150,7 @@ extension ChatControllerImpl {
+@@ -129,7 +151,7 @@ extension ChatControllerImpl {
                  actions.context = self.context
                  actions.animationCache = self.controllerInteraction?.presentationContext.animationCache
                                                           
@@ -28752,7 +28828,7 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..0ebd1ca7683db437c1eeb04e2c0c89a6
                      actions.reactionItems = topReactions.map { ReactionContextItem.reaction(item: $0, icon: .none) }
                      actions.selectedReactionItems = selectedReactions.reactions
                      if message.areReactionsTags(accountPeerId: self.context.account.peerId) {
-@@ -330,7 +351,7 @@ extension ChatControllerImpl {
+@@ -330,7 +352,7 @@ extension ChatControllerImpl {
                      }
                  }
                  
@@ -31027,6 +31103,76 @@ index 0000000000000000000000000000000000000000..cd8bf73b659ea9ba6a920d2eef93b6f1
 +            }
 +        }
 +        .onDisappear { task?.cancel() }
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/Chat/XGramConfirmedActions.swift b/submodules/TelegramUI/Sources/Chat/XGramConfirmedActions.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..545b6436a0bda2007f488a6e7163aa4662da983f
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/XGramConfirmedActions.swift
+@@ -0,0 +1,64 @@
++import Foundation
++import UIKit
++import AccountContext
++import AlertUI
++import ChatControllerInteraction
++import ChatPresentationInterfaceState
++import ContextUI
++import Display
++import PresentationDataUtils
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import UndoUI
++
++extension ChatControllerImpl {
++    func xgramConfirmedActions(_ message: EngineRawMessage) -> [ContextMenuItem] {
++        let peerId = message.id.peerId
++        let account = self.context.account
++        let ownId = account.peerId
++        guard self.chatLocation.peerId == peerId, message.id.namespace == Namespaces.Message.Cloud, message.id.id > 0 else { return [] }
++        let ru = self.xgramMessageActionsUseRussian
++        if XGramExperiments.enabled("A26"), xgramUnopenedOnce(message) {
++            let title = ru ? "Отметить просмотренным" : "Mark as viewed"
++            return [.action(ContextMenuActionItem(text: title, textColor: .destructive, icon: { _ in nil }, action: { [weak self] menu, _ in
++                menu?.dismiss(completion: { [weak self] in
++                    guard let self else { return }
++                    self.present(textAlertController(context: self.context, title: title, text: ru ? "Отправитель получит подтверждение просмотра. Вы можете навсегда потерять доступ к этому медиа, даже если его не открывали." : "The sender will receive a view receipt. You may permanently lose access to this media without opening it.", actions: [
++                        TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_Cancel, action: {}),
++                        TextAlertAction(type: .destructiveAction, title: title, action: { [weak self] in
++                            guard let self, self.context.account.id == account.id, self.chatLocation.peerId == peerId else { return }
++                            let _ = xgramConsumeOnce(account: account, message: message).startStandalone()
++                        })
++                    ], actionLayout: .vertical), in: .window(.root))
++                })
++            }))]
++        }
++        guard XGramExperiments.enabled("A18"), message.author?.id == ownId,
++              !message.flags.contains(.Incoming), let channel = message.peers[peerId] as? TelegramChannel,
++              case .group = channel.info, !channel.isMonoForum else { return [] }
++        let title = ru ? "Удалить мои сообщения в группе" : "Delete my messages in group"
++        return [.action(ContextMenuActionItem(text: title, textColor: .destructive, icon: { _ in nil }, action: { [weak self] menu, _ in
++            menu?.dismiss(completion: { [weak self] in
++                guard let self else { return }
++                let _ = (self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: ownId), TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
++                |> deliverOnMainQueue).startStandalone(next: { [weak self] me, target in
++                    guard let self, let me, let target, case let .channel(group) = target, case .group = group.info, group.id == peerId else { return }
++                    let summary = ru ? "Удалить для всех сообщения аккаунта «\(me.compactDisplayTitle)» во всей группе «\(group.title)», включая все темы? Отменить это действие нельзя." : "Delete messages by \(me.compactDisplayTitle) for everyone in \(group.title), across all topics? This cannot be undone."
++                    self.present(textAlertController(context: self.context, title: title, text: summary, actions: [
++                        TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_Cancel, action: {}),
++                        TextAlertAction(type: .destructiveAction, title: ru ? "Удалить для всех" : "Delete for everyone", action: { [weak self] in
++                            guard let self, XGramExperiments.enabled("A18"), self.context.account.id == account.id, self.context.account.peerId == ownId, self.chatLocation.peerId == peerId else { return }
++                            var success = false
++                            let _ = (self.context.engine.messages.clearAuthorHistory(peerId: peerId, memberId: ownId)
++                            |> deliverOnMainQueue).startStandalone(next: { success = true }, completed: { [weak self] in
++                                let result = success ? (ru ? "Ваши сообщения удалены" : "Messages deleted") : (ru ? "Telegram не подтвердил удаление" : "Telegram did not confirm deletion")
++                                self?.controllerInteraction?.displayUndo(.copy(text: result))
++                            })
++                        })
++                    ], actionLayout: .vertical), in: .window(.root))
++                })
++            })
++        }))]
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift b/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift
