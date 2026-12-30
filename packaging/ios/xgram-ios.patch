@@ -8516,6 +8516,38 @@ index 0000000000000000000000000000000000000000..8e26e5c6f0170a82b620d52a9899cae0
 +        self.assertIn("creationDate", content)
 +        content = (ROOT / "submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift").read_text(encoding='utf-8')
 +        self.assertIn("XGramNumericSearch", content)
+diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..202c9834fa34288810c0df09abfc65cf510b51b7
+--- /dev/null
++++ b/build-system/xgram/test_lab_privacy.py
+@@ -0,0 +1,26 @@
++from pathlib import Path
++import unittest
++
++ROOT = Path(__file__).resolve().parents[2]
++CORE = ROOT / "submodules/TelegramCore/Sources"
++UI = ROOT / "submodules/TelegramUI/Sources/Chat"
++SETTINGS = ROOT / "submodules/SettingsUI/Sources"
++LIST = ROOT / "submodules/ChatListUI/Sources"
++
++
++def source(path):
++    return path.read_text(encoding="utf-8")
++
++
++class ReadThrough(unittest.TestCase):
++    def test_scoped_transaction(self):
++        item = source(UI / "ChatControllerXGramReadThrough.swift")
++        engine = source(CORE / "Settings/XGramReadThrough.swift")
++        for code in (item, engine):
++            self.assertIn('XGramExperiments.enabled("A13")', code)
++            self.assertIn("suppressesAutomaticRead(for:", code)
++            self.assertNotIn("readPeerHistoryToTop", code)
++        self.assertIn("case .peer", item)
++        self.assertIn("transaction.getMessage(id)", engine)
++        self.assertIn("index: message.index", engine)
++        self.assertIn("!peer.isForumOrMonoForum", engine)
 diff --git a/build-system/xgram/test_profile_metadata.py b/build-system/xgram/test_profile_metadata.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..9c37a586f65fee6108f2fda8d98fb6b9d6804a82
@@ -15511,10 +15543,10 @@ index 0000000000000000000000000000000000000000..52d03889a33ddd060b9c6900932ac9f6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9e4b0421de07edd82ca24e8db3549573952ef7fd
+index 0000000000000000000000000000000000000000..d019ac9fb70540c81026e970b74b05940b2989b8
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,61 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -15568,6 +15600,7 @@ index 0000000000000000000000000000000000000000..9e4b0421de07edd82ca24e8db3549573
 +        ("Приватность", "Privacy", [
 +            .init("A18", "Удалить свои сообщения в супергруппе", "Delete my messages in supergroups"),
 +            .init("A26", "Отметка просмотра одноразового медиа", "Mark view-once media as viewed"),
++            .init("A13", "Прочитать до сообщения в режиме призрака", "Read through message in Ghost Mode"),
 +        ]),
 +        ("Внешний вид", "Appearance", [
 +        ]),
@@ -19193,6 +19226,34 @@ index 0000000000000000000000000000000000000000..3c94558daa01213b1bf1041beaf6945a
 +        return hits || legacy.contains(where: { $0.matches(text) })
 +    }
 +}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramReadThrough.swift b/submodules/TelegramCore/Sources/Settings/XGramReadThrough.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9c705090e32f199bf172f20b1baab5b88647a90
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramReadThrough.swift
+@@ -0,0 +1,22 @@
++import Postbox
++import SwiftSignalKit
++
++/// Never use the top-of-chat action here. New messages can arrive while the menu is open.
++func xgramApplyReadThrough(transaction: Transaction, stateManager: AccountStateManager, id: MessageId, enabled: Bool) -> Bool {
++    guard enabled, id.id > 0, id.peerId != stateManager.accountPeerId,
++          xgramGhostModeSettings(transaction: transaction).suppressesAutomaticRead(for: id),
++          let peer = transaction.getPeer(id.peerId), !peer.isForumOrMonoForum, peerKeepsReadState(peer),
++          let message = transaction.getMessage(id) else {
++        return false
++    }
++    _internal_applyMaxReadIndexInteractively(transaction: transaction, stateManager: stateManager, index: message.index)
++    return true
++}
++
++public extension Account {
++    func xgramReadThrough(_ id: EngineMessage.Id) -> Signal<Bool, NoError> {
++        return self.postbox.transaction { transaction in
++            return xgramApplyReadThrough(transaction: transaction, stateManager: self.stateManager, id: id, enabled: XGramExperiments.enabled("A13"))
++        }
++    }
++}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramSendPreferences.swift b/submodules/TelegramCore/Sources/Settings/XGramSendPreferences.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..48710834bff766c4bf857a62ad25e1c45e86df94
@@ -21259,6 +21320,35 @@ index 0000000000000000000000000000000000000000..76860cadedb53af05a19aab58c4a7386
 +    func testInvalidExpressionCannotBeInstalled() {
 +        XCTAssertThrowsError(try XGramMessageFilter(pattern: "[unterminated"))
 +        XCTAssertThrowsError(try XGramMessageFilter(pattern: " "))
++    }
++}
+diff --git a/submodules/TelegramCore/Tests/StateSync/XGramReadThroughTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramReadThroughTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..d82da3452adb694cffb9886ba17c49c30fb2965a
+--- /dev/null
++++ b/submodules/TelegramCore/Tests/StateSync/XGramReadThroughTests.swift
+@@ -0,0 +1,23 @@
++import Postbox
++import XCTest
++@testable import TelegramCore
++
++final class XGramReadThroughTests: StateSyncTestCase {
++    func testReadThroughLeavesLaterMessagesUnread() {
++        self.launchIdle()
++        let peer = self.seedUserChat(210)
++        for id: Int32 in 1 ... 3 {
++            self.fixture.storeMessage(peerId: peer, id: id, timestamp: self.baseDate + id, authorId: peer, text: "Test")
++        }
++        self.fixture.seedReadState(peerId: peer, maxIncomingReadId: 0, maxOutgoingReadId: 0, maxKnownId: 3, count: 3)
++        self.fixture.transaction { transaction in
++            let id = self.messageId(peer, 2)
++            XCTAssertFalse(xgramApplyReadThrough(transaction: transaction, stateManager: self.stateManager, id: id, enabled: true))
++            updateXGramGhostModeSettings(transaction: transaction) { $0.isEnabled = true }
++            XCTAssertFalse(xgramApplyReadThrough(transaction: transaction, stateManager: self.stateManager, id: id, enabled: false))
++            XCTAssertFalse(xgramApplyReadThrough(transaction: transaction, stateManager: self.stateManager, id: self.messageId(peer, 4), enabled: true))
++            XCTAssertTrue(xgramApplyReadThrough(transaction: transaction, stateManager: self.stateManager, id: id, enabled: true))
++        }
++        XCTAssertEqual(self.fixture.combinedReadState(peer)?.count, 1)
 +    }
 +}
 diff --git a/submodules/TelegramPresentationData/Sources/ChatLook.swift b/submodules/TelegramPresentationData/Sources/ChatLook.swift
@@ -29032,10 +29122,10 @@ index 0000000000000000000000000000000000000000..9d1f473e58248aafe0062137bd096f08
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..4d6d524b54359a73bc95c601c529ce99fbe5e8a8
+index 0000000000000000000000000000000000000000..e628a859fc68ae884d4c3bc35d6322ba2b87173d
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
-@@ -0,0 +1,464 @@
+@@ -0,0 +1,465 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -29153,6 +29243,7 @@ index 0000000000000000000000000000000000000000..4d6d524b54359a73bc95c601c529ce99
 +                menu?.dismiss(completion: { [weak self] in self?.activateSearch(domain: .member(author)) })
 +            })))
 +        }
++        if let readThrough = self.xgramReadThroughItem(message: message) { items.append(readThrough) }
 +        if XGramExperiments.enabled("A25"), self.xgramCanInspectText(message) {
 +            for markup in message.attributes.compactMap({ $0 as? ReplyMarkupMessageAttribute }) {
 +                for button in markup.rows.flatMap({ $0.buttons }) {
@@ -29499,6 +29590,43 @@ index 0000000000000000000000000000000000000000..4d6d524b54359a73bc95c601c529ce99
 +
 +private func xgramMessageActionIcon(_ name: String, theme: PresentationTheme) -> UIImage? {
 +    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/\(name)"), color: theme.actionSheet.primaryTextColor)
++}
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramReadThrough.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramReadThrough.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..c887dbb73efdebf22cbd5b15d963305f0b09e88f
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramReadThrough.swift
+@@ -0,0 +1,31 @@
++import AccountContext
++import AppBundle
++import ContextUI
++import Display
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import UIKit
++
++extension ChatControllerImpl {
++    func xgramReadThroughItem(message: EngineRawMessage) -> ContextMenuItem? {
++        let id = message.id
++        guard XGramExperiments.enabled("A13"), case .peer = self.chatLocation, self.chatLocation.peerId == id.peerId,
++              id.id > 0, id.peerId != self.context.account.peerId,
++              self.context.account.immediateXGramGhostMode.suppressesAutomaticRead(for: id) else {
++            return nil
++        }
++        if let channel = message.peers[id.peerId] as? TelegramChannel,
++           channel.isForumOrMonoForum || channel.participationStatus != .member {
++            return nil
++        }
++        let title = self.xgramMessageActionsUseRussian ? "Прочитать до этого сообщения" : "Read Through This Message"
++        return .action(ContextMenuActionItem(text: title, icon: { theme in
++            generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor)
++        }, action: { [weak self] _, complete in
++            complete(.default)
++            guard let self, self.chatLocation.peerId == id.peerId else { return }
++            let _ = self.context.account.xgramReadThrough(id).startStandalone()
++        }))
++    }
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramTools.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramTools.swift
 new file mode 100644
