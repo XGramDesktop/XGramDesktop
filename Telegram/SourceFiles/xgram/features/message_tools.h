@@ -1,6 +1,5 @@
 #pragma once
 
-#include <QtCore/QRegularExpression>
 #include <QtCore/QStringList>
 
 namespace XGram::Tools {
@@ -8,21 +7,11 @@ namespace XGram::Tools {
 inline constexpr auto kMaxTemplates = 60;
 inline constexpr auto kMaxTemplateLength = 4000;
 
-inline bool SensitiveText(const QString &text) {
-	if (text.size() < 5 || text.size() > 1024 * 1024) {
-		return false;
+inline int ActionIndex(int x, int width, int count) {
+	if (x <= 0 || width <= 0 || count <= 1) {
+		return 0;
 	}
-	static const auto pattern = QRegularExpression(
-		QString::fromLatin1(
-			R"(-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----)"
-			R"(|\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-|AIza)[a-zA-Z0-9_\-]{16,})"
-			R"(|\b\d{7,12}:[A-Za-z0-9_\-]{30,})"
-			R"(|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})"
-			R"(|\bBearer[ \t]+[A-Za-z0-9_.~+/=-]{12,})")
-		+ QStringLiteral(
-			R"(|(?:^|[\s"'])((?:api[_ -]?(?:hash|key|secret))|password|passwd|passcode|secret|access[_ -]?token|refresh[_ -]?token|bot[_ -]?token|token|пароль|токен|секрет|пин-код)["']?[ \t]*[:=][ \t]*["']?[^\s"']{4,})"),
-		QRegularExpression::CaseInsensitiveOption);
-	return pattern.match(text).hasMatch();
+	return (x >= width) ? count - 1 : ((x + 1) * count - 1) / width;
 }
 
 inline QStringList ActionIds(const QString &saved) {

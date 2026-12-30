@@ -14,7 +14,7 @@ sources = {
     "history_inner_widget.cpp", "history_view_compose_controls.cpp",
     "history_view_message.cpp", "history_view_sticker.cpp", "history_view_gif.cpp",
     "main_session_settings.cpp", "media_player_instance.cpp", "media_player_widget.cpp",
-    "data_session.cpp",
+    "data_session.cpp", "full_player.cpp", "player_library.cpp", "context_menu.cpp",
 }
 targets = subprocess.check_output(
     ["ninja", "-C", str(out), "-t", "targets", "all"], text=True

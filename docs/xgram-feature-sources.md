@@ -7,13 +7,21 @@ XGram uses local files only, queued decoding and an independently opened text re
 
 Additional references are from the same GPLv3 revision of
 [exDesktop](https://github.com/metawka/exDesktop/tree/e309d4aeebd9e0e0e46eda62d64bf0ec5eb2b656/Telegram/SourceFiles/exd).
-The playback controls and queue use the player integration pattern from
-`media/player/media_player_instance.cpp` and `exd_player_queue.cpp`.
-XGram stores message IDs in the player and resolves each track in the current session.
-The Windows file reader adapts WinRT rendering from `exd_pdf_viewer.cpp` to
-a bounded in-memory stream and renders one page at a time.
-The message menu, paste confirmation, counter and templates were informed by
-`exd_menu.cpp`, `exd_safety.cpp`, `exd_chars_counter.h` and the chat controls.
+The full player, music browser, grouped rows, loading placeholders and menu
+checkmarks are adapted from [exDesktop 7.5.4.1](https://github.com/metawka/exDesktop/tree/28efb4c51f2f4714019fcc1b35d17548bdaba5a7/Telegram/SourceFiles/exd)
+under [GPLv3](https://github.com/metawka/exDesktop/blob/28efb4c51f2f4714019fcc1b35d17548bdaba5a7/LICENSE).
+The files used are `exd_full_player`, `exd_player_library`, `exd_player_queue`,
+`exd_grouped_row.h`, `exd_loading_skeleton.h` and `exd_menu_check.h`.
+The [PDF header and page badge](https://github.com/metawka/exDesktop/blob/28efb4c51f2f4714019fcc1b35d17548bdaba5a7/Telegram/SourceFiles/exd/exd_pdf_viewer.cpp),
+[box styles](https://github.com/metawka/exDesktop/blob/28efb4c51f2f4714019fcc1b35d17548bdaba5a7/Telegram/SourceFiles/settings/settings.style)
+and [preview click handling](https://github.com/metawka/exDesktop/blob/28efb4c51f2f4714019fcc1b35d17548bdaba5a7/Telegram/SourceFiles/history/view/media/history_view_document.cpp)
+are adapted from the same revision. Changes for XGram on 2026-12-30
+include a session-bound queue of message IDs in the Telegram player, native
+settings and translated labels, opt-in lyrics lookup and a zoomable PDF
+canvas with serial rendering from a bounded in-memory source.
+
+The message menu, counter and templates were informed by
+`exd_menu.cpp`, `exd_chars_counter.h` and the chat controls.
 XGram uses the native Telegram layouts, account settings, menus and editor timeline.
 
 Video decoding and transcoding, crop preview and attachment menu adapted from

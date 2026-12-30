@@ -2373,7 +2373,7 @@ void ComposeControls::setMimeDataHook(MimeDataHook hook) {
 					offerRichPaste(data);
 				}
 				return false;
-			}, _field, _show));
+			}, _field));
 }
 
 void ComposeControls::setPasteToastParent(not_null<QWidget*> parent) {

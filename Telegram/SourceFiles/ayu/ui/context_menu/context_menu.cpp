@@ -31,6 +31,7 @@
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "dialogs/dialogs_key.h"
+#include "history/view/controls/history_view_forward_panel.h"
 #include "history/view/history_view_context_menu.h"
 #include "history/view/history_view_element.h"
 #include "history/history.h"
@@ -914,12 +915,18 @@ void AddRepeatMessageAction(
 		return;
 	}
 
-	if (!item
-		|| !item->isHistoryEntry()
-		|| item->isService()
-		|| item->isLocal()
-		|| !item->allowsForward()
-		|| item->id <= 0) {
+	const auto canRepeat = [](HistoryItem *message) {
+		return message
+			&& message->isHistoryEntry()
+			&& !message->isService()
+			&& !message->isLocal()
+			&& message->id > 0
+			&& message->allowsForward()
+			&& HistoryView::Controls::CanHideForwardAuthor(
+				&message->history()->session(),
+				{ message });
+	};
+	if (!canRepeat(item)) {
 		return;
 	}
 
@@ -937,7 +944,7 @@ void AddRepeatMessageAction(
 
 	menu->addAction(tr::ayu_RepeatMessage(tr::now), [=] {
 		const auto currentItem = history->owner().message(itemId);
-		if (!currentItem) {
+		if (!canRepeat(currentItem)) {
 			return;
 		}
 
@@ -1019,7 +1026,7 @@ void AddRepeatMessageAction(
 		} else {
 			const auto forwardDraft = Data::ForwardDraft{
 				.ids = MessageIdsList{ itemId },
-				.options = Data::ForwardOptions::PreserveInfo,
+				.options = Data::ForwardOptions::NoSenderNames,
 			};
 			auto resolvedDraft = history->resolveForwardDraft(forwardDraft);
 

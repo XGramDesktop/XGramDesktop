@@ -725,7 +725,7 @@ HistoryWidget::HistoryWidget(
 			return false;
 		}
 		Unexpected("action in MimeData hook.");
-	}, _field, controller->uiShow()));
+	}, _field));
 
 	updateFieldSubmitSettings();
 

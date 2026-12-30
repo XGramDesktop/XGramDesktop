@@ -1181,13 +1181,6 @@ void AyuSettings::setTextCounter(bool val) {
 	}
 }
 
-void AyuSettings::setPasteWarning(bool val) {
-	if (_pasteWarning.current() != val) {
-		_pasteWarning = val;
-		save();
-	}
-}
-
 void AyuSettings::setRoomyMessages(bool val) {
 	if (_roomyMessages.current() != val) {
 		_roomyMessages = val;
@@ -1198,6 +1191,20 @@ void AyuSettings::setRoomyMessages(bool val) {
 void AyuSettings::setAudioQueue(bool val) {
 	if (_audioQueue.current() != val) {
 		_audioQueue = val;
+		save();
+	}
+}
+
+void AyuSettings::setPlayerLyrics(bool val) {
+	if (_playerLyrics.current() != val) {
+		_playerLyrics = val;
+		save();
+	}
+}
+
+void AyuSettings::setPlayerCollapsed(bool val) {
+	if (_playerCollapsed.current() != val) {
+		_playerCollapsed = val;
 		save();
 	}
 }
@@ -1366,9 +1373,10 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"quickActionBar", s._quickActionBar.current()},
 		{"messageInfo", s._messageInfo.current()},
 		{"textCounter", s._textCounter.current()},
-		{"pasteWarning", s._pasteWarning.current()},
 		{"roomyMessages", s._roomyMessages.current()},
 		{"audioQueue", s._audioQueue.current()},
+		{"playerLyrics", s._playerLyrics.current()},
+		{"playerCollapsed", s._playerCollapsed.current()},
 		{"internalPdf", s._internalPdf.current()},
 		{"stickerPercent", s._stickerPercent.current()},
 		{"roundPercent", s._roundPercent.current()},
@@ -1499,9 +1507,10 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._quickActionBar = ValueOr(j, "quickActionBar", defaults._quickActionBar.current());
 	s._messageInfo = ValueOr(j, "messageInfo", defaults._messageInfo.current());
 	s._textCounter = ValueOr(j, "textCounter", defaults._textCounter.current());
-	s._pasteWarning = ValueOr(j, "pasteWarning", defaults._pasteWarning.current());
 	s._roomyMessages = ValueOr(j, "roomyMessages", defaults._roomyMessages.current());
 	s._audioQueue = ValueOr(j, "audioQueue", defaults._audioQueue.current());
+	s._playerLyrics = ValueOr(j, "playerLyrics", defaults._playerLyrics.current());
+	s._playerCollapsed = ValueOr(j, "playerCollapsed", defaults._playerCollapsed.current());
 	s._internalPdf = ValueOr(j, "internalPdf", defaults._internalPdf.current());
 	s._stickerPercent = std::clamp(ValueOr(j, "stickerPercent", defaults._stickerPercent.current()), 50, 140);
 	s._roundPercent = std::clamp(ValueOr(j, "roundPercent", defaults._roundPercent.current()), 50, 140);

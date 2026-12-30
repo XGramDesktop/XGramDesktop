@@ -4,12 +4,12 @@
 #include "xgram/features/message_tools.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ui/context_menu/context_menu.h"
+#include "ayu/ui/context_menu/menu_item_subtext.h"
 #include "data/data_document.h"
 #include "data/data_media_types.h"
 #include "data/data_session.h"
 #include "history/history.h"
 #include "history/history_item.h"
-#include "history/history_item_components.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "ui/layers/generic_box.h"
@@ -20,6 +20,7 @@
 #include "ui/widgets/labels.h"
 #include "window/window_session_controller.h"
 #include "styles/style_boxes.h"
+#include "styles/style_chat.h"
 #include "styles/style_menu_icons.h"
 #include <QtGui/QClipboard>
 #include <QtGui/QCursor>
@@ -27,7 +28,6 @@
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
 #include <QtCore/QDateTime>
-#include <QtCore/QLocale>
 
 namespace XGram::Tools {
 namespace {
@@ -73,6 +73,14 @@ public:
 		setPointerCursor(true);
 		fitToMenuWidth();
 		enableMouseSelecting();
+		selects() | rpl::on_next([=](const Ui::Menu::CallbackData &data) {
+			if (data.selected) {
+				setMouseTracking(true);
+				if (data.source == Ui::Menu::TriggeredSource::Mouse) {
+					activate(at(mapFromGlobal(QCursor::pos()).x()));
+				}
+			}
+		}, lifetime());
 		setActionTriggered([=] {
 			const auto index = (lastTriggeredSource() == Ui::Menu::TriggeredSource::Mouse)
 				? at(mapFromGlobal(QCursor::pos()).x()) : _active;
@@ -127,10 +135,13 @@ private:
 	int size() const { return int(_entries.size()); }
 
 	int at(int x) const {
-		return std::clamp(x * size() / std::max(width(), 1), 0, size() - 1);
+		return ActionIndex(x, width(), size());
 	}
 
 	void activate(int index) {
+		if (_active == index && !toolTip().isEmpty()) {
+			return;
+		}
 		_active = index;
 		setToolTip(_entries[_active].title);
 		update();
@@ -264,55 +275,57 @@ void MessageDetails(
 	}
 	const auto id = item->fullId();
 	const auto weak = base::make_weak(controller);
-	menu->addAction(tr::ayu_MessageInfo(tr::now), [=] {
-		if (!weak) {
-			return;
-		}
-		weak->show(Box([=](not_null<Ui::GenericBox*> box) {
-			box->setTitle(tr::ayu_MessageInfo());
-			box->addButton(tr::lng_close(), [=] { box->closeBox(); });
-			const auto message = weak ? weak->session().data().message(id) : nullptr;
-			if (!message || message->isDeleted()) {
-				return;
-			}
-			const auto row = [=](QString title, QString value) {
-				const auto button = box->addRow(object_ptr<Ui::SettingsButton>(
-					box, rpl::single(title + u"   ·   "_q + value)));
-				button->setClickedCallback([=] {
-					if (weak) {
-						QGuiApplication::clipboard()->setText(value);
-						weak->showToast(tr::ayu_InfoCopied(tr::now));
-					}
-				});
-			};
-			const auto date = [](TimeId timestamp) {
-				return QLocale().toString(QDateTime::fromSecsSinceEpoch(timestamp),
-					u"dd MMM yyyy, HH:mm:ss"_q);
-			};
-			row(tr::ayu_MessageIdLabel(tr::now), QString::number(id.msg.bare));
-			row(tr::ayu_ChatIdLabel(tr::now), QString::number(id.peer.value & PeerId::kChatTypeMask));
-			if (const auto from = message->from()) {
-				row(tr::ayu_AuthorIdLabel(tr::now), QString::number(from->id.value & PeerId::kChatTypeMask));
-			}
-			row(tr::ayu_SentAtLabel(tr::now), date(message->date()));
-			if (const auto edit = message->Get<HistoryMessageEdited>(); edit && edit->date) {
-				row(tr::ayu_EditedAtLabel(tr::now), date(edit->date));
-			}
-			if (const auto fwd = message->Get<HistoryMessageForwarded>(); fwd && fwd->originalDate) {
-				row(tr::ayu_OriginalTimeLabel(tr::now), date(fwd->originalDate));
-			}
-			const auto media = message->media();
-			const auto file = media ? media->document() : nullptr;
-			if (file && !media->ttlSeconds() && !message->forbidsSaving()
-				&& !media->hasSpoiler() && !message->isAyuNoForwards()
-				&& !message->history()->peer->isAyuNoForwards()) {
-				if (!file->filename().isEmpty()) {
-					row(tr::ayu_FileLabel(tr::now), file->filename());
+	const auto action = menu->addAction(
+		tr::ayu_MessageInfo(tr::now),
+		Fn<void()>(),
+		&st::menuIconInfo);
+	const auto sub = menu->ensureSubmenu(action, st::popupMenuWithIcons);
+	const auto fileAllowed = [](not_null<HistoryItem*> message) {
+		const auto media = message->media();
+		return media && media->document() && !media->ttlSeconds()
+			&& !media->hasSpoiler() && !message->forbidsSaving()
+			&& !message->isAyuNoForwards()
+			&& !message->history()->peer->isAyuNoForwards();
+	};
+	const auto row = [=](
+			const style::icon &icon,
+			const QString &label,
+			const QString &value,
+			bool file = false) {
+		sub->addAction(Ui::ContextActionWithSubText(
+			sub->menu(),
+			icon,
+			label,
+			st::ttlItemTimerFont->elided(
+				value,
+				sub->st().menu.widthMax - sub->st().menu.itemPadding.left()
+					- sub->st().menu.itemPadding.right()),
+			[=] {
+				const auto current = weak ? weak->session().data().message(id) : nullptr;
+				if (current && !current->isDeleted() && (!file || fileAllowed(current))) {
+					QGuiApplication::clipboard()->setText(value);
+					weak->showToast(tr::ayu_InfoCopied(tr::now));
 				}
-				row(tr::ayu_SizeLabel(tr::now), Ui::FormatSizeText(file->size));
-			}
-		}));
-	}, &st::menuIconInfo);
+			}));
+	};
+	row(st::menuIconInfo, tr::ayu_MessageIdLabel(tr::now),
+		QString::number(id.msg.bare));
+	row(st::menuIconChats, tr::ayu_ChatIdLabel(tr::now),
+		QString::number(id.peer.value & PeerId::kChatTypeMask));
+	if (const auto from = item->from()) {
+		row(st::menuIconProfile, tr::ayu_AuthorIdLabel(tr::now),
+			QString::number(from->id.value & PeerId::kChatTypeMask));
+	}
+	row(st::menuIconSchedule, tr::ayu_MessageDetailsDatePC(tr::now),
+		QDateTime::fromSecsSinceEpoch(item->date()).toString(u"dd.MM.yyyy HH:mm:ss"_q));
+	if (fileAllowed(item)) {
+		const auto file = item->media()->document();
+		if (!file->filename().isEmpty()) {
+			row(st::menuIconFile, tr::ayu_FileLabel(tr::now), file->filename(), true);
+		}
+		row(st::menuIconDownload, tr::ayu_SizeLabel(tr::now),
+			Ui::FormatSizeText(file->size), true);
+	}
 }
 
 }

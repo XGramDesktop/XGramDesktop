@@ -50,6 +50,22 @@ bool Modify(std::vector<Id> &songs, Id current, Id track, Edit action) {
 	return true;
 }
 
+template <typename Id>
+bool MoveUpcoming(std::vector<Id> &songs, Id current, int from, int to) {
+	const auto i = std::find(songs.begin(), songs.end(), current);
+	const auto size = int(songs.size());
+	const auto at = int(i - songs.begin());
+	if (from <= at || to <= at || from >= size || to >= size || from == to) {
+		return false;
+	}
+	if (from < to) {
+		std::rotate(songs.begin() + from, songs.begin() + from + 1, songs.begin() + to + 1);
+	} else {
+		std::rotate(songs.begin() + to, songs.begin() + from, songs.begin() + from + 1);
+	}
+	return true;
+}
+
 inline int Neighbor(int index, int delta, int size, bool repeatAll) {
 	if (index < 0 || index >= size || (delta != 1 && delta != -1)) {
 		return -1;

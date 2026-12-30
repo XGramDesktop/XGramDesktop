@@ -573,7 +573,7 @@ void AddAccounts(
 		}
 		const auto target = base::make_weak(&account->session());
 		const auto action = menu->addAction(
-			tr::ayu_CrossSendAs(tr::now) + u"  ·  "_q + target->user()->name(),
+			target->user()->name(),
 			[=] {
 				if (target && source && allowed() && Available(source.get())) {
 					Choose(show, target.get(), ids, done);

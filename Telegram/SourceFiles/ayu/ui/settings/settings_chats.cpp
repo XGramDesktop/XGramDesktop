@@ -536,12 +536,6 @@ const auto kMeta = BuildHelper({
 		.getter = &AyuSettings::textCounter,
 		.setter = &AyuSettings::setTextCounter,
 	});
-	ayu.addSettingToggle({
-		.id = u"xgram/pasteWarning"_q,
-		.title = tr::ayu_PasteWarning(),
-		.getter = &AyuSettings::pasteWarning,
-		.setter = &AyuSettings::setPasteWarning,
-	});
 	ayu.addSectionDivider();
 	builder.addSubsectionTitle(tr::ayu_ChatDisplay());
 	ayu.addSettingToggle({
@@ -592,6 +586,13 @@ const auto kMeta = BuildHelper({
 		.st = &st::settingsButtonNoIcon,
 		.onClick = [=] { XGram::Music::Show(controller); },
 	});
+	ayu.addSettingToggle({
+		.id = u"xgram/playerLyrics"_q,
+		.title = tr::ayu_PlayerLyrics(),
+		.getter = &AyuSettings::playerLyrics,
+		.setter = &AyuSettings::setPlayerLyrics,
+	});
+	builder.addDividerText(tr::ayu_PlayerLyricsAbout());
 #ifdef Q_OS_WIN
 	ayu.addSettingToggle({
 		.id = u"xgram/internalPdf"_q,

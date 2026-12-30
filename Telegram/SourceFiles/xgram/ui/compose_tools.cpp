@@ -6,7 +6,6 @@
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
-#include "ui/boxes/confirm_box.h"
 #include "ui/layers/generic_box.h"
 #include "ui/wrap/vertical_layout.h"
 #include "ui/widgets/buttons.h"
@@ -15,7 +14,6 @@
 #include "styles/style_boxes.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
-#include <QtCore/QMimeData>
 #include <QtCore/QPointer>
 #include <QtGui/QShortcut>
 #include <QtGui/QTextDocument>
@@ -238,36 +236,6 @@ void Install(Show show, not_null<Ui::InputField*> field) {
 	field->sizeValue() | rpl::on_next(update, field->lifetime());
 	field->changes() | rpl::on_next(update, field->lifetime());
 	AyuSettings::getInstance().textCounterChanges() | rpl::on_next(update, field->lifetime());
-}
-
-bool GuardPaste(
-		const Show &show,
-		not_null<Ui::InputField*> field,
-		not_null<const QMimeData*> data) {
-	if (!show || !AyuSettings::getInstance().pasteWarning()
-		|| data->hasUrls() || data->hasImage()) {
-		return false;
-	}
-	const auto format = u"application/x-telegram-input-field"_q;
-	const auto text = data->hasFormat(format)
-		? QString::fromUtf8(data->data(format)) : data->text();
-	if (!SensitiveText(text)) {
-		return false;
-	}
-	const auto draft = Capture(show, field);
-	show->showBox(Ui::MakeConfirmBox({
-		.text = tr::ayu_PasteBody(tr::rich),
-		.confirmed = [=](Fn<void()> &&close) {
-			close();
-			if (!draft.insert(text) && show->valid()) {
-				show->showToast(tr::ayu_QuickUnavailable(tr::now));
-			}
-		},
-		.confirmText = tr::ayu_PasteProceed(),
-		.confirmStyle = &st::attentionBoxButton,
-		.title = tr::ayu_PasteTitle(),
-	}));
-	return true;
 }
 
 }

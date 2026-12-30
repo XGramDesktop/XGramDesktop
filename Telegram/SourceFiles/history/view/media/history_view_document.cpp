@@ -1857,10 +1857,21 @@ TextState Document::textState(
 	}
 
 	if (mode == LayoutMode::Full) {
-		const auto extra = previewHeight(width
-			- st::msgPadding.left() - st::msgPadding.right());
+		const auto left = st::msgPadding.left();
+		const auto innerWidth = width - left - st::msgPadding.right();
+		const auto extra = previewHeight(innerWidth);
 		if (point.y() >= bottom && point.y() < bottom + extra) {
-			result.link = _preview->open;
+			const auto local = point - QPoint(left, bottom);
+			if (!_preview->text.isEmpty()
+				&& local.y() < extra - st::normalFont->height - 2 * st::mediaCaptionSkip) {
+				result = TextState(_parent, _preview->text.getState(
+					local,
+					innerWidth,
+					request.forText()));
+			}
+			if (!result.link) {
+				result.link = _preview->open;
+			}
 			return result;
 		}
 		bottom += extra;

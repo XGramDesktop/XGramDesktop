@@ -181,6 +181,14 @@ set(ayugram_files
         xgram/features/music_queue.h
         xgram/ui/music_player.h
         xgram/ui/music_player.cpp
+        xgram/ui/full_player.cpp
+        xgram/ui/full_player.h
+        xgram/ui/player_library.cpp
+        xgram/ui/player_library.h
+        xgram/ui/player_queue.h
+        xgram/ui/grouped_row.h
+        xgram/ui/menu_check.h
+        xgram/ui/loading_skeleton.h
         ayu/ayu_lang.cpp
         ayu/ayu_lang.h
         ayu/ayu_infra.cpp

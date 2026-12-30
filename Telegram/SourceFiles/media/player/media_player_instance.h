@@ -89,6 +89,10 @@ public:
 	bool previous(AudioMsgId::Type type);
 	[[nodiscard]] std::vector<FullMsgId> songQueue() const;
 	void editQueue(FullMsgId id, XGram::Music::Edit action);
+	void replaceQueue(std::vector<FullMsgId> ids, QString source);
+	void moveQueuedSong(int from, int to);
+	[[nodiscard]] bool hasSongQueue() const { return !_songs.empty(); }
+	[[nodiscard]] QString queueSource() const { return _queueSource; }
 	void setSleepTimer(int minutes);
 	[[nodiscard]] int sleepMinutes() const;
 
@@ -362,7 +366,8 @@ private:
 	std::vector<FullMsgId> _songs;
 	std::vector<FullMsgId> _originalSongs;
 	bool _reversedSongs = false;
-	bool _stopAfterSong = false;
+	QString _queueSource;
+	int _sleepMinutes = 0;
 	base::Timer _sleepTimer;
 	Data _songData;
 	Data _voiceData;

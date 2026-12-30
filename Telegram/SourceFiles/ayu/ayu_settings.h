@@ -381,15 +381,17 @@ public:
 	[[nodiscard]] bool textCounter() const { return _textCounter.current(); }
 	[[nodiscard]] rpl::producer<bool> textCounterChanges() const { return _textCounter.changes(); }
 	void setTextCounter(bool val);
-	[[nodiscard]] bool pasteWarning() const { return _pasteWarning.current(); }
-	[[nodiscard]] rpl::producer<bool> pasteWarningChanges() const { return _pasteWarning.changes(); }
-	void setPasteWarning(bool val);
 	[[nodiscard]] bool roomyMessages() const { return _roomyMessages.current(); }
 	[[nodiscard]] rpl::producer<bool> roomyMessagesChanges() const { return _roomyMessages.changes(); }
 	void setRoomyMessages(bool val);
 	[[nodiscard]] bool audioQueue() const { return _audioQueue.current(); }
 	[[nodiscard]] rpl::producer<bool> audioQueueChanges() const { return _audioQueue.changes(); }
 	void setAudioQueue(bool val);
+	[[nodiscard]] bool playerLyrics() const { return _playerLyrics.current(); }
+	[[nodiscard]] rpl::producer<bool> playerLyricsChanges() const { return _playerLyrics.changes(); }
+	void setPlayerLyrics(bool val);
+	[[nodiscard]] bool playerCollapsed() const { return _playerCollapsed.current(); }
+	void setPlayerCollapsed(bool val);
 	[[nodiscard]] bool internalPdf() const { return _internalPdf.current(); }
 	[[nodiscard]] rpl::producer<bool> internalPdfChanges() const { return _internalPdf.changes(); }
 	void setInternalPdf(bool val);
@@ -799,9 +801,10 @@ private:
 	rpl::variable<bool> _quickActionBar = false;
 	rpl::variable<bool> _messageInfo = true;
 	rpl::variable<bool> _textCounter = false;
-	rpl::variable<bool> _pasteWarning = true;
 	rpl::variable<bool> _roomyMessages = false;
 	rpl::variable<bool> _audioQueue = true;
+	rpl::variable<bool> _playerLyrics = false;
+	rpl::variable<bool> _playerCollapsed = false;
 	rpl::variable<bool> _internalPdf = true;
 	rpl::variable<int> _stickerPercent = 100;
 	rpl::variable<int> _roundPercent = 100;

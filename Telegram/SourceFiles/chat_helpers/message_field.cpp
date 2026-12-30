@@ -1848,15 +1848,10 @@ void FrozenInfoBox(
 
 Ui::InputField::MimeDataHook WrappedMessageFieldMimeHook(
 		Ui::InputField::MimeDataHook original,
-		not_null<Ui::InputField*> field,
-		std::shared_ptr<ChatHelpers::Show> show) {
-	return [field, show, originalHook = std::move(original)](
+		not_null<Ui::InputField*> field) {
+	return [field, originalHook = std::move(original)](
 			not_null<const QMimeData*> data,
 			Ui::InputField::MimeAction action) {
-		if (action == Ui::InputField::MimeAction::Insert
-			&& XGram::Tools::GuardPaste(show, field, data)) {
-			return true;
-		}
 		if (data->hasFormat(u"application/x-telegram-input-field"_q)) {
 			if (action == Ui::InputField::MimeAction::Check) {
 				return true;

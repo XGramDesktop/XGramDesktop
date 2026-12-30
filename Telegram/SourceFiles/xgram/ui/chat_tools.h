@@ -18,11 +18,6 @@ void Install(
 	std::shared_ptr<ChatHelpers::Show> show,
 	not_null<Ui::InputField*> field);
 
-[[nodiscard]] bool GuardPaste(
-	const std::shared_ptr<ChatHelpers::Show> &show,
-	not_null<Ui::InputField*> field,
-	not_null<const QMimeData*> data);
-
 void ManageReplies(not_null<Window::SessionController*> controller);
 void ConfigureActions(not_null<Window::SessionController*> controller);
 

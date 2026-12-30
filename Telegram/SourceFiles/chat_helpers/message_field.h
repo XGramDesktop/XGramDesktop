@@ -255,7 +255,6 @@ void FrozenInfoBox(
 
 [[nodiscard]] Ui::InputField::MimeDataHook WrappedMessageFieldMimeHook(
 	Ui::InputField::MimeDataHook original,
-	not_null<Ui::InputField*> field,
-	std::shared_ptr<ChatHelpers::Show> show = nullptr);
+	not_null<Ui::InputField*> field);
 
 [[nodiscard]] bool PasteAsPlainTextRequested();

@@ -15,15 +15,19 @@ void Check(bool ok) {
 
 void ChatTools() {
 	using namespace XGram::Tools;
-	Check(!SensitiveText(QStringLiteral("Please send the password later")));
-	Check(!SensitiveText(QStringLiteral("Код товара 1234")));
-	Check(SensitiveText(QStringLiteral("password = testvalue")));
-	Check(SensitiveText(QStringLiteral("пароль: пример")));
-	Check(SensitiveText(QStringLiteral("-----BEGIN TEST PRIVATE KEY-----")));
-	Check(SensitiveText(QStringLiteral("token: fake-sample")));
-	Check(SensitiveText(QStringLiteral("Bearer ") + QString(19, QChar('X'))));
-	Check(SensitiveText(QStringLiteral("sk-") + QString(20, QChar('x'))));
-	Check(!SensitiveText(QStringLiteral("token: ")));
+	for (auto count = 2; count <= 5; ++count) {
+		for (const auto width : { 241, 252, 317 }) {
+			for (auto index = 0; index != count; ++index) {
+				const auto left = (width * index) / count;
+				const auto right = (width * (index + 1)) / count;
+				Check(ActionIndex(left, width, count) == index);
+				Check(ActionIndex((left + right) / 2, width, count) == index);
+				Check(ActionIndex(right - 1, width, count) == index);
+			}
+			Check(ActionIndex(-1, width, count) == 0);
+			Check(ActionIndex(width, width, count) == count - 1);
+		}
+	}
 	Check(CounterText(0, 200).isEmpty());
 	Check(CounterText(10, 0).isEmpty());
 	Check(CounterText(179, 200) == QStringLiteral("179"));
@@ -35,6 +39,15 @@ void ChatTools() {
 
 void SongQueue() {
 	using namespace XGram::Music;
+	auto upcoming = std::vector<int>{ 5, 6, 7, 8, 9 };
+	Check(MoveUpcoming(upcoming, 6, 2, 4));
+	Check(upcoming == std::vector<int>({ 5, 6, 8, 9, 7 }));
+	Check(MoveUpcoming(upcoming, 6, 4, 2));
+	Check(!MoveUpcoming(upcoming, 6, 1, 2));
+	Check(!MoveUpcoming(upcoming, 6, 2, 0));
+	Check(!MoveUpcoming(upcoming, 6, 2, 5));
+	Check(!MoveUpcoming(upcoming, 42, 2, 3));
+	Check(upcoming == std::vector<int>({ 5, 6, 7, 8, 9 }));
 	Check(Neighbor(0, -1, 3, true) == 2);
 	Check(Neighbor(2, 1, 3, false) == -1);
 	Check(Neighbor(0, -1, 3, false) == -1);

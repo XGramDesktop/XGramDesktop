@@ -193,6 +193,7 @@ Instance::Instance()
 : _songData(AudioMsgId::Type::Song, SharedMediaType::MusicFile)
 , _voiceData(AudioMsgId::Type::Voice, SharedMediaType::RoundVoiceFile) {
 	_sleepTimer.setCallback([=] {
+		_sleepMinutes = 0;
 		pause(AudioMsgId::Type::Song);
 		_songData.playlistChanges.fire({});
 	});
@@ -283,6 +284,11 @@ void Instance::setCurrent(const AudioMsgId &audioId) {
 			&& changed(data->streamed->id)) {
 			clearStreamed(data);
 		}
+		const auto pauseAfterSwitch = (data == &_songData)
+			&& (_sleepMinutes < 0)
+			&& data->current.audio()
+			&& audioId.audio()
+			&& changed(data->current);
 		data->current = audioId;
 		data->isPlaying = false;
 
@@ -309,6 +315,15 @@ void Instance::setCurrent(const AudioMsgId &audioId) {
 			&& ranges::find(_songs, audioId.contextId()) == _songs.end()) {
 			_songs.clear();
 			_originalSongs.clear();
+			_queueSource.clear();
+		}
+		if (pauseAfterSwitch && _sleepMinutes < 0) {
+			_sleepMinutes = 0;
+			crl::on_main([=] {
+				if (SingleInstance && SingleInstance->current(AudioMsgId::Type::Song) == audioId) {
+					SingleInstance->pause(AudioMsgId::Type::Song);
+				}
+			});
 		}
 		_trackChanged.fire_copy(data->type);
 		refreshPlaylist(data);
@@ -703,6 +718,38 @@ void Instance::editQueue(FullMsgId id, XGram::Music::Edit action) {
 	_songData.playlistChanges.fire({});
 }
 
+void Instance::replaceQueue(std::vector<FullMsgId> ids, QString source) {
+	const auto current = _songData.current.contextId();
+	if (!_songData.session || !current || !AyuSettings::getInstance().audioQueue()
+		|| ranges::find(ids, current) == ids.end()) {
+		return;
+	}
+	_songs = std::move(ids);
+	_queueSource = std::move(source);
+	_originalSongs = _songs;
+	_reversedSongs = (order(&_songData) == OrderMode::Reverse);
+	if (order(&_songData) == OrderMode::Shuffle) {
+		reorderQueue(OrderMode::Shuffle);
+	} else {
+		_songData.playlistChanges.fire({});
+	}
+}
+
+void Instance::moveQueuedSong(int from, int to) {
+	auto ids = songQueue();
+	if (!XGram::Music::MoveUpcoming(ids, _songData.current.contextId(), from, to)) {
+		return;
+	}
+	if (_songs.empty()) {
+		_reversedSongs = (order(&_songData) == OrderMode::Reverse);
+	}
+	_songs = std::move(ids);
+	if (order(&_songData) != OrderMode::Shuffle || _originalSongs.empty()) {
+		_originalSongs = _songs;
+	}
+	_songData.playlistChanges.fire({});
+}
+
 void Instance::reorderQueue(OrderMode mode) {
 	if (_songs.empty()) {
 		return;
@@ -733,13 +780,14 @@ void Instance::resetQueue() {
 	_songs.clear();
 	_originalSongs.clear();
 	_reversedSongs = false;
+	_queueSource.clear();
 	_sleepTimer.cancel();
-	_stopAfterSong = false;
+	_sleepMinutes = 0;
 }
 
 void Instance::setSleepTimer(int minutes) {
 	_sleepTimer.cancel();
-	_stopAfterSong = (minutes < 0);
+	_sleepMinutes = minutes;
 	if (minutes > 0) {
 		_sleepTimer.callOnce(crl::time(minutes) * 60000);
 	}
@@ -747,9 +795,7 @@ void Instance::setSleepTimer(int minutes) {
 }
 
 int Instance::sleepMinutes() const {
-	return _stopAfterSong
-		? -1
-		: (_sleepTimer.isActive() ? int((_sleepTimer.remainingTime() + 59999) / 60000) : 0);
+	return _sleepMinutes;
 }
 
 std::optional<AudioMsgId> Instance::queueNeighbor(int delta) const {
@@ -1698,8 +1744,8 @@ void Instance::emitUpdate(AudioMsgId::Type type, CheckCallback check) {
 		auto finished = false;
 		_updatedNotifier.fire_copy({state});
 		if (data->isPlaying && state.state == State::StoppedAtEnd) {
-			if (data == &_songData && _stopAfterSong) {
-				_stopAfterSong = false;
+			if (data == &_songData && _sleepMinutes < 0) {
+				_sleepMinutes = 0;
 				finished = true;
 			} else if (repeat(data) == RepeatMode::One) {
 				play(data->current);
