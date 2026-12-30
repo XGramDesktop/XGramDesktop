@@ -6749,6 +6749,20 @@ index b692e0af6cf3a6e06a55c536cae9cbcc57a9e945..217159fd7503c9b0ca5afc037cc24596
  "NSContactsUsageDescription" = "Telegram will continuously upload your contacts to its heavily encrypted cloud servers to let you connect with your friends across all your devices.";
  "NSLocationWhenInUseUsageDescription" = "친구에게 회원님의 위치를 전송할 경우 위치를 지도에 표시하기 위해 텔레그램이 위치 정보에 접근할 수 있어야 합니다.";
  "NSLocationAlwaysUsageDescription" = "친구에게 회원님의 위치를 전송할 경우 위치를 지도에 표시하기 위해 텔레그램이 위치 정보에 접근할 수 있어야 합니다. 애플워치에 위치 전송을 위해서도 필요합니다.";
+diff --git a/Tests/ComposerHarness/AppContext/HarnessSharedAccountContext+Generated.swift b/Tests/ComposerHarness/AppContext/HarnessSharedAccountContext+Generated.swift
+index 49b7776e03dc5750af65f659c0ff5278693e0074..ceee6fdea525add22defb0c6c036fd6f6a31e1cd 100644
+--- a/Tests/ComposerHarness/AppContext/HarnessSharedAccountContext+Generated.swift
++++ b/Tests/ComposerHarness/AppContext/HarnessSharedAccountContext+Generated.swift
+@@ -30,6 +30,9 @@ import Postbox
+ import AccountContext
+ 
+ extension HarnessSharedAccountContext {
++    public func openXGramMusicLibrary(context: AccountContext) {
++        fatalError("harness: SharedAccountContext.openXGramMusicLibrary is not provided")
++    }
+     public var sharedContainerPath : String {
+         fatalError("harness: SharedAccountContext.sharedContainerPath is not provided")
+     }
 diff --git a/build-system/xgram/AccountOrderChecks.swift b/build-system/xgram/AccountOrderChecks.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..96d98a7b1c485829dc1016cc05755992be2d8670
@@ -9740,10 +9754,10 @@ index 0000000000000000000000000000000000000000..fd55d558e7010c18145babe9d3890601
 +        subprocess.run([executable], check=True, timeout=60)
 diff --git a/build-system/xgram/test_lab_music.py b/build-system/xgram/test_lab_music.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..c10869b78180e2bb923732d85501954f4a8a324b
+index 0000000000000000000000000000000000000000..d85b22acb20c0957018feadd1c16c0f7d5c0c1a7
 --- /dev/null
 +++ b/build-system/xgram/test_lab_music.py
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,129 @@
 +from pathlib import Path
 +import platform
 +import shutil
@@ -9853,6 +9867,9 @@ index 0000000000000000000000000000000000000000..c10869b78180e2bb923732d85501954f
 +        images = (ROOT / "submodules/PhotoResources/Sources/PhotoResources.swift").read_text(encoding="utf-8")
 +        self.assertEqual(images.count("fetchExternalMusicAlbumArtResource("), 1)
 +        self.assertEqual(images.count("xgramCoverRequest("), 4)
++        self.assertIn("timeout(12.0, queue: .concurrentDefaultQueue(), alternate: .single(missing))", images)
++        self.assertIn("thumbnail.read()", images)
++        self.assertIn("profile || message.xgramCanExportMessage", (ENGINE / "Peers/SavedMusic.swift").read_text(encoding="utf-8"))
 +        self.assertNotIn("file?.resourceReference", body)
 +        self.assertNotIn("URLSession", body)
 +
@@ -16448,10 +16465,10 @@ index 0000000000000000000000000000000000000000..700f52801f44d2dab50887e69e48cee7
 +}
 +#endif
 diff --git a/submodules/PhotoResources/Sources/PhotoResources.swift b/submodules/PhotoResources/Sources/PhotoResources.swift
-index cee02dca80d7f677cc047ae2d5566c089867be4c..07e494db0ae963a4c776c5dc61a592647ed37a4d 100644
+index cee02dca80d7f677cc047ae2d5566c089867be4c..cb0c561d9205f258c3e248a23f32a3d16f4973bf 100644
 --- a/submodules/PhotoResources/Sources/PhotoResources.swift
 +++ b/submodules/PhotoResources/Sources/PhotoResources.swift
-@@ -2955,12 +2955,20 @@ public func chatWebFileImage(account: Account, file: TelegramMediaWebFile) -> Si
+@@ -2955,17 +2955,33 @@ public func chatWebFileImage(account: Account, file: TelegramMediaWebFile) -> Si
  
  private let precomposedSmallAlbumArt = Atomic<UIImage?>(value: nil)
  
@@ -16465,8 +16482,17 @@ index cee02dca80d7f677cc047ae2d5566c089867be4c..07e494db0ae963a4c776c5dc61a59264
 +    }
 +}
 +
++private func xgramCoverData(_ engine: TelegramEngine, id: String, fetch: EngineMediaResource.Fetch?, attemptSynchronously: Bool) -> Signal<EngineMediaResource.ResourceData, NoError> {
++    let source = engine.resources.custom(id: id, fetch: fetch, attemptSynchronously: attemptSynchronously)
++    guard fetch != nil else { return source }
++    // A denied, cancelled or offline lookup may never write a representation.
++    let missing = EngineMediaResource.ResourceData(path: "", availableSize: 0, isComplete: false)
++    return source |> timeout(12.0, queue: .concurrentDefaultQueue(), alternate: .single(missing))
++}
++
  public func albumArtThumbnailData(engine: TelegramEngine, thumbnail: ExternalMusicAlbumArtResource, attemptSynchronously: Bool = false) -> Signal<Data?, NoError> {
-     return engine.resources.custom(
+-    return engine.resources.custom(
++    return xgramCoverData(engine,
          id: thumbnail.id.stringRepresentation,
 -        fetch: EngineMediaResource.Fetch {
 -            return fetchExternalMusicAlbumArtResource(engine: engine, file: thumbnail.file, resource: thumbnail)
@@ -16475,9 +16501,32 @@ index cee02dca80d7f677cc047ae2d5566c089867be4c..07e494db0ae963a4c776c5dc61a59264
          attemptSynchronously: attemptSynchronously
      )
      |> mapToSignal { data in
-@@ -2995,16 +3003,12 @@ private func albumArtFullSizeDatas(engine: TelegramEngine, file: FileMediaRefere
+         if data.isComplete {
+-            let loadedData: Data? = try? Data(contentsOf: URL(fileURLWithPath: data.path), options: [])
++            let loadedData: Data? = data.read()
+             return .single(loadedData)
+         } else {
+             return .single(nil)
+@@ -2981,7 +2997,7 @@ public func albumArtThumbnailData(engine: TelegramEngine, thumbnail: ExternalMus
+ }
+ 
+ private func albumArtFullSizeDatas(engine: TelegramEngine, file: FileMediaReference?, thumbnail: ExternalMusicAlbumArtResource, fullSize: ExternalMusicAlbumArtResource, autoFetchFullSize: Bool = true) -> Signal<Tuple3<Data?, Data?, Bool>, NoError> {
+-    return engine.resources.custom(
++    return xgramCoverData(engine,
+         id: fullSize.id.stringRepresentation,
+         fetch: nil,
+         attemptSynchronously: false
+@@ -2989,31 +3005,27 @@ private func albumArtFullSizeDatas(engine: TelegramEngine, file: FileMediaRefere
+     |> take(1)
+     |> mapToSignal { data in
+         if data.isComplete {
+-            let loadedData: Data? = try? Data(contentsOf: URL(fileURLWithPath: data.path), options: [])
++            let loadedData: Data? = data.read()
+             return .single(Tuple(nil, loadedData, true))
+         } else {
              return combineLatest(
-                 engine.resources.custom(
+-                engine.resources.custom(
++                xgramCoverData(engine,
                      id: thumbnail.id.stringRepresentation,
 -                    fetch: EngineMediaResource.Fetch {
 -                        return fetchExternalMusicAlbumArtResource(engine: engine, file: file, resource: thumbnail)
@@ -16485,7 +16534,8 @@ index cee02dca80d7f677cc047ae2d5566c089867be4c..07e494db0ae963a4c776c5dc61a59264
 +                    fetch: xgramCoverRequest(engine: engine, file: file, resource: thumbnail),
                      attemptSynchronously: false
                  ),
-                 engine.resources.custom(
+-                engine.resources.custom(
++                xgramCoverData(engine,
                      id: fullSize.id.stringRepresentation,
 -                    fetch: autoFetchFullSize ? EngineMediaResource.Fetch {
 -                        return fetchExternalMusicAlbumArtResource(engine: engine, file: file, resource: fullSize)
@@ -16494,6 +16544,17 @@ index cee02dca80d7f677cc047ae2d5566c089867be4c..07e494db0ae963a4c776c5dc61a59264
                      attemptSynchronously: false
                  )
              )
+             |> mapToSignal { thumbnail, fullSize in
+                 if fullSize.isComplete {
+-                    let loadedData: Data? = try? Data(contentsOf: URL(fileURLWithPath: fullSize.path), options: [])
++                    let loadedData: Data? = fullSize.read()
+                     return .single(Tuple(nil, loadedData, true))
+                 } else if thumbnail.isComplete {
+-                    let loadedData: Data? = try? Data(contentsOf: URL(fileURLWithPath: thumbnail.path), options: [])
++                    let loadedData: Data? = thumbnail.read()
+                     return .single(Tuple(loadedData, nil, false))
+                 } else {
+                     return .single(Tuple(nil, nil, false))
 diff --git a/submodules/PhotoResources/Sources/XGramProfileMusicArt.swift b/submodules/PhotoResources/Sources/XGramProfileMusicArt.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..88a38b30cfdc49a84dd09024ddedbdd3e18a4db0
@@ -25704,7 +25765,7 @@ index 066bb84392a0d4870fd90d6da5a535841a0c48ee..f49228c8e590609cdd0eb18dade58410
          if case let .user(peer) = self {
              if peer.id.isReplies {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/SavedMusic.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/SavedMusic.swift
-index 254ca438519ad1dcc40037a8a44dff8e4752a443..b61ada9e6e42c684aceb43a2322678e36ed17d3b 100644
+index 254ca438519ad1dcc40037a8a44dff8e4752a443..527c7c62444618fd67a995da9616865cdb8b7c33 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/SavedMusic.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Peers/SavedMusic.swift
 @@ -295,6 +295,17 @@ public final class ProfileSavedMusicContext {
@@ -25725,7 +25786,7 @@ index 254ca438519ad1dcc40037a8a44dff8e4752a443..b61ada9e6e42c684aceb43a2322678e3
      
      deinit {
          self.disposable.dispose()
-@@ -515,3 +526,121 @@ public final class ProfileSavedMusicContext {
+@@ -515,3 +526,122 @@ public final class ProfileSavedMusicContext {
          self.stateValue.set(.single(state))
      }
  }
@@ -25745,6 +25806,7 @@ index 254ca438519ad1dcc40037a8a44dff8e4752a443..b61ada9e6e42c684aceb43a2322678e3
 +/// Apply the same restrictions before listing, playing or looking up art for a song.
 +public func xgramMusicFile(_ message: EngineRawMessage, profile: Bool = false) -> TelegramMediaFile? {
 +    guard message.id.peerId.namespace != Namespaces.Peer.SecretChat,
++          profile || message.xgramCanExportMessage,
 +          (profile ? message.id.namespace == Namespaces.Message.Local : (message.id.namespace == Namespaces.Message.Cloud && message.id.id > 0)),
 +          !message.isCopyProtected(), !message.containsSecretMedia, message.minAutoremoveOrClearTimeout == nil,
 +          !message.flags.isSending, !message.flags.contains(.Failed), message.adAttribute == nil,
