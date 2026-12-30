@@ -7352,6 +7352,31 @@ index 0000000000000000000000000000000000000000..081465cc9d8c323b6958b67a1d4e8351
 +        }
 +    }
 +}
+diff --git a/build-system/xgram/LabDeletedAppearanceChecks.swift b/build-system/xgram/LabDeletedAppearanceChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..4b4fb5858a948bc2e193afd6c549b5ddfdede09c
+--- /dev/null
++++ b/build-system/xgram/LabDeletedAppearanceChecks.swift
+@@ -0,0 +1,19 @@
++import Foundation
++
++@main
++struct LabDeletedAppearanceChecks {
++    static func main() {
++        let baseline = XGramDeletedAppearance(text: false, viewOnce: false, percent: nil)
++        precondition(baseline.showsIcon && baseline.opacity == 1)
++        precondition(baseline.status("10:30", russian: true) == "10:30")
++        let once = XGramDeletedAppearance(text: true, viewOnce: true, percent: -1)
++        precondition(once.showsIcon && once.opacity == 0.2)
++        precondition(once.status("10:30", russian: false) == "10:30")
++        let label = XGramDeletedAppearance(text: true, viewOnce: false, percent: 60)
++        precondition(!label.showsIcon && label.opacity == 0.6)
++        precondition(label.status("10:30", russian: true) == "Удалено · 10:30")
++        precondition(label.status("10:30", russian: false) == "Deleted · 10:30")
++        let opaque = XGramDeletedAppearance(text: false, viewOnce: false, percent: 1000)
++        precondition(opaque.opacity == 1)
++    }
++}
 diff --git a/build-system/xgram/LabMediaChecks.swift b/build-system/xgram/LabMediaChecks.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..877294171fd02e2d0710dfb72be2390c53cebbe6
@@ -8931,6 +8956,44 @@ index 0000000000000000000000000000000000000000..36f47429dc132f7694ab7e2d9acf8cdd
 +                            "-target", f"{platform.machine()}-apple-macosx13.0",
 +                            PANEL / "XGramChannelButton.swift", ROOT / "build-system/xgram/LabChannelChecks.swift", "-o", executable],
 +                           cwd=ROOT, check=True, timeout=120)
++            subprocess.run([executable], check=True, timeout=30)
+diff --git a/build-system/xgram/test_lab_deleted_appearance.py b/build-system/xgram/test_lab_deleted_appearance.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4db050a58774f6c6c071bc5521af2a282ffb954c
+--- /dev/null
++++ b/build-system/xgram/test_lab_deleted_appearance.py
+@@ -0,0 +1,32 @@
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2]
++CHAT = ROOT / "submodules/TelegramUI/Sources/Chat"
++STATUS = ROOT / "submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources"
++
++
++class ArchivedAppearance(unittest.TestCase):
++    def test_b14_status_and_archive(self):
++        for name in ("StringForMessageTimestampStatus.swift", "ChatMessageDateAndStatusNode.swift"):
++            self.assertIn('XGramExperiments.enabled("B14.edited")', (STATUS / name).read_text(encoding="utf-8"))
++        archive = (CHAT / "XGramArchivedChatItems.swift").read_text(encoding="utf-8")
++        for marker in ('XGramExperiments.enabled("B14.deleted")', 'XGramExperiments.enabled("B14.alpha")',
++                       "self.extracted.contentNode.alpha = opacity", "iconInset", "self.trashNode.isHidden"):
++            self.assertIn(marker, archive)
++        refresh = (CHAT.parent / "ChatHistoryListNode.swift").read_text(encoding="utf-8")
++        self.assertIn("XGramExperiments.changed", refresh)
++        self.assertIn("xgramAppearance", refresh)
++
++    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS Swift SDK")
++    def test_b14_appearance(self):
++        with tempfile.TemporaryDirectory() as output:
++            executable = Path(output) / "LabDeletedAppearanceChecks"
++            subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-warnings-as-errors",
++                            CHAT / "XGramDeletedAppearance.swift", ROOT / "build-system/xgram/LabDeletedAppearanceChecks.swift",
++                            "-o", executable], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], check=True, timeout=30)
 diff --git a/build-system/xgram/test_lab_media.py b/build-system/xgram/test_lab_media.py
 new file mode 100644
@@ -17327,10 +17390,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..cc7fc86ee01d40c4caf42089391566ac31564fcc
+index 0000000000000000000000000000000000000000..48cfba8f703c52d25e79466ae2cf70392286a3c6
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,89 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -17409,6 +17472,9 @@ index 0000000000000000000000000000000000000000..cc7fc86ee01d40c4caf42089391566ac
 +        ]),
 +        ("Внешний вид", "Appearance", [
 +            .init("A19", "Скрывать лишние надстрочные знаки", "Limit excess combining marks", "Zalgo диакритика"),
++            .init("B14.deleted", "Текст «Удалено» вместо значка", "Show Deleted label"),
++            .init("B14.edited", "Значок вместо «изменено»", "Edited icon"),
++            .init("B14.alpha", "Полупрозрачные удалённые сообщения", "Dim deleted messages"),
 +        ]),
 +        ("Инструменты", "Tools", [
 +            .init("A22", "Отключить фоновые запросы курсов и догрузку архива", "Stop background quotes and archive downloads"),
@@ -18108,10 +18174,10 @@ index 0000000000000000000000000000000000000000..d907ab2311f655591f826695e07ca0ba
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..74d2003bf6559197d0894ca5f12f7cb9ca745c3a
+index 0000000000000000000000000000000000000000..7b895a3083fe5d9ee925054b30965073b67ed624
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,834 @@
+@@ -0,0 +1,835 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -18413,6 +18479,7 @@ index 0000000000000000000000000000000000000000..74d2003bf6559197d0894ca5f12f7cb9
 +                case "A23":
 +                    lab.append(XGramSettingsEntry(section: id, stableId: key + 1, title: russian ? "Сбросить настройки XGram…" : "Reset XGram settings…", content: .disclosure(label: nil), command: .resetXGram))
 +                case "B17": addChoice(russian ? "Переводчик" : "Translator", "B17.mode", [0, 1], ["Apple · iOS 18+", "Telegram"], 0)
++                case "B14.alpha": addChoice(russian ? "Непрозрачность" : "Opacity", "B14.alpha.value", Array(stride(from: 20, through: 100, by: 10)), stride(from: 20, through: 100, by: 10).map { String($0) + "%" }, 60)
 +                default: break // XGram choices
 +                }
 +            }
@@ -25422,8 +25489,22 @@ index 57967da5bfd4900ac676d0956037bbe1f0e31e85..40ed255623f48b1912f15588820e3211
                  if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
                      dateReactionsAndPeers = ([], [])
                  }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/ChatMessageDateAndStatusNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/ChatMessageDateAndStatusNode.swift
+index 67774e5c594b7c43e2148ac22f0623be97753ad2..fe902b5f022f13c09cc663fd32da5188d314b0ef 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/ChatMessageDateAndStatusNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/ChatMessageDateAndStatusNode.swift
+@@ -610,7 +610,8 @@ public class ChatMessageDateAndStatusNode: ASDisplayNode {
+             if arguments.edited {
+                 if let useEditedTimestamp = arguments.context.getAppConfigValue("message_primary_edited_date") as? Bool, useEditedTimestamp {
+                 } else {
+-                    updatedDateText = "\(arguments.presentationData.strings.Conversation_MessageEditedLabel) \(updatedDateText)"
++                    let marker = XGramExperiments.enabled("B14.edited") ? "✎" : arguments.presentationData.strings.Conversation_MessageEditedLabel
++                    updatedDateText = "\(marker) \(updatedDateText)"
+                 }
+             }
+             if let impressionCount = arguments.impressionCount {
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
-index bf71cb207328261b644bc13dda3f3563bdb761f8..99c169deb6de8a8a9444f85bf54e4126bd21971a 100644
+index bf71cb207328261b644bc13dda3f3563bdb761f8..75a7bcdb9b16174fbce0a71e2bdbe7ce1a69f344 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
 @@ -163,7 +163,9 @@ public func stringForMessageTimestampStatus(
@@ -25437,11 +25518,15 @@ index bf71cb207328261b644bc13dda3f3563bdb761f8..99c169deb6de8a8a9444f85bf54e4126
      if timestamp == scheduleWhenOnlineTimestamp {
          dateText = "         "
      }
-@@ -227,15 +229,15 @@ public func stringForMessageTimestampStatus(
+@@ -226,16 +228,18 @@ public func stringForMessageTimestampStatus(
+             dayText = strings.Date_ChatDateHeaderYear(monthAtIndex(Int(timeinfo.tm_mon), strings: strings), "\(timeinfo.tm_mday)", "\(1900 + timeinfo.tm_year)").string
          }
          if isFullEditedDate {
-             if dayText.isEmpty {
+-            if dayText.isEmpty {
 -                dateText = strings.Message_EditTodayFullDateFormat(stringForMessageTimestamp(timestamp: timestamp, dateTimeFormat: dateTimeFormat)).string
++            if XGramExperiments.enabled("B14.edited") {
++                dateText = "✎ " + (dayText.isEmpty ? timeText : strings.Message_FullDateFormat(dayText, timeText).string)
++            } else if dayText.isEmpty {
 +                dateText = strings.Message_EditTodayFullDateFormat(timeText).string
              } else {
 -                dateText = strings.Message_EditFullDateFormat(dayText, stringForMessageTimestamp(timestamp: timestamp, dateTimeFormat: dateTimeFormat)).string
@@ -34265,10 +34350,10 @@ index 0000000000000000000000000000000000000000..18be03646dcf5448d6a9647efb2f4f24
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..a6ee6dca9478dc797a57ad504d107e15d6d8b357
+index 0000000000000000000000000000000000000000..23ec96b5b7a1939f2999c3b0ada1ed36c5e1b78e
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
-@@ -0,0 +1,928 @@
+@@ -0,0 +1,939 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -34996,16 +35081,24 @@ index 0000000000000000000000000000000000000000..a6ee6dca9478dc797a57ad504d107e15
 +            )
 +            let (textLayout, applyText) = makeTextLayout(TextNodeLayoutArguments(attributedString: body, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: contentWidth, height: .greatestFiniteMagnitude), lineSpacing: item.lineSpacing))
 +            let previewLabel = xgramArchiveRussian(presentation.strings) ? "Превью" : "Preview"
-+            let timeLabel = attachment?.isThumbnail == true ? "\(previewLabel) · \(timestamp)" : timestamp
++            let percent = UserDefaults.standard.object(forKey: XGramExperiments.prefix + "B14.alpha.value") as? Int ?? 60
++            let appearance = XGramDeletedAppearance(
++                text: XGramExperiments.enabled("B14.deleted"), viewOnce: item.message.isViewOnce,
++                percent: XGramExperiments.enabled("B14.alpha") ? percent : nil
++            )
++            let opacity = appearance.opacity
++            let timestampText = attachment?.isThumbnail == true ? "\(previewLabel) · \(timestamp)" : timestamp
++            let timeLabel = appearance.status(timestampText, russian: xgramArchiveRussian(presentation.strings))
 +            let dateFontSize = floor(baseFontSize * 11.0 / 17.0)
-+            let iconWidth = dateFontSize
++            let iconWidth = appearance.showsIcon ? dateFontSize : 0.0
++            let iconInset = appearance.showsIcon ? iconWidth + 3.0 : 0.0
 +            let paddingX: CGFloat = useStatusBackground ? 5.0 : 0.0
 +            let paddingY: CGFloat = useStatusBackground ? 2.0 : 0.0
-+            let timeWidth = contentWidth - paddingX * 2.0 - iconWidth - 3.0
++            let timeWidth = contentWidth - paddingX * 2.0 - iconInset
 +            let (timeLayout, applyTime) = makeTimeLayout(textArguments(timeLabel, font: Font.regular(dateFontSize), color: statusColor, width: timeWidth, lines: 1))
 +            let (unavailableLayout, applyUnavailable) = makeUnavailableLayout(textArguments(unavailableText, font: Font.regular(13.0), color: theme.chat.message.mediaDateAndStatusTextColor, width: contentWidth - 14.0, lines: 1))
 +            let (nameLayout, applyAttachmentName) = makeAttachmentNameLayout(textArguments(attachment?.fileName ?? "", font: Font.semibold(15.0), color: colors.fileTitleColor, width: contentWidth - 41.0, lines: 1))
-+            let badge = CGSize(width: iconWidth + 3.0 + timeLayout.size.width + paddingX * 2.0, height: max(iconWidth, timeLayout.size.height) + paddingY * 2.0)
++            let badge = CGSize(width: iconInset + timeLayout.size.width + paddingX * 2.0, height: max(iconWidth, timeLayout.size.height) + paddingY * 2.0)
 +            let attachmentSize: CGSize
 +            if hasVisualAttachment {
 +                let dimensions: CGSize?
@@ -35069,8 +35162,10 @@ index 0000000000000000000000000000000000000000..a6ee6dca9478dc797a57ad504d107e15
 +                let reflow = self.textNode.frame.size != textFrame.size || self.timeNode.frame.size != timeLayout.size
 +                    || self.authorNode.isHidden != (author == nil) || self.statusBackground.isHidden == useStatusBackground
 +                let transition: ContainedViewLayoutTransition = canAnimate && !reflow ? animation.transition : .immediate
++                // CoreList owns row fade animations. Dim only the extracted bubble and its contents.
++                self.extracted.contentNode.alpha = opacity
 +                if canAnimate && reflow && animation.isAnimated {
-+                    self.extracted.contentNode.layer.animateAlpha(from: 0.65, to: 1.0, duration: 0.16)
++                    self.extracted.contentNode.layer.animateAlpha(from: 0.65 * opacity, to: opacity, duration: 0.16)
 +                }
 +                if !sameMessage {
 +                    self.resetSwipe(animated: false)
@@ -35112,9 +35207,10 @@ index 0000000000000000000000000000000000000000..a6ee6dca9478dc797a57ad504d107e15
 +                self.statusBackground.backgroundColor = theme.chat.message.mediaDateAndStatusFillColor
 +                self.statusBackground.cornerRadius = statusFrame.height * 0.5
 +                transition.updateFrame(node: self.statusBackground, frame: statusFrame)
++                self.trashNode.isHidden = !appearance.showsIcon
 +                self.trashNode.image = xgramArchiveSymbol(item.message.isViewOnce ? "1.circle" : "trash", size: max(8.0, iconWidth - 1.0), color: statusColor)
 +                transition.updateFrameAdditive(node: self.trashNode, frame: CGRect(x: statusX, y: statusY + floor((timeLayout.size.height - iconWidth) / 2.0), width: iconWidth, height: iconWidth))
-+                transition.updateFrameAdditive(node: self.timeNode, frame: CGRect(origin: CGPoint(x: statusX + iconWidth + 3.0, y: statusY), size: timeLayout.size))
++                transition.updateFrameAdditive(node: self.timeNode, frame: CGRect(origin: CGPoint(x: statusX + iconInset, y: statusY), size: timeLayout.size))
 +
 +                self.mediaNode.contentMode = isSticker ? .scaleAspectFit : .scaleAspectFill
 +                self.mediaNode.backgroundColor = isSticker ? .clear : colors.mediaPlaceholderColor
@@ -35975,6 +36071,28 @@ index 0000000000000000000000000000000000000000..8d6ee961b956857b048478692d473f64
 +                })
 +            })
 +        }
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/Chat/XGramDeletedAppearance.swift b/submodules/TelegramUI/Sources/Chat/XGramDeletedAppearance.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..fc35b2d41bc32454a2e576ae58e8d7fdcc0383fe
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/XGramDeletedAppearance.swift
+@@ -0,0 +1,16 @@
++import Foundation
++
++struct XGramDeletedAppearance {
++    let showsIcon: Bool
++    let opacity: CGFloat
++
++    init(text: Bool, viewOnce: Bool, percent: Int?) {
++        self.showsIcon = !text || viewOnce
++        self.opacity = CGFloat(max(20, min(100, percent ?? 100))) / 100.0
++    }
++
++    func status(_ timestamp: String, russian: Bool) -> String {
++        if self.showsIcon { return timestamp }
++        return (russian ? "Удалено · " : "Deleted · ") + timestamp
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramLocalMediaController.swift b/submodules/TelegramUI/Sources/Chat/XGramLocalMediaController.swift
@@ -38078,7 +38196,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..a5074dc6eb033f5c1679d7d3580d1526
          return (entries.reversed(), currentState)
      } else {
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
-index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..f69d1e8ad50fa4ebb11cdda2f7072ad084799a20 100644
+index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..bb3747de2457964d3d04129a147c9e1ad0ac5920 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 @@ -282,6 +282,9 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
@@ -38272,7 +38390,45 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..f69d1e8ad50fa4ebb11cdda2f7072ad0
              if !canRead {
                  return
              }
-@@ -4650,7 +4732,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2933,12 +3015,23 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+             return view?.get(AppConfiguration.self) ?? .defaultValue
+         }
+         
+-        var didSetPresentationData = false
++        // History entries compare ChatPresentationData by identity. Recreate it for display changes,
++        // keeping Telegram's unmodified theme and its original corners as the baseline on reset.
++        let xgramAppearance = Signal<UUID, NoError> { subscriber in
++            let observer = NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: .main) { notification in
++                if let key = notification.object as? String, key != "master", !key.hasPrefix("B13."), !key.hasPrefix("B14.") { return }
++                subscriber.putNext(UUID())
++            }
++            subscriber.putNext(UUID())
++            return ActionDisposable { NotificationCenter.default.removeObserver(observer) }
++        }
++        var previousAppearance: UUID?
+         self.presentationDataDisposable = (combineLatest(queue: .mainQueue(),
+             updated |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_beginPresentationDataManagement_updated"),
+-            appConfiguration |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_beginPresentationDataManagement_appConfiguration")
++            appConfiguration |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_beginPresentationDataManagement_appConfiguration"),
++            xgramAppearance
+         )
+-        |> deliverOnMainQueue).startStrict(next: { [weak self] presentationData, appConfiguration in
++        |> deliverOnMainQueue).startStrict(next: { [weak self] presentationData, appConfiguration, appearance in
+             if let strongSelf = self {
+                 let previousTheme = strongSelf.currentPresentationData.theme
+                 let previousStrings = strongSelf.currentPresentationData.strings
+@@ -2947,8 +3040,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+                 
+                 let animatedEmojiConfig = ChatHistoryAnimatedEmojiConfiguration.with(appConfiguration: appConfiguration)
+                 
+-                if !didSetPresentationData || previousTheme !== presentationData.theme || previousStrings !== presentationData.strings || previousWallpaper != presentationData.chatWallpaper || previousAnimatedEmojiScale != animatedEmojiConfig.scale {
+-                    didSetPresentationData = true
++                if previousAppearance != appearance || previousTheme !== presentationData.theme || previousStrings !== presentationData.strings || previousWallpaper != presentationData.chatWallpaper || previousAnimatedEmojiScale != animatedEmojiConfig.scale {
++                    previousAppearance = appearance
+                     
+                     let themeData = ChatPresentationThemeData(theme: presentationData.theme, wallpaper: presentationData.chatWallpaper)
+                     let chatPresentationData = ChatPresentationData(theme: themeData, fontSize: presentationData.chatFontSize, strings: presentationData.strings, dateTimeFormat: presentationData.dateTimeFormat, nameDisplayOrder: presentationData.nameDisplayOrder, disableAnimations: true, largeEmoji: presentationData.largeEmoji, chatBubbleCorners: presentationData.chatBubbleCorners, animatedEmojiScale: animatedEmojiConfig.scale)
+@@ -4650,7 +4743,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                  }
              }
          }
