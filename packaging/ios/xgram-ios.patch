@@ -9109,10 +9109,10 @@ index 0000000000000000000000000000000000000000..ad9e4e2a8e4f0941d0b4c419e13f345b
 +            subprocess.run([exe], cwd=ROOT, timeout=30, check=True)
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..65131186ea51915d7e5ddf04c73661e5e2c2162d
+index 0000000000000000000000000000000000000000..b2eeb447a775ab7a78077d975386d627f0fc53f4
 --- /dev/null
 +++ b/build-system/xgram/test_lab_privacy.py
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,162 @@
 +from pathlib import Path
 +import shutil
 +import subprocess
@@ -9259,6 +9259,22 @@ index 0000000000000000000000000000000000000000..65131186ea51915d7e5ddf04c73661e5
 +        self.assertIn("xgramReadAllChoice", source(LIST / "ChatListController.swift"))
 +        self.assertIn("xgramReadAllChoice", source(LIST / "XGramAccountHub.swift"))
 +        self.assertIn("xgramReadAllChoice", source(ROOT / "submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenActionFlows.swift"))
++
++
++class BackgroundRequests(unittest.TestCase):
++    def test_existing_sources_stop(self):
++        quotes = source(LIST / "XGramCryptoQuotes.swift")
++        fetch = source(CORE / "Settings/XGramArchiveAttachmentDownload.swift")
++        for code in (quotes, fetch):
++            self.assertIn("XGramBackgroundRequests.paused", code)
++            self.assertIn("XGramExperiments.changed", code)
++        self.assertIn("self.pendingRequest?.cancel()", quotes)
++        self.assertIn("self.timer?.invalidate()", quotes)
++        self.assertIn("self.active.removeValue(forKey: id)?.dispose()", fetch)
++        local = fetch.index("if let reader = cached")
++        guard = fetch.index("guard !XGramBackgroundRequests.paused", local)
++        self.assertLess(local, guard)
++        self.assertLess(guard, fetch.index("mediaBox.fetchResource"))
 diff --git a/build-system/xgram/test_lab_rendering.py b/build-system/xgram/test_lab_rendering.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..a48b835b9aa5dd3a1fb4a1d49027a19975c741e0
@@ -12290,10 +12306,10 @@ index 0000000000000000000000000000000000000000..a28a5628771abe388221e9481fc34d44
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d3c7b9e891ce70a6436b8ac45e4bce604cdf19cf
+index 0000000000000000000000000000000000000000..9bdb0aca78e71867f4c36f8ce6d4c61969d3b403
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,371 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -12302,6 +12318,7 @@ index 0000000000000000000000000000000000000000..d3c7b9e891ce70a6436b8ac45e4bce60
 +import Display
 +import PresentationDataUtils
 +import TelegramPresentationData
++import TelegramCore
 +
 +extension XGramCryptoCoin {
 +    public var icon: UIImage? {
@@ -12516,6 +12533,7 @@ index 0000000000000000000000000000000000000000..d3c7b9e891ce70a6436b8ac45e4bce60
 +    private var lastRequestAt: [XGramCryptoCoin: TimeInterval] = [:]
 +    private var quotes: [XGramCryptoCoin: XGramCryptoQuote] = [:]
 +    private var requestSequence = 0
++    private var paused = XGramBackgroundRequests.paused()
 +
 +    private init() {
 +        let configuration = URLSessionConfiguration.ephemeral
@@ -12523,6 +12541,13 @@ index 0000000000000000000000000000000000000000..d3c7b9e891ce70a6436b8ac45e4bce60
 +        configuration.httpCookieStorage = nil
 +        configuration.urlCredentialStorage = nil
 +        self.session = URLSession(configuration: configuration)
++        self.observers.append(NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: nil) { [weak self] _ in
++            DispatchQueue.main.async { [weak self] in
++                guard let self, self.paused != XGramBackgroundRequests.paused() else { return }
++                self.paused = XGramBackgroundRequests.paused()
++                self.refresh()
++            }
++        })
 +        for event in [XGramCryptoPreferences.didChange, UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification] {
 +            self.observers.append(NotificationCenter.default.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
 +                self?.refresh()
@@ -12562,7 +12587,7 @@ index 0000000000000000000000000000000000000000..d3c7b9e891ce70a6436b8ac45e4bce60
 +    public func headerRow(context: AccountContext, theme: PresentationTheme, inHub: Bool = false, show: @escaping (ViewController) -> Void) -> AnyComponent<Empty>? {
 +        guard (inHub ? XGramCryptoPreferences.hubEnabled : XGramCryptoPreferences.enabled) else { return nil }
 +        let coin = XGramCryptoPreferences.coin
-+        let amount = self.quotes[coin]?.formattedAmount
++        let amount = self.paused ? nil : self.quotes[coin]?.formattedAmount
 +        let fallback = "\(coin.name) (\(coin.rawValue))"
 +        return AnyComponent(XGramCryptoQuotePill(
 +            coin: coin,
@@ -12599,7 +12624,7 @@ index 0000000000000000000000000000000000000000..d3c7b9e891ce70a6436b8ac45e4bce60
 +        return textAlertController(
 +            context: context,
 +            title: russian ? "Курс криптовалюты" : "Cryptocurrency quote",
-+            text: self.title,
++            text: self.paused ? (russian ? "Фоновые запросы XGram отключены." : "XGram background requests are disabled.") : self.title,
 +            actions: actions,
 +            actionLayout: .vertical
 +        )
@@ -12618,7 +12643,7 @@ index 0000000000000000000000000000000000000000..d3c7b9e891ce70a6436b8ac45e4bce60
 +        self.timer?.invalidate()
 +        self.timer = nil
 +        NotificationCenter.default.post(name: Self.didChange, object: nil)
-+        guard self.needsQuotes, UIApplication.shared.applicationState == .active else {
++        guard !XGramBackgroundRequests.paused(), self.needsQuotes, UIApplication.shared.applicationState == .active else {
 +            return
 +        }
 +
@@ -12639,7 +12664,7 @@ index 0000000000000000000000000000000000000000..d3c7b9e891ce70a6436b8ac45e4bce60
 +                return
 +            }
 +            DispatchQueue.main.async { [weak self] in
-+                guard let self, self.requestSequence == sequence else { return }
++                guard let self, self.requestSequence == sequence, !XGramBackgroundRequests.paused() else { return }
 +                self.quotes[coin] = quote
 +                NotificationCenter.default.post(name: Self.didChange, object: nil)
 +            }
@@ -17264,10 +17289,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..60db8004e4470bab9a1fdd1676c2fabfa7df4d4e
+index 0000000000000000000000000000000000000000..45767d25c3fd6f7c4ac6a0566c93c26899dddd12
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,84 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -17348,6 +17373,7 @@ index 0000000000000000000000000000000000000000..60db8004e4470bab9a1fdd1676c2fabf
 +            .init("A19", "Скрывать лишние надстрочные знаки", "Limit excess combining marks", "Zalgo диакритика"),
 +        ]),
 +        ("Инструменты", "Tools", [
++            .init("A22", "Отключить фоновые запросы курсов и догрузку архива", "Stop background quotes and archive downloads"),
 +        ])
 +    ]
 +}
@@ -19053,10 +19079,10 @@ index 5d933383fcc00786e733ad88cf6af28c58b4bb24..395e48b3cd9b08514cbf1a980032476b
                              return .done(true)
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramArchiveAttachmentDownload.swift b/submodules/TelegramCore/Sources/Settings/XGramArchiveAttachmentDownload.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..8ef23e672d911c9183c275953a886d1badd6ccd4
+index 0000000000000000000000000000000000000000..93f116869290b347277f9204201613fa8ab5e7cf
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramArchiveAttachmentDownload.swift
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,223 @@
 +import Foundation
 +import Postbox
 +import RangeSet
@@ -19137,6 +19163,26 @@ index 0000000000000000000000000000000000000000..8ef23e672d911c9183c275953a886d1b
 +    private var pending: ArraySlice<Job> = []
 +    private var queued = Set<UUID>()
 +    private var active: [UUID: MetaDisposable] = [:]
++    private var networkJobs = Set<UUID>()
++    private var observer: NSObjectProtocol?
++
++    private init() {
++        self.observer = NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: nil) { [weak self] _ in
++            guard let self, XGramBackgroundRequests.paused() else { return }
++            self.queue.justDispatch {
++                for id in self.networkJobs {
++                    self.active.removeValue(forKey: id)?.dispose()
++                    self.queued.remove(id)
++                }
++                self.networkJobs.removeAll()
++                self.startPending()
++            }
++        }
++    }
++
++    deinit {
++        if let observer { NotificationCenter.default.removeObserver(observer) }
++    }
 +
 +    func schedule(postbox: Postbox, downloads: [XGramArchiveAttachmentDownload]) {
 +        guard !downloads.isEmpty else { return }
@@ -19177,6 +19223,7 @@ index 0000000000000000000000000000000000000000..8ef23e672d911c9183c275953a886d1b
 +            |> deliverOn(self.queue)
 +
 +            disposable.set(signal.start(completed: {
++                self.networkJobs.remove(archiveId)
 +                self.queued.remove(archiveId)
 +                self.active.removeValue(forKey: archiveId)?.dispose()
 +                self.queue.justDispatch { self.startPending() }
@@ -19214,11 +19261,12 @@ index 0000000000000000000000000000000000000000..8ef23e672d911c9183c275953a886d1b
 +                return .complete()
 +            }
 +        }
-+        guard resource.size == Int64(byteCount),
++        guard !XGramBackgroundRequests.paused(), resource.size == Int64(byteCount),
 +              resource is CloudPhotoSizeMediaResource || resource is CloudDocumentMediaResource else {
 +            return .complete()
 +        }
 +        guard let fetch = mediaBox.fetchResource else { return .complete() }
++        self.networkJobs.insert(download.archiveId)
 +        let userLocation = MediaResourceUserLocation.peer(download.peerId)
 +        let parameters = MediaResourceFetchParameters(
 +            tag: TelegramMediaResourceFetchTag(statsCategory: .generic, userContentType: download.contentType),
@@ -19530,6 +19578,21 @@ index 0000000000000000000000000000000000000000..7775d106b94f86c18d4d3f07ae9d6d68
 +            throw XGramArchiveIssue.write
 +        }
 +        return ciphertext
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramBackgroundRequests.swift b/submodules/TelegramCore/Sources/Settings/XGramBackgroundRequests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee24da1b72283a0173e40065659f0f84361a0801
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramBackgroundRequests.swift
+@@ -0,0 +1,9 @@
++import Foundation
++
++/// Only automatic, optional network transfers owned by XGram. No Telegram
++/// synchronization, interactive download or local archive read goes through this.
++public enum XGramBackgroundRequests {
++    public static func paused(defaults: UserDefaults = .standard) -> Bool {
++        return XGramExperiments.enabled("A22", defaults: defaults)
 +    }
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramContactIndicator.swift b/submodules/TelegramCore/Sources/Settings/XGramContactIndicator.swift
@@ -20552,7 +20615,7 @@ index 0000000000000000000000000000000000000000..0a7a5b143d8d301918927e62e3e78ace
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..f0776626edd3fa45a9e71f139274354bf70c830a
+index 0000000000000000000000000000000000000000..68419697a81b413af7d244e9dda6eb5d889cf087
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 @@ -0,0 +1,1097 @@
@@ -21023,7 +21086,7 @@ index 0000000000000000000000000000000000000000..f0776626edd3fa45a9e71f139274354b
 +
 +    let archiveId = UUID()
 +    let media = (settings.saveAttachments ? mediaBox : nil).flatMap {
-+        xgramArchiveMedia(message, archiveId: archiveId, mediaBox: $0, canDownload: kind == .deleted && settings.downloadAttachments)
++        xgramArchiveMedia(message, archiveId: archiveId, mediaBox: $0, canDownload: kind == .deleted && settings.downloadAttachments && !XGramBackgroundRequests.paused())
 +    }
 +    guard media != nil || (!viewOnce && !message.text.isEmpty) else {
 +        return nil
@@ -23644,6 +23707,32 @@ index 0000000000000000000000000000000000000000..6a0d8180c854a9d6061d9ed4938599c2
 +        XCTAssertThrowsError(try buffer.consume(.resourceSizeUpdated(3)))
 +        XCTAssertThrowsError(try buffer.consume(.dataPart(resourceOffset: Int64.max, data: Data([1]), range: 0 ..< 1, complete: false)))
 +        XCTAssertThrowsError(try buffer.consume(.dataPart(resourceOffset: 0, data: Data([1]), range: 0 ..< 2, complete: false)))
++    }
++}
+diff --git a/submodules/TelegramCore/Tests/StateSync/XGramBackgroundRequestTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramBackgroundRequestTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..2718e54d74ff22986667f555e4d15313db6b976a
+--- /dev/null
++++ b/submodules/TelegramCore/Tests/StateSync/XGramBackgroundRequestTests.swift
+@@ -0,0 +1,20 @@
++import Foundation
++import XCTest
++@testable import TelegramCore
++
++final class XGramBackgroundRequestTests: XCTestCase {
++    func testPauseGateDoesNotOverwriteArchiveOrQuoteChoices() throws {
++        let suite = UUID().uuidString
++        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
++        defer { defaults.removePersistentDomain(forName: suite) }
++        defaults.set("XMR", forKey: "XGram.cryptoQuoteCoin")
++        XCTAssertFalse(XGramBackgroundRequests.paused(defaults: defaults))
++        defaults.set(true, forKey: "XGram.test.A22")
++        XCTAssertFalse(XGramBackgroundRequests.paused(defaults: defaults))
++        defaults.set(true, forKey: "XGram.test.master")
++        XCTAssertTrue(XGramBackgroundRequests.paused(defaults: defaults))
++        defaults.set(false, forKey: "XGram.test.master")
++        XCTAssertFalse(XGramBackgroundRequests.paused(defaults: defaults))
++        XCTAssertEqual(defaults.string(forKey: "XGram.cryptoQuoteCoin"), "XMR")
 +    }
 +}
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramGhostModeTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramGhostModeTests.swift
