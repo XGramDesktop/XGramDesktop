@@ -8849,10 +8849,10 @@ index 0000000000000000000000000000000000000000..36f47429dc132f7694ab7e2d9acf8cdd
 +            subprocess.run([executable], check=True, timeout=30)
 diff --git a/build-system/xgram/test_lab_media.py b/build-system/xgram/test_lab_media.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..251b678114d64f0fed583c4d09389cb59792b2e0
+index 0000000000000000000000000000000000000000..91f66ee02a9a224df16d8472d7b79e66eb6a69a8
 --- /dev/null
 +++ b/build-system/xgram/test_lab_media.py
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,119 @@
 +from pathlib import Path
 +import platform
 +import subprocess
@@ -8925,6 +8925,18 @@ index 0000000000000000000000000000000000000000..251b678114d64f0fed583c4d09389cb5
 +    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS Swift SDK")
 +    def test_a24_sticker_bounds(self):
 +        swift_test("LabStickerChecks", [CHAT / "XGramStickerPolicy.swift"])
++
++    def test_a10_gif_editors_confirm_before_dismissal(self):
++        chat = read(CHAT / "ChatControllerEditGif.swift")
++        self.assertIn("xgramConfirmMedia(.gif", chat)
++        self.assertIn("editor.xgramConfirmSend = confirmSend", chat)
++        self.assertIn("xgramConfirmSend: confirmSend", chat)
++        modern = read(ROOT / "submodules/TelegramUI/Components/ChatMediaEditorScreen/Sources/ChatMediaEditorScreen.swift")
++        self.assertLess(modern.index("if let confirm = self.controller?.xgramConfirmSend"), modern.index("controller.completion(result"))
++        legacy = read(ROOT / "submodules/LegacyComponents/Sources/TGPhotoVideoEditor.m")
++        self.assertIn("controller.xgramConfirmSend(perform)", legacy)
++        self.assertIn("sendItem(item, silentPosting, scheduleTime)", legacy)
++        self.assertIn("sendItem(item, false, 0)", legacy)
 +
 +    def test_a10_entry_points(self):
 +        controller = read(CHAT.parent / "ChatController.swift")
@@ -14292,6 +14304,119 @@ index abc94b0174163b46f0feece2dfd6098c3ee10cbf..2dd810abf24dbccf4c4849830734ccc5
                      
                      strongSelf.activateArea.frame = CGRect(origin: CGPoint(x: params.leftInset, y: 0.0), size: CGSize(width: params.width - params.leftInset - params.rightInset, height: layout.contentSize.height))
                      strongSelf.activateArea.accessibilityLabel = item.title
+diff --git a/submodules/LegacyComponents/PublicHeaders/LegacyComponents/TGModernGalleryController.h b/submodules/LegacyComponents/PublicHeaders/LegacyComponents/TGModernGalleryController.h
+index a0e87b7fe43902114babd03ebaabc2291ff66e13..779d361aa3305b15683873efeef39ce1b86fb0c7 100644
+--- a/submodules/LegacyComponents/PublicHeaders/LegacyComponents/TGModernGalleryController.h
++++ b/submodules/LegacyComponents/PublicHeaders/LegacyComponents/TGModernGalleryController.h
+@@ -23,6 +23,7 @@ typedef NS_ENUM(NSUInteger, TGModernGalleryScrollAnimationDirection) {
+ @property (nonatomic, assign) bool adjustsStatusBarVisibility;
+ @property (nonatomic, assign) bool hasFadeOutTransition;
+ @property (nonatomic, assign) bool previewMode;
++@property (nonatomic, copy) void (^xgramConfirmSend)(void (^send)(void));
+ 
+ @property (nonatomic, copy) UIView *(^transitionHost)(void);
+ @property (nonatomic, copy) void (^itemFocused)(id<TGModernGalleryItem>);
+diff --git a/submodules/LegacyComponents/Sources/TGPhotoVideoEditor.m b/submodules/LegacyComponents/Sources/TGPhotoVideoEditor.m
+index 4f8e428875da8db952c75d6b1adc3ab55ff79332..0d259debfcd53fe95c8187e1d46e4d79988aab02 100644
+--- a/submodules/LegacyComponents/Sources/TGPhotoVideoEditor.m
++++ b/submodules/LegacyComponents/Sources/TGPhotoVideoEditor.m
+@@ -218,23 +218,33 @@
+     {
+         return nil;
+     };
+-    model.interfaceView.donePressed = ^(TGMediaPickerGalleryItem *item)
++    void (^sendItem)(TGMediaPickerGalleryItem *, bool, int32_t) = ^(TGMediaPickerGalleryItem *item, bool silentPosting, int32_t scheduleTime)
+     {
+-        __strong TGModernGalleryController *strongController = weakGalleryController;
+-        if (strongController == nil)
++        TGModernGalleryController *controller = weakGalleryController;
++        if (controller == nil)
+             return;
+-        
+-        if ([item isKindOfClass:[TGMediaPickerGalleryVideoItem class]])
+-        {
+-            TGMediaPickerGalleryVideoItemView *itemView = (TGMediaPickerGalleryVideoItemView *)[strongController itemViewForItem:item];
+-            [itemView stop];
+-            [itemView setPlayButtonHidden:true animated:true];
+-        }
+-        
+-        if (completion != nil)
+-            completion(item.asset, editingContext, false, 0);
+-        
+-        [strongController dismissWhenReadyAnimated:true];
++        void (^perform)(void) = ^{
++            TGModernGalleryController *strongController = weakGalleryController;
++            if (strongController == nil)
++                return;
++            if ([item isKindOfClass:[TGMediaPickerGalleryVideoItem class]])
++            {
++                TGMediaPickerGalleryVideoItemView *itemView = (TGMediaPickerGalleryVideoItemView *)[strongController itemViewForItem:item];
++                [itemView stop];
++                [itemView setPlayButtonHidden:true animated:true];
++            }
++            if (completion != nil)
++                completion(item.asset, editingContext, silentPosting, scheduleTime);
++            [strongController dismissWhenReadyAnimated:true];
++        };
++        if (controller.xgramConfirmSend != nil)
++            controller.xgramConfirmSend(perform);
++        else
++            perform();
++    };
++    model.interfaceView.donePressed = ^(TGMediaPickerGalleryItem *item)
++    {
++        sendItem(item, false, 0);
+     };
+     model.interfaceView.doneLongPressed = ^(TGMediaPickerGalleryItem *item, UIView *sourceView)
+     {
+@@ -256,21 +266,7 @@
+         };
+         void (^complete)(bool, int32_t) = ^(bool silentPosting, int32_t scheduleTime)
+         {
+-            __strong TGModernGalleryController *strongController = weakGalleryController;
+-            if (strongController == nil)
+-                return;
+-            
+-            if ([item isKindOfClass:[TGMediaPickerGalleryVideoItem class]])
+-            {
+-                TGMediaPickerGalleryVideoItemView *itemView = (TGMediaPickerGalleryVideoItemView *)[strongController itemViewForItem:item];
+-                [itemView stop];
+-                [itemView setPlayButtonHidden:true animated:true];
+-            }
+-            
+-            if (completion != nil)
+-                completion(item.asset, editingContext, silentPosting, scheduleTime);
+-            
+-            [strongController dismissWhenReadyAnimated:true];
++            sendItem(item, silentPosting, scheduleTime);
+         };
+         sendController.send = ^{
+             complete(false, 0);
+diff --git a/submodules/LegacyMediaPickerUI/Sources/LegacyAttachmentMenu.swift b/submodules/LegacyMediaPickerUI/Sources/LegacyAttachmentMenu.swift
+index c791a193775090bd1314f95aeeb2546c7e3a3478..4988b093a1416538e265a67327da2f0dc254b2e9 100644
+--- a/submodules/LegacyMediaPickerUI/Sources/LegacyAttachmentMenu.swift
++++ b/submodules/LegacyMediaPickerUI/Sources/LegacyAttachmentMenu.swift
+@@ -169,6 +169,7 @@ public func legacyMediaEditor(
+     hasSchedule: Bool = false,
+     reminder: Bool = false,
+     presentSchedulePicker: @escaping (Bool, @escaping (Int32, Bool) -> Void) -> Void = { _, _ in },
++    xgramConfirmSend: ((@escaping () -> Void) -> Void)? = nil,
+     sendMessagesWithSignals: @escaping ([Any]?, Bool, Int32, Bool) -> Void,
+     present: @escaping (ViewController, Any?) -> Void
+ ) {
+@@ -270,6 +271,12 @@ public func legacyMediaEditor(
+             completion: completion,
+             dismissed: dismissed
+         )
++        if let xgramConfirmSend {
++            galleryController.xgramConfirmSend = { send in
++                let perform: (() -> Void)? = send
++                xgramConfirmSend { perform?() }
++            }
++        }
+         if initialIsCaptionAbove, let editableItem = galleryController.model?.items.first as? TGModernGalleryEditableItem {
+             // Read when the item gets focus, after the view loads, so the caption panel opens in this position.
+             editableItem.editingContext?.setCaptionAbove(true)
 diff --git a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift b/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
 index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..c189d6f19c56b8e5340f96804bdba1dda5de31cf 100644
 --- a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
@@ -26166,6 +26291,36 @@ index e8c7db4fa4e74d676e0f0ccc7fb68561731b44ac..12ecb4de1f645dcaaf1a89bbc1c06e10
                      headerPanels: component.headerPanels,
                      tabsNode: component.tabsNode,
                      tabsNodeIsSearch: component.tabsNodeIsSearch,
+diff --git a/submodules/TelegramUI/Components/ChatMediaEditorScreen/Sources/ChatMediaEditorScreen.swift b/submodules/TelegramUI/Components/ChatMediaEditorScreen/Sources/ChatMediaEditorScreen.swift
+index b107599a0e18bca539df6850da8d7bcca70db33c..2ac24633cdf7843317613bced28cd2b547b19149 100644
+--- a/submodules/TelegramUI/Components/ChatMediaEditorScreen/Sources/ChatMediaEditorScreen.swift
++++ b/submodules/TelegramUI/Components/ChatMediaEditorScreen/Sources/ChatMediaEditorScreen.swift
+@@ -960,6 +960,16 @@ public final class ChatMediaEditorScreen: ViewController, ChatMediaGalleryContro
+         }
+ 
+         func send(silentPosting: Bool, scheduleTime: Int32) {
++            if let confirm = self.controller?.xgramConfirmSend {
++                confirm { [weak self] in
++                    self?.sendConfirmed(silentPosting: silentPosting, scheduleTime: scheduleTime)
++                }
++            } else {
++                self.sendConfirmed(silentPosting: silentPosting, scheduleTime: scheduleTime)
++            }
++        }
++
++        private func sendConfirmed(silentPosting: Bool, scheduleTime: Int32) {
+             guard let controller = self.controller, !self.isSending, !controller.isDismissing, !self.isInvalidated else {
+                 return
+             }
+@@ -1070,6 +1080,8 @@ public final class ChatMediaEditorScreen: ViewController, ChatMediaGalleryContro
+     let completion: (ChatMediaEditorResult, Bool, Int32, Bool) -> Void
+ 
+     private var didAppear = false
++    /// Chat GIF edits may ask for approval before consuming the editor state.
++    public var xgramConfirmSend: ((@escaping () -> Void) -> Void)?
+     private(set) var isDismissing = false
+ 
+     var node: Node {
 diff --git a/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftItemComponent.swift b/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftItemComponent.swift
 index 6a4bec263ee529482ad058d825e128a41f7ab245..f62331829c2a94b0d7542943772fba301265f319 100644
 --- a/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftItemComponent.swift
@@ -31814,6 +31969,40 @@ index 6444271d57e366de89bc3974befc5873eccec2cc..8f25c167714cd8e5ab3c1c4a6e307a31
                          }
                          var replyToMessageId: MessageId?
                          if let threadId {
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerEditGif.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerEditGif.swift
+index 0023ecb3ad857f0af56923768f33e47215dda7eb..36fb195ed81036c77ba33caca9bd881da8b04587 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatControllerEditGif.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerEditGif.swift
+@@ -18,6 +18,11 @@ extension ChatControllerImpl {
+         let hasSilentPosting = peer.id != self.context.account.peerId
+         let hasSchedule = self.presentationInterfaceState.subject != .scheduledMessages && peer.id.namespace != Namespaces.Peer.SecretChat && self.presentationInterfaceState.sendPaidMessageStars == nil
+         let mode: LegacyMediaEditorMode = addCaption ? .caption : .default
++        let location = self.chatLocation
++        let confirmSend: (@escaping () -> Void) -> Void = { [weak self] send in
++            guard let self, self.chatLocation == location else { return }
++            self.xgramConfirmMedia(.gif, send: send)
++        }
+         if self.context.routesToChatMediaEditorV2(.animatedFileEditor), let initialTool = chatMediaEditorInitialTool(mode) {
+             presentChatMediaEditor(
+                 context: self.context,
+@@ -67,6 +72,9 @@ extension ChatControllerImpl {
+                     )
+                 },
+                 present: { [weak self] c, _ in
++                    if let editor = c as? ChatMediaEditorScreen {
++                        editor.xgramConfirmSend = confirmSend
++                    }
+                     c.navigationPresentation = .flatModal
+                     self?.push(c)
+                 }
+@@ -106,6 +114,7 @@ extension ChatControllerImpl {
+                     }
+                 })
+             },
++            xgramConfirmSend: confirmSend,
+             sendMessagesWithSignals: { [weak self] signals, silentPosting, scheduleTime, isCaptionAbove in
+                 guard let self else {
+                     return
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
 index bacb57f896e28794fef4e58b8f6855cb38784717..503ce3d6300ab1b7e53022e029ef1509bbecc2a8 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
@@ -31871,7 +32060,7 @@ index bacb57f896e28794fef4e58b8f6855cb38784717..503ce3d6300ab1b7e53022e029ef1509
                  }
              }
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift
-index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..85e69ba26c9175dd10992209f65bf126a4335168 100644
+index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..c16c614c8475555090a19a4da7d705482f789467 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift
 @@ -68,6 +68,7 @@ import AttachmentUI
@@ -31942,7 +32131,7 @@ index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..85e69ba26c9175dd10992209f65bf126
                                  }
                              }
                          }))
-@@ -709,9 +728,49 @@ extension ChatControllerImpl {
+@@ -709,9 +728,54 @@ extension ChatControllerImpl {
          viewOnce: Bool = false,
          messageEffect: ChatSendMessageEffect? = nil,
          postpone: Bool = false
@@ -31971,7 +32160,12 @@ index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..85e69ba26c9175dd10992209f65bf126
 +        }
 +        self.xgramConfirmMedia(kind) { [weak self, weak recorder] in
 +            guard let self, self.videoRecorderValue === recorder else { return }
-+            if kind == .voice && self.presentationInterfaceState.interfaceState.mediaDraftState != draft { return }
++            switch draft {
++            case .audio:
++                guard self.presentationInterfaceState.interfaceState.mediaDraftState == draft else { return }
++            case .video:
++                guard recorder != nil, case .video = self.presentationInterfaceState.interfaceState.mediaDraftState else { return }
++            }
 +            if viewOnce, let panel = self.chatDisplayNode.inputPanelNode as? ChatTextInputPanelNode {
 +                panel.viewOnce = false
 +            }
@@ -31993,7 +32187,7 @@ index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..85e69ba26c9175dd10992209f65bf126
          guard let recordedMediaPreview = self.presentationInterfaceState.interfaceState.mediaDraftState else {
              return
          }
-@@ -770,7 +829,7 @@ extension ChatControllerImpl {
+@@ -770,7 +834,7 @@ extension ChatControllerImpl {
              
              let messages: [EnqueueMessage] = [.message(text: "", attributes: attributes, inlineStickers: [:], mediaReference: .standalone(media: TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.LocalFile, id: Int64.random(in: Int64.min ... Int64.max)), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "audio/ogg", size: Int64(audio.fileSize), attributes: [.Audio(isVoice: true, duration: finalDuration, title: nil, performer: nil, waveform: waveformBuffer)], alternativeRepresentations: [])), threadId: self.chatLocation.threadId, replyToMessageId: self.presentationInterfaceState.interfaceState.replyMessageSubject?.subjectModel, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])]
              
