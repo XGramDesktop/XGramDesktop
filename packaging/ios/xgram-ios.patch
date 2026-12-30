@@ -7321,6 +7321,37 @@ index 0000000000000000000000000000000000000000..c5b6b66fbee8e41d70e9a2e945c1c974
 +        precondition(XGramArchiveIssue.format.canContinueSeparately)
 +    }
 +}
+diff --git a/build-system/xgram/LabChannelChecks.swift b/build-system/xgram/LabChannelChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..081465cc9d8c323b6958b67a1d4e835165e8d742
+--- /dev/null
++++ b/build-system/xgram/LabChannelChecks.swift
+@@ -0,0 +1,25 @@
++@main
++struct LabChannelChecks {
++    static func main() {
++        for mode in -1 ... 4 {
++            for mask in 0 ..< 32 {
++                let enabled = mask & 1 != 0
++                let broadcast = mask & 2 != 0
++                let member = mask & 4 != 0
++                let busy = mask & 8 != 0
++                let discussion = mask & 16 != 0
++                let button = XGramChannelButton.resolve(enabled: enabled, mode: mode, broadcast: broadcast, member: member, busy: busy, hasDiscussion: discussion)
++                if enabled && broadcast && member && !busy {
++                    switch mode {
++                    case 0: precondition(button == .notifications)
++                    case 1: precondition(button == (discussion ? .discussion : .notifications))
++                    case 2: precondition(button == .hide)
++                    default: precondition(button == .standard)
++                    }
++                } else {
++                    precondition(button == .standard)
++                }
++            }
++        }
++    }
++}
 diff --git a/build-system/xgram/LabMediaChecks.swift b/build-system/xgram/LabMediaChecks.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..877294171fd02e2d0710dfb72be2390c53cebbe6
@@ -8769,6 +8800,53 @@ index 0000000000000000000000000000000000000000..8e26e5c6f0170a82b620d52a9899cae0
 +        self.assertIn("creationDate", content)
 +        content = (ROOT / "submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift").read_text(encoding='utf-8')
 +        self.assertIn("XGramNumericSearch", content)
+diff --git a/build-system/xgram/test_lab_channel.py b/build-system/xgram/test_lab_channel.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..36f47429dc132f7694ab7e2d9acf8cdd75b38268
+--- /dev/null
++++ b/build-system/xgram/test_lab_channel.py
+@@ -0,0 +1,41 @@
++from pathlib import Path
++import platform
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2]
++CHAT = ROOT / "submodules/TelegramUI/Sources"
++PANEL = ROOT / "submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources"
++
++
++class ChannelActions(unittest.TestCase):
++    def test_a21_admin_shortcuts_revalidate_permissions(self):
++        menu = (CHAT / "ChatController.swift").read_text(encoding="utf-8")
++        self.assertIn("self.xgramChannelAdminActions()", menu)
++        actions = (CHAT / "Chat/ChatControllerXGramAdminActions.swift").read_text(encoding="utf-8")
++        for marker in ('XGramExperiments.enabled("A21.admin")', "case .member", "channel.flags.contains(.isCreator)",
++                       "channel.adminRights != nil", "makeChatRecentActionsController", "channelAdminsController(",
++                       "self.chatLocation == location", "self.xgramAdminChannel"):
++            self.assertIn(marker, actions)
++        self.assertGreaterEqual(actions.count("self.xgramAdminChannel"), 2)
++
++    def test_a21_only_overrides_subscriber_controls(self):
++        source = (PANEL / "ChatChannelSubscriberInputPanelNode.swift").read_text(encoding="utf-8")
++        for marker in ('XGramExperiments.enabled("A21.button")', 'XGramExperiments.prefix + "A21.mode"',
++                       "interfaceState.peerDiscussionId", "self.interfaceInteraction?.navigateToChat",
++                       "XGramExperiments.changed", "newsChannelBarAction(", "isNewsFeedEnabled("):
++            self.assertIn(marker, source)
++        self.assertLess(source.index("case .pinnedMessages"), source.index('XGramExperiments.enabled("A21.button")'))
++
++    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS Swift SDK")
++    def test_a21_channel_button_policy(self):
++        with tempfile.TemporaryDirectory() as output:
++            executable = Path(output) / "LabChannelChecks"
++            subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-warnings-as-errors",
++                            "-target", f"{platform.machine()}-apple-macosx13.0",
++                            PANEL / "XGramChannelButton.swift", ROOT / "build-system/xgram/LabChannelChecks.swift", "-o", executable],
++                           cwd=ROOT, check=True, timeout=120)
++            subprocess.run([executable], check=True, timeout=30)
 diff --git a/build-system/xgram/test_lab_media.py b/build-system/xgram/test_lab_media.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..251b678114d64f0fed583c4d09389cb59792b2e0
@@ -16787,10 +16865,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..fa19446b6ea4c548cd7d60078b5e61860b6b8f5c
+index 0000000000000000000000000000000000000000..e9cf76dde9bbe21edcdea5576f7461a2c807aca8
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,80 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -16814,6 +16892,8 @@ index 0000000000000000000000000000000000000000..fa19446b6ea4c548cd7d60078b5e6186
 +            .init("B11", "Показывать «Вы в контактах» в списке и поиске", "Show when someone has you in contacts", "взаимный mutual"),
 +            .init("B12", "Формат ID и даты групп", "ID format and group dates", "бот регистрация профиль API Bot"),
 +            .init("A15", "Поиск по числовому ID", "Search by numeric ID", "id: поиск чатов"),
++            .init("A21.admin", "Быстрые действия администратора", "Admin shortcuts"),
++            .init("A21.button", "Настроить нижнюю кнопку канала", "Customize channel button"),
 +        ]),
 +        ("Сообщения", "Messages", [
 +            .init("B05", "Быстрые ответы при удержании скрепки", "Quick replies on attachment hold", "шаблоны поиск replies"),
@@ -17560,10 +17640,10 @@ index 0000000000000000000000000000000000000000..d907ab2311f655591f826695e07ca0ba
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..ce09db46b9fab598321f5348ccf4493dccd7b0d8
+index 0000000000000000000000000000000000000000..b39fa5e012f289fbeaeb2c4e922bc4bde1884722
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,782 @@
+@@ -0,0 +1,823 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -17612,6 +17692,8 @@ index 0000000000000000000000000000000000000000..ce09db46b9fab598321f5348ccf4493d
 +    case flag(String)
 +    case lab
 +    case quickSlot(Int)
++    case choose(String, String, [Int], [String], Int)
++    case chooseValue(Int)
 +    case subtool(String)
 +    case privacy
 +    case ghostMaster
@@ -17847,9 +17929,20 @@ index 0000000000000000000000000000000000000000..ce09db46b9fab598321f5348ccf4493d
 +            let id = Int32(1000 + i * 100)
 +            lab.append(XGramSettingsEntry(section: id, stableId: id, title: category, content: .header, command: nil))
 +            for (j, option) in group.2.enumerated() {
-+                let key = id + Int32(j + 1)
++                let key = id + Int32(2 * j + 1)
 +                terms[key] = [option.key, option.en, option.ru, option.terms, group.0, group.1].joined(separator: " ")
 +                lab.append(XGramSettingsEntry(section: id, stableId: key, title: russian ? option.ru : option.en, content: .toggle(XGramExperiments.enabled(option.key)), command: .flag(option.key)))
++                guard XGramExperiments.enabled(option.key) else { continue }
++                func addChoice(_ title: String, _ setting: String, _ values: [Int], _ labels: [String]?, _ fallback: Int) {
++                    let names = labels ?? values.map { String($0) }
++                    let current = UserDefaults.standard.object(forKey: XGramExperiments.prefix + setting) as? Int ?? fallback
++                    let selected = values.firstIndex(of: current) ?? values.firstIndex(of: fallback) ?? 0
++                    lab.append(XGramSettingsEntry(section: id, stableId: key + 1, title: title, content: .disclosure(label: names[selected]), command: .choose(title, setting, values, names, fallback)))
++                }
++                switch option.key {
++                case "A21.button": addChoice(russian ? "Действие в каналах" : "Channel action", "A21.mode", [0, 1, 2], russian ? ["Уведомления", "Обсуждение", "Скрыть"] : ["Notifications", "Discussion", "Hide"], 0)
++                default: break // XGram choices
++                }
 +            }
 +        }
 +        let orderKeys = ["reply", "copy", "forward", "edit", "pin", "select", "delete"]
@@ -17967,6 +18060,10 @@ index 0000000000000000000000000000000000000000..ce09db46b9fab598321f5348ccf4493d
 +        case let .subtool(name):
 +            controller.view.endEditing(true)
 +            controller.push(xgramToolsSettingsController(context: context, focus: name))
++        case let .choose(title, key, values, labels, fallback):
++            controller.push(xgramValueController(context: context, title: title, key: key, values: values, labels: labels, fallback: fallback, refresh: refresh))
++        case .chooseValue:
++            break
 +        case let .quickSlot(slot):
 +            let strings = context.sharedContext.currentPresentationData.with { $0.strings }
 +            let ru = strings.baseLanguageCode.hasPrefix("ru")
@@ -18345,6 +18442,30 @@ index 0000000000000000000000000000000000000000..ce09db46b9fab598321f5348ccf4493d
 +    let result = ItemListController(context: context, state: state)
 +    owner = result
 +    return result
++}
++
++private func xgramValueController(context: AccountContext, title: String, key: String, values: [Int], labels: [String], fallback: Int, refresh: @escaping () -> Void) -> ViewController {
++    let selected = UserDefaults.standard.object(forKey: XGramExperiments.prefix + key) as? Int ?? fallback
++    var close: (() -> Void)?
++    let select: (XGramSettingsCommand, Bool?) -> Void = { command, _ in
++        if case let .chooseValue(index) = command, values.indices.contains(index) {
++            UserDefaults.standard.set(values[index], forKey: XGramExperiments.prefix + key)
++            NotificationCenter.default.post(name: XGramExperiments.changed, object: key)
++            refresh()
++            close?()
++        }
++    }
++    let state = context.sharedContext.presentationData |> map { presentation -> (ItemListControllerState, (ItemListNodeState, Any)) in
++        let data = ItemListPresentationData(presentation)
++        let rows = values.enumerated().map { index, value in
++            XGramSettingsEntry(section: 0, stableId: Int32(index), title: labels[index], content: .disclosure(label: selected == value ? "✓" : nil), command: .chooseValue(index))
++        }
++        let controller = ItemListControllerState(presentationData: data, title: .text(title), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back))
++        return (controller, (ItemListNodeState(presentationData: data, entries: rows, style: .blocks, animateChanges: false), select))
++    }
++    let controller = ItemListController(context: context, state: state)
++    close = { [weak controller] in controller?.dismiss() }
++    return controller
 +}
 diff --git a/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift b/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift
 index 7afc4185b67efb30d41ef8af83eb9a14e7978b69..8ced1334a6982efc4324e20ade3ceef480f9a254 100644
@@ -24147,6 +24268,124 @@ index ed6f44029fc61e8be82e53fc961b46a274e389ac..91233437031cc7ec861573ac32e194eb
          "//submodules/ContactsHelper",
          "//submodules/TelegramUI/Components/GlassBackgroundComponent",
          "//submodules/TelegramUI/Components/LiquidGlassShapes",
+diff --git a/submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources/ChatChannelSubscriberInputPanelNode.swift b/submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources/ChatChannelSubscriberInputPanelNode.swift
+index 38746772bfadfc315295cbaaedfeb65e3424a2c2..f0fe35b64f3c7497f125bb26fdbdc33fe06a2296 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources/ChatChannelSubscriberInputPanelNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources/ChatChannelSubscriberInputPanelNode.swift
+@@ -32,6 +32,8 @@ private enum SubscriberAction: Equatable, Hashable {
+     case kicked
+     case muteNotifications
+     case unmuteNotifications
++    case xgramDiscussion
++    case xgramHidden
+     case unpinMessages(Int)
+     case hidePinnedMessages
+     case openChannel
+@@ -52,6 +54,11 @@ private func titleAndColorForAction(_ action: SubscriberAction, theme: Presentat
+             return (strings.Group_ApplyToJoin, theme.chat.inputPanel.panelControlAccentColor)
+         case .kicked:
+             return (strings.Channel_JoinChannel, theme.chat.inputPanel.panelControlDisabledColor)
++        case .xgramDiscussion:
++            let code = strings.baseLanguageCode
++            return (code == "ru" || code.hasPrefix("ru-") ? "Обсуждение" : "Discussion", theme.chat.inputPanel.panelControlAccentColor)
++        case .xgramHidden:
++            return ("", theme.chat.inputPanel.panelControlAccentColor)
+         case .muteNotifications:
+             return (strings.Conversation_Mute, theme.chat.inputPanel.panelControlAccentColor)
+         case .unmuteNotifications:
+@@ -127,6 +134,22 @@ private func actionForPeer(context: AccountContext, peer: EnginePeer, interfaceS
+             if case .broadcast = channel.info {
+                 isBroadcast = true
+             }
++            if case .peer = interfaceState.chatLocation, !interfaceState.isNotAccessible {
++                let button = XGramChannelButton.resolve(
++                    enabled: XGramExperiments.enabled("A21.button"),
++                    mode: UserDefaults.standard.integer(forKey: XGramExperiments.prefix + "A21.mode"),
++                    broadcast: isBroadcast,
++                    member: participation == .member,
++                    busy: isJoining || !pending.acceptsTap || pending.isRemovingFromChats || pending.isRemovingFromNews || pending.muted != nil,
++                    hasDiscussion: interfaceState.peerDiscussionId != nil
++                )
++                switch button {
++                case .standard: break
++                case .discussion: return .xgramDiscussion
++                case .notifications: return isMuted ? .unmuteNotifications : .muteNotifications
++                case .hide: return .xgramHidden
++                }
++            }
+             // Before the participation switch below: a light join (in_news, not joined) shows the News states.
+             switch newsChannelBarAction(isBroadcast: isBroadcast, isInNews: channel.flags.contains(.isInNews), participation: participation, isMuted: isMuted, featureEnabled: isNewsFeedEnabled(appConfiguration: context.currentAppConfiguration.with { $0 }, isPremium: context.isPremium), pending: pending) {
+             case .addToNews:
+@@ -223,6 +246,7 @@ public final class ChatChannelSubscriberInputPanelNode: ChatInputPanelNode {
+     private let suggestedPostButtonIconView: UIImageView*/
+     
+     private var action: SubscriberAction?
++    private var xgramObserver: NSObjectProtocol?
+     
+     private let actionDisposable = MetaDisposable()
+     private let badgeDisposable = MetaDisposable()
+@@ -274,9 +298,13 @@ public final class ChatChannelSubscriberInputPanelNode: ChatInputPanelNode {
+         super.init()
+         
+         self.view.addSubview(self.panelContainer)
++        self.xgramObserver = NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: .main) { [weak self] _ in
++            self?.relayoutPanel()
++        }
+     }
+     
+     deinit {
++        if let xgramObserver { NotificationCenter.default.removeObserver(xgramObserver) }
+         // The chat closed or the bar was replaced during the Undo window: the leave goes now, and its toast with it.
+         self.pendingRemoval?.commit()
+         self.barToast?.dismiss()
+@@ -395,6 +423,12 @@ public final class ChatChannelSubscriberInputPanelNode: ChatInputPanelNode {
+             self.openIslandMenu()
+         case .kicked:
+             break
++        case .xgramHidden:
++            break
++        case .xgramDiscussion:
++            if XGramExperiments.enabled("A21.button"), let id = presentationInterfaceState.peerDiscussionId {
++                self.interfaceInteraction?.navigateToChat(id)
++            }
+         case .muteNotifications, .unmuteNotifications:
+             if let context = self.context, let presentationInterfaceState = self.presentationInterfaceState, let peer = presentationInterfaceState.renderedPeer?.peer {
+                 self.actionDisposable.set(context.engine.peers.togglePeerMuted(peerId: peer.id, threadId: nil).startStrict())
+@@ -899,7 +933,9 @@ public final class ChatChannelSubscriberInputPanelNode: ChatInputPanelNode {
+             default:
+                 break
+             }
+-            centerAction = (title, isAccent)
++            if action != .xgramHidden {
++                centerAction = (title, isAccent)
++            }
+         }
+         
+         let islandContent: NewsChannelIslandView.Content?
+diff --git a/submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources/XGramChannelButton.swift b/submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources/XGramChannelButton.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6f5300d509c6042510d20e99e5b788c3dd9dad6
+--- /dev/null
++++ b/submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources/XGramChannelButton.swift
+@@ -0,0 +1,18 @@
++enum XGramChannelButton: Equatable {
++    case standard
++    case hide
++    case discussion
++    case notifications
++
++    /// A native pending join or News operation keeps its current button through settlement.
++    static func resolve(enabled: Bool, mode: Int, broadcast: Bool, member: Bool, busy: Bool, hasDiscussion: Bool) -> XGramChannelButton {
++        guard enabled, broadcast, member, !busy else { return .standard }
++        switch mode {
++        case 0: return .notifications
++        case 1: return hasDiscussion ? .discussion : .notifications
++        case 2: return .hide
++        case 3: return .standard // Telegram's News bar checks server and account availability.
++        default: return .standard
++        }
++    }
++}
 diff --git a/submodules/TelegramUI/Components/Chat/ChatEmptyNode/BUILD b/submodules/TelegramUI/Components/Chat/ChatEmptyNode/BUILD
 index cb03992e8051841f80bba4e5b3c5cf1f3700c041..56ce080878724818e9b6d8a4446f74ff838d2391 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatEmptyNode/BUILD
@@ -31819,6 +32058,58 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..cedc56df96ae147b9645902f4f8bcb4b
                  let controller = makeContextController(presentationData: self.presentationData, source: source, items: .single(actions), recognizer: recognizer, gesture: gesture, disableScreenshots: isSecret, hideReactionPanelTail: hideReactionPanelTail)
                  controller.dismissed = { [weak self] in
                      self?.canReadHistory.set(true)
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramAdminActions.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramAdminActions.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ecabd60e428a1b5b31a1e63a39c553c97dc6939
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramAdminActions.swift
+@@ -0,0 +1,46 @@
++import AccountContext
++import ChatPresentationInterfaceState
++import ContextUI
++import Display
++import PeerInfoUI
++import TelegramCore
++import TelegramPresentationData
++import UIKit
++
++extension ChatControllerImpl {
++    private var xgramAdminChannel: TelegramChannel? {
++        let state = self.presentationInterfaceState
++        guard XGramExperiments.enabled("A21.admin"), !state.isNotAccessible,
++              let channel = state.renderedPeer?.peer as? TelegramChannel,
++              self.chatLocation.peerId == channel.id, !channel.isMonoForum,
++              case .member = channel.participationStatus,
++              channel.flags.contains(.isCreator) || channel.adminRights != nil else { return nil }
++        return channel
++    }
++
++    func xgramChannelAdminActions() -> [ContextMenuItem] {
++        guard let channel = self.xgramAdminChannel else { return [] }
++        let location = self.chatLocation
++        let russian = self.xgramMessageActionsUseRussian
++        let channelId = channel.id
++        func item(_ title: String, icon: String, open: @escaping (ChatControllerImpl, TelegramChannel) -> Void) -> ContextMenuItem {
++            return .action(ContextMenuActionItem(text: title, icon: { theme in
++                return UIImage(systemName: icon)?.withTintColor(theme.contextMenu.primaryColor, renderingMode: .alwaysOriginal)
++            }, action: { [weak self] menu, _ in
++                menu?.dismiss(completion: { [weak self] in
++                    guard let self, self.chatLocation == location,
++                          let current = self.xgramAdminChannel, current.id == channelId else { return }
++                    open(self, current)
++                })
++            }))
++        }
++        return [
++            item(russian ? "Недавние действия" : "Recent Actions", icon: "clock.arrow.circlepath") { chat, current in
++                chat.push(chat.context.sharedContext.makeChatRecentActionsController(context: chat.context, peer: EnginePeer(current), adminPeerId: nil, starsState: nil))
++            },
++            item(russian ? "Администраторы" : "Administrators", icon: "person.2") { chat, current in
++                chat.push(channelAdminsController(context: chat.context, updatedPresentationData: chat.updatedPresentationData, peerId: current.id))
++            }
++        ]
++    }
++}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..9317043aed821bfa0baf27117de5c726d0d77b02
@@ -36168,7 +36459,7 @@ index 0000000000000000000000000000000000000000..fb2fe70283cd15b69a6903c059ea62de
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
-index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1bbfb1ea1a 100644
+index 51ea8df48173b5d055124954a6daafd2b450f026..4827f272802ef18c37c33b9d00a6ce0d8e28b4ca 100644
 --- a/submodules/TelegramUI/Sources/ChatController.swift
 +++ b/submodules/TelegramUI/Sources/ChatController.swift
 @@ -293,6 +293,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
@@ -36287,13 +36578,16 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1b
          controllerInteraction.feedMentionTapped = { [weak self] messageId in
              self?.chatDisplayNode.historyNode.beginFeedVisitAction(.openLink(.inApp), messageId: messageId)
          }
-@@ -6417,7 +6454,25 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6417,7 +6454,28 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                      source = .reference(ChatControllerContextReferenceContentSource(controller: strongSelf, sourceView: node.view, insets: .zero))
                  }
                  
 -                let contextController = makeContextController(presentationData: strongSelf.presentationData, source: source, items: items |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
 +                let menuItems = items |> map { [weak self] actions -> ContextController.Items in
 +                    var actions = actions
++                    if let self {
++                        actions.append(contentsOf: self.xgramChannelAdminActions())
++                    }
 +                    if let self, let peerId = self.chatLocation.peerId,
 +                       peerId.namespace != Namespaces.Peer.SecretChat, !peerId.isVerificationCodes, !peerId.isTelegramNotifications,
 +                       !self.presentationInterfaceState.copyProtectionEnabled, !self.presentationInterfaceState.myCopyProtectionEnabled {
@@ -36314,7 +36608,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1b
                  contextController.dismissed = { [weak self] in
                      self?.canReadHistory.set(true)
                  }
-@@ -6900,6 +6955,12 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6900,6 +6958,12 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          })
          
          self.networkStateDisposable = (context.account.networkState |> deliverOnMainQueue).startStrict(next: { [weak self] state in
@@ -36327,7 +36621,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1b
              if let strongSelf = self, case .standard(.default) = strongSelf.presentationInterfaceState.mode {
                  strongSelf.chatTitleView?.updateNetworkState(networkState: state, transition: .spring(duration: 0.4))
              }
-@@ -6993,6 +7054,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6993,6 +7057,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          self.editMessageErrorsDisposable.dispose()
          self.enqueueMediaMessageDisposable.dispose()
          self.resolvePeerByNameDisposable?.dispose()
@@ -36335,7 +36629,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1b
          self.shareStatusDisposable?.dispose()
          self.clearCacheDisposable?.dispose()
          self.bankCardDisposable?.dispose()
-@@ -8965,9 +9027,64 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -8965,9 +9030,64 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          self.present(tooltipScreen, in: .current)
      }
              
@@ -36402,7 +36696,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1b
      }
      
      @discardableResult func dismissAllUndoControllers() -> UndoOverlayController? {
-@@ -9201,7 +9318,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9201,7 +9321,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          return .single(false)
      }
      
@@ -36411,7 +36705,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1b
          if case let .customChatContents(customChatContents) = self.subject {
              customChatContents.enqueueMessages(messages: messages)
              return
-@@ -9241,7 +9358,17 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9241,7 +9361,17 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
              if commit || !isScheduledMessages {
                  self.commitPurposefulAction()
                  
@@ -36430,7 +36724,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1b
                  |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
                      if let strongSelf = self, strongSelf.presentationInterfaceState.subject != .scheduledMessages {
                          strongSelf.chatDisplayNode.historyNode.scrollToEndOfHistory()
-@@ -9252,6 +9379,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9252,6 +9382,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                  
                  self.updateChatPresentationInterfaceState(interactive: true, { $0.updatedShowCommands(false) })
                  
@@ -36440,7 +36734,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1b
                  if !isScheduledMessages && shouldOpenScheduledMessages {
                      if let layoutActionOnViewTransitionAction = self.layoutActionOnViewTransitionAction {
                          self.layoutActionOnViewTransitionAction = nil
-@@ -9355,7 +9485,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9355,7 +9488,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                  
                  var skipAddingTransitions = false
                  
@@ -36449,7 +36743,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1b
                      skipAddingTransitions = true
                  }
                  if !animateTransition {
-@@ -9422,7 +9552,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9422,7 +9555,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                      mappedMessages.append(message)
                  }
                  
@@ -36460,7 +36754,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1b
                  let replyMessageSubject = replyToSubject ?? strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject
                  
                  var targetThreadId: Int64?
-@@ -9557,7 +9689,18 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9557,7 +9692,18 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }))
      }
  
@@ -36480,7 +36774,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..c0a7771d49058aa103f640924fee3f1b
          if !canSendMessagesToChat(self.presentationInterfaceState) {
              return
          }
-@@ -9608,13 +9751,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9608,13 +9754,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }
          
          if let scheduleTime {
