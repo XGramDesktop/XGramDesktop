@@ -7444,6 +7444,35 @@ index 0000000000000000000000000000000000000000..c7bac1a63067fab48eae80b00ca68e39
 +        precondition(result.tracks(withMediaType: .audio).isEmpty != expectAudio)
 +    }
 +}
+diff --git a/build-system/xgram/LabStickerChecks.swift b/build-system/xgram/LabStickerChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..993b62fead6b20aa5dea2eb436e0353970a57060
+--- /dev/null
++++ b/build-system/xgram/LabStickerChecks.swift
+@@ -0,0 +1,23 @@
++import Foundation
++
++@main
++struct LabStickerChecks {
++    static func main() {
++        precondition(!XGramStickerPolicy.isValid(bytes: 0))
++        precondition(!XGramStickerPolicy.isValid(bytes: 300 * 1024))
++        precondition(XGramStickerPolicy.isValid(bytes: 300 * 1024 - 1))
++        precondition(XGramStickerPolicy.size(for: .zero, bound: 512) == nil)
++        precondition(XGramStickerPolicy.size(for: CGSize(width: CGFloat.nan, height: 20), bound: 512) == nil)
++        for limit: CGFloat in [512, 320] {
++            for width: CGFloat in [1, 200, 4096, 16600] {
++                for height: CGFloat in [1, 400, 4096, 22790] {
++                    let scaled = XGramStickerPolicy.size(for: CGSize(width: width, height: height), bound: limit)!
++                    precondition(scaled.width >= 1 && scaled.height >= 1)
++                    precondition(max(scaled.width, scaled.height) == limit)
++                    precondition(abs(scaled.width - width * limit / max(width, height)) < 1)
++                    precondition(abs(scaled.height - height * limit / max(width, height)) < 1)
++                }
++            }
++        }
++    }
++}
 diff --git a/build-system/xgram/altstore.bazelrc b/build-system/xgram/altstore.bazelrc
 new file mode 100644
 index 0000000000000000000000000000000000000000..f79d0fa96b169329beecc9e3ee1d7c8d5099a347
@@ -8641,10 +8670,10 @@ index 0000000000000000000000000000000000000000..8e26e5c6f0170a82b620d52a9899cae0
 +        self.assertIn("XGramNumericSearch", content)
 diff --git a/build-system/xgram/test_lab_media.py b/build-system/xgram/test_lab_media.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a296e8ff111566dfec06048269c891c9ef8913b3
+index 0000000000000000000000000000000000000000..251b678114d64f0fed583c4d09389cb59792b2e0
 --- /dev/null
 +++ b/build-system/xgram/test_lab_media.py
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,107 @@
 +from pathlib import Path
 +import platform
 +import subprocess
@@ -8700,6 +8729,23 @@ index 0000000000000000000000000000000000000000..a296e8ff111566dfec06048269c891c9
 +        self.assertIn("cancelImageRequest", base)
 +        self.assertIn("cancelWork()", base)
 +        self.assertIn("XGramExperiments.enabled(self.confirmationKey)", base)
++
++    def test_a24_static_sticker_and_verified_pack(self):
++        attachment = read(CHAT.parent / "ChatControllerOpenAttachmentMenu.swift")
++        self.assertIn("xgramSingleAssetActions[.image]", attachment)
++        sticker = read(CHAT / "XGramStickerController.swift")
++        for value in ("WebP.convert(toWebP:", "XGramStickerPolicy.isValid", ".ImageSize(", ".Sticker(", '"image/webp"'):
++            self.assertIn(value, sticker)
++        pack = read(ROOT / "submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift")
++        block = pack.split('if XGramExperiments.enabled("A24")')[1].split('if let (info, packItems')[0]
++        self.assertIn("info.flags.contains(.isCreator)", block)
++        self.assertIn("UIPasteboard.general.string = packId", block)
++        self.assertNotIn("accessHash", block)
++        self.assertNotIn(">>", block)
++
++    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS Swift SDK")
++    def test_a24_sticker_bounds(self):
++        swift_test("LabStickerChecks", [CHAT / "XGramStickerPolicy.swift"])
 +
 +    def test_a10_entry_points(self):
 +        controller = read(CHAT.parent / "ChatController.swift")
@@ -16416,10 +16462,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d9f12488d033898d173b3ef75d507fe15203fee1
+index 0000000000000000000000000000000000000000..64ec36890547e0ca5a50886e1584006abd1307a1
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,72 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -16472,6 +16518,7 @@ index 0000000000000000000000000000000000000000..d9f12488d033898d173b3ef75d507fe1
 +            .init("A10.voice", "Подтверждать голосовые", "Confirm voice messages"),
 +            .init("A10.round", "Подтверждать видеосообщения", "Confirm round videos"),
 +            .init("A02", "Видео из галереи в кружочек", "Send video as a round message"),
++            .init("A24", "Фото в стикер и данные набора", "Photo to sticker and pack details"),
 +        ]),
 +        ("Музыка", "Music", [
 +        ]),
@@ -17968,6 +18015,35 @@ index 0000000000000000000000000000000000000000..ce09db46b9fab598321f5348ccf4493d
 +    owner = result
 +    return result
 +}
+diff --git a/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift b/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift
+index 7afc4185b67efb30d41ef8af83eb9a14e7978b69..8ced1334a6982efc4324e20ade3ceef480f9a254 100644
+--- a/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift
++++ b/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift
+@@ -1172,6 +1172,24 @@ private final class StickerPackContainer: ASDisplayNode {
+             }
+         })))
+         
++        if XGramExperiments.enabled("A24"), self.currentStickerPacks.count <= 1,
++           let info = self.currentStickerPacks.first?.0 ?? self.currentStickerPack?.0 {
++            let code = strings.baseLanguageCode
++            let russian = code == "ru" || code.hasPrefix("ru-")
++            let packId = String(info.id.id)
++            // Telegram's creator flag identifies this account. The set id does not identify any other user.
++            let creator = info.flags.contains(.isCreator) ? (russian ? " · Вы создатель" : " · Created by you") : ""
++            items.append(.action(ContextMenuActionItem(text: russian ? "Скопировать ID набора" : "Copy Pack ID", textLayout: .secondLineWithValue(packId + creator), icon: { theme in
++                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Copy"), color: theme.contextMenu.primaryColor)
++            }, action: { [weak self] _, dismiss in
++                dismiss(.default)
++                guard let self, XGramExperiments.enabled("A24") else { return }
++                UIPasteboard.general.string = packId
++                let message = russian ? "ID набора скопирован" : "Pack ID copied"
++                self.controller?.present(UndoOverlayController(presentationData: self.presentationData, content: .linkCopied(title: nil, text: message), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), in: .window(.root))
++            })))
++        }
++
+         if let (info, packItems, _) = self.currentStickerPack, info.flags.contains(.isCreator) && !info.flags.contains(.isEmoji) {
+             items.append(.separator)
+             if packItems.count > 0 {
 diff --git a/submodules/TelegramCore/Sources/Account/Account.swift b/submodules/TelegramCore/Sources/Account/Account.swift
 index c3f81b5f19b20ffe6708967d57b2a287e2c988da..0b2f4a68ed23c4f118035922f7d488fa343a2e6d 100644
 --- a/submodules/TelegramCore/Sources/Account/Account.swift
@@ -34705,6 +34781,138 @@ index 0000000000000000000000000000000000000000..8badf5fb185a2d52238335b42e3cbda5
 +        }
 +    }
 +}
+diff --git a/submodules/TelegramUI/Sources/Chat/XGramStickerController.swift b/submodules/TelegramUI/Sources/Chat/XGramStickerController.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb47452f23d200e4d401a5c282584a76a36b21ee
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/XGramStickerController.swift
+@@ -0,0 +1,107 @@
++import AccountContext
++import Foundation
++import MediaPickerUI
++import Photos
++import TelegramCore
++import TelegramPresentationData
++import UIKit
++import WebPBinding
++
++extension ChatControllerImpl {
++    func xgramStickerAction(asset: PHAsset, location: ChatLocation, sent: @escaping () -> Void) -> MediaPickerScreenImpl.SingleAssetAction? {
++        guard asset.mediaType == .image, self.xgramCanSendLocalMedia(.sticker, to: location) else { return nil }
++        return (XGramLocalMedia.sticker.title(russian: self.xgramMessageActionsUseRussian), "face.smiling", { [weak self] in
++            guard let self else { return }
++            let editor = XGramStickerController(asset: asset, context: self.context, theme: self.presentationData.theme, russian: self.xgramMessageActionsUseRussian)
++            self.xgramPresentLocalMedia(editor, location: location, sent: sent)
++        })
++    }
++}
++
++private final class XGramStickerController: XGramLocalMediaController {
++    private let asset: PHAsset
++    private var prepared: XGramPreparedLocalMedia?
++
++    init(asset: PHAsset, context: AccountContext, theme: PresentationTheme, russian: Bool) {
++        self.asset = asset
++        super.init(kind: .sticker, context: context, theme: theme, russian: russian)
++    }
++
++    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
++
++    override func loadMedia() {
++        let options = PHImageRequestOptions()
++        options.deliveryMode = .highQualityFormat
++        options.resizeMode = .exact
++        options.isNetworkAccessAllowed = true
++        let generation = self.generation
++        self.requestId = PHImageManager.default().requestImage(for: self.asset, targetSize: CGSize(width: 512, height: 512), contentMode: .aspectFit, options: options) { [weak self] image, info in
++            if info?[PHImageResultIsDegradedKey] as? Bool == true { return }
++            DispatchQueue.global(qos: .userInitiated).async {
++                guard XGramExperiments.enabled("A24") else { return }
++                let sticker = image.flatMap(xgramPrepareSticker)
++                DispatchQueue.main.async {
++                    guard let self, self.accepts(generation), self.prepared == nil else { return }
++                    guard let sticker, let rendered = WebP.convert(fromWebP: sticker.data) else {
++                        self.failedToLoad()
++                        return
++                    }
++                    self.prepared = sticker
++                    let imageView = UIImageView(image: rendered)
++                    imageView.contentMode = .scaleAspectFit
++                    imageView.heightAnchor.constraint(equalToConstant: 260).isActive = true
++                    imageView.isAccessibilityElement = true
++                    imageView.accessibilityLabel = self.russian ? "Предпросмотр стикера" : "Sticker preview"
++                    self.content.addArrangedSubview(imageView)
++                    let label = UILabel()
++                    label.textAlignment = .center
++                    label.numberOfLines = 0
++                    label.font = .preferredFont(forTextStyle: .body)
++                    label.adjustsFontForContentSizeCategory = true
++                    label.textColor = self.theme.list.itemPrimaryTextColor
++                    label.text = self.russian ? "Статичный стикер" : "Static sticker"
++                    self.content.addArrangedSubview(label)
++                    self.ready()
++                }
++            }
++        }
++    }
++
++    override func prepare() {
++        guard let prepared = self.prepared else {
++            self.failedToPrepare()
++            return
++        }
++        self.store(prepared)
++    }
++}
++
++private func xgramPrepareSticker(_ image: UIImage) -> XGramPreparedLocalMedia? {
++    guard let size = XGramStickerPolicy.size(for: image.size, bound: 512),
++          let small = XGramStickerPolicy.size(for: image.size, bound: 320) else { return nil }
++    func render(size: CGSize) -> UIImage {
++        let format = UIGraphicsImageRendererFormat()
++        format.scale = 1.0
++        format.opaque = false
++        format.preferredRange = .standard
++        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
++            image.draw(in: CGRect(origin: .zero, size: size))
++        }
++    }
++    let full = render(size: size)
++    for quality: CGFloat in [94, 85, 72, 55, 35] {
++        guard XGramExperiments.enabled("A24") else { return nil }
++        if let data = try? WebP.convert(toWebP: full, quality: quality), XGramStickerPolicy.isValid(bytes: data.count) {
++            var preview: (data: Data, dimensions: PixelDimensions)?
++            if let thumb = try? WebP.convert(toWebP: render(size: small), quality: 80.0) {
++                preview = (thumb, PixelDimensions(width: Int32(small.width), height: Int32(small.height)))
++            }
++            return XGramPreparedLocalMedia(data: data, mimeType: "image/webp", attributes: [
++                .FileName(fileName: "sticker.webp"),
++                .Sticker(displayText: "", packReference: nil, maskData: nil),
++                .ImageSize(size: PixelDimensions(width: Int32(size.width), height: Int32(size.height)))
++            ], preview: preview, silent: nil)
++        }
++    }
++    return nil
++}
+diff --git a/submodules/TelegramUI/Sources/Chat/XGramStickerPolicy.swift b/submodules/TelegramUI/Sources/Chat/XGramStickerPolicy.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..607a5eecc811949ee7824d7d5d3f4ef279c09ee8
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/XGramStickerPolicy.swift
+@@ -0,0 +1,13 @@
++import Foundation
++
++enum XGramStickerPolicy {
++    // Match TelegramMediaFile.isStaticSticker. A larger WebP would display as a document.
++    static func isValid(bytes: Int) -> Bool { bytes > 0 && bytes < 300 * 1024 }
++
++    static func size(for image: CGSize, bound: CGFloat) -> CGSize? {
++        guard image.width.isFinite, image.height.isFinite, image.width > 0, image.height > 0,
++              bound.isFinite, bound >= 1 else { return nil }
++        let maxSide = max(image.width, image.height)
++        return CGSize(width: max(1, (image.width / maxSide * bound).rounded()), height: max(1, (image.height / maxSide * bound).rounded()))
++    }
++}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramSystemTools.swift b/submodules/TelegramUI/Sources/Chat/XGramSystemTools.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..ef48825fd3a148502ec5c0a81eb65186b7f60de4
@@ -35374,10 +35582,10 @@ index ea9b3ab668867a02f2bade8296db21b88cdae45c..ca21aa92918a4db492abbedf9acba6e2
                              
                              usedCorrelationId = correlationId
 diff --git a/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift b/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
-index 594020846426cc870a3713947cd68fd6683aeb99..a40e08aab49d42b5bbdb4afe0853b337eac3356a 100644
+index 594020846426cc870a3713947cd68fd6683aeb99..3d3c7ed08ea8034f4cebc957513530af6256fc56 100644
 --- a/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
 +++ b/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
-@@ -527,6 +527,14 @@ extension ChatControllerImpl {
+@@ -527,10 +527,26 @@ extension ChatControllerImpl {
                              })
                          }
                          strongSelf.presentMediaPicker(saveEditedPhotos: dataSettings.storeEditedPhotos, bannedSendPhotos: bannedSendPhotos, bannedSendVideos: bannedSendVideos, enableMultiselection: enableMultiselection, isEditingMessage: isEditingMessage, mainButton: editCurrentMediaButton, present: { controller, mediaPickerContext in
@@ -35392,7 +35600,19 @@ index 594020846426cc870a3713947cd68fd6683aeb99..a40e08aab49d42b5bbdb4afe0853b337
                              let _ = currentMediaController.swap(controller)
                              if !inputText.string.isEmpty {
                                  mediaPickerContext?.setCaption(inputText)
-@@ -1462,6 +1470,7 @@ extension ChatControllerImpl {
+                             }
++                            if !isEditingMessage && XGramExperiments.enabled("A24") {
++                                let location = strongSelf.chatLocation
++                                controller.xgramSingleAssetActions[.image] = { [weak self, weak attachmentController] asset in
++                                    return self?.xgramStickerAction(asset: asset, location: location, sent: { [weak attachmentController] in
++                                        attachmentController?.dismiss(animated: true)
++                                    })
++                                }
++                            }
+                             if isEditingMessage, let self, self.currentEditMessageMediaCaptionIsAbove() {
+                                 mediaPickerContext?.setCaptionIsAboveMedia(true)
+                             }
+@@ -1462,6 +1478,7 @@ extension ChatControllerImpl {
              let (accountPeer, limits, premiumLimits) = result
              let isPremium = accountPeer?.isPremium ?? false
  
@@ -35400,7 +35620,7 @@ index 594020846426cc870a3713947cd68fd6683aeb99..a40e08aab49d42b5bbdb4afe0853b337
              strongSelf.present(legacyICloudFilePicker(theme: strongSelf.presentationData.theme, hasMultiselection: !editingMessage, documentTypes: documentTypes, completion: { [weak self] urls in
                  if let strongSelf = self, !urls.isEmpty {
                      var signals: [Signal<ICloudFileDescription?, NoError>] = []
-@@ -1543,21 +1552,28 @@ extension ChatControllerImpl {
+@@ -1543,21 +1560,28 @@ extension ChatControllerImpl {
                                  if editingMessage {
                                      strongSelf.editMessageMediaWithMessages(messages)
                                  } else {
