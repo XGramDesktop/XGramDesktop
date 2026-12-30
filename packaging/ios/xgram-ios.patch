@@ -7230,6 +7230,47 @@ index 0000000000000000000000000000000000000000..776f9736a8ffdc76504ba314839dfc77
 +        #endif
 +    }
 +}
+diff --git a/build-system/xgram/History48.swift b/build-system/xgram/History48.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..8eabf0d0d32d787eb5dfcadf414e876f0de5356e
+--- /dev/null
++++ b/build-system/xgram/History48.swift
+@@ -0,0 +1,35 @@
++// XGram iOS 48 · 7611f20b · XGramMessageFilter.swift · renamed for comparison only
++import Foundation
++
++public final class BaselineMessageFilter {
++    public enum ValidationError: Error {
++        case invalidLength
++    }
++
++    private let expression: NSRegularExpression
++
++    public init(pattern: String) throws {
++        guard !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
++              pattern.utf16.count <= 256 else {
++            throw ValidationError.invalidLength
++        }
++        self.expression = try NSRegularExpression(pattern: pattern)
++    }
++
++    public func matches(_ text: String) -> Bool {
++        guard !text.isEmpty else { return false }
++        let input = String(text.prefix(4096))
++        let range = NSRange(input.startIndex..<input.endIndex, in: input)
++        let deadline = ProcessInfo.processInfo.systemUptime + 0.003
++        var matches = false
++        self.expression.enumerateMatches(in: input, options: [.reportProgress], range: range) { result, _, stop in
++            if result != nil {
++                matches = true
++                stop.pointee = true
++            } else if ProcessInfo.processInfo.systemUptime >= deadline {
++                stop.pointee = true
++            }
++        }
++        return matches
++    }
++}
 diff --git a/build-system/xgram/HubArchiveChecks.swift b/build-system/xgram/HubArchiveChecks.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..00566a80d5a04d48fc6159604aeb1e6fc4d003a1
@@ -9110,6 +9151,205 @@ index 0000000000000000000000000000000000000000..90765a1f71c3ec05b86e4d19100f0964
 +        self.assertTrue("scrollsToTop = false" in bar)
 +        self.assertTrue("gestureRecognizerShouldBegin" in bar)
 +        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
+diff --git a/build-system/xgram/test_history_load.py b/build-system/xgram/test_history_load.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b17b91c10a9ae2eec079fa53730658abe6a3fc7a
+--- /dev/null
++++ b/build-system/xgram/test_history_load.py
+@@ -0,0 +1,193 @@
++"""Run production filter code with inert identifiers and a disposable preferences suite."""
++from pathlib import Path
++import platform
++import subprocess
++import tempfile
++import unittest
++
++HERE = Path(__file__).resolve().parent
++CORE = HERE.parents[1] / "submodules/TelegramCore/Sources/Settings"
++
++TYPES = '''
++import Foundation
++
++public struct AccountRecordId { let int64: Int64 }
++public enum EnginePeer {
++    public struct Id: Hashable {
++        let v: Int64
++        func toInt64() -> Int64 { v }
++    }
++}
++public enum EngineMessage {
++    public struct Id { let id: Int32; let namespace: Int32 }
++}
++public enum Namespaces { enum Message { static let Cloud: Int32 = 0 } }
++public final class ValuePromise<T> {
++    init(_ initial: T) {}
++    func set(_ value: T) {}
++}
++enum Fixture {
++    static let suite = "XGram.Check." + UUID().uuidString
++    static let defaults = UserDefaults(suiteName: suite)!
++}
++'''
++CHECKS = r'''
++import Foundation
++import Darwin
++
++let d = Fixture.defaults
++defer { d.removePersistentDomain(forName: Fixture.suite) }
++let a = AccountRecordId(int64: 102)
++let b = AccountRecordId(int64: 103)
++let p = EnginePeer.Id(v: 400)
++let q = EnginePeer.Id(v: 401)
++let id = EngineMessage.Id(id: 5, namespace: 0)
++let r = XGramHistoryRules(account: a, peer: p)
++func hidden(_ account: AccountRecordId, _ peer: EnginePeer.Id, _ text: String, _ incoming: Bool = true, _ blocked: Bool = false) -> Bool {
++    XGramHistoryRules.forHistory(account: account, peer: peer)?.hides(id: id, incoming: incoming, text: text, author: q, blocked: blocked ? [q] : []) ?? false
++}
++precondition(!hidden(a, p, "test"))
++var local = XGramFilterRule(pattern: "private")
++local.caseSensitive = true
++try r.save([local], global: false)
++var allow = XGramFilterRule(pattern: "allowed")
++allow.exception = true
++try r.save([XGramFilterRule(pattern: "offer"), allow], global: true)
++precondition(hidden(a, p, "OFFer") && !hidden(b, p, "offer"))
++precondition(!hidden(a, p, "offer ALLOWED") && !hidden(a, p, "offer", false))
++precondition(hidden(a, p, "private") && !hidden(a, p, "Private") && !hidden(a, q, "private"))
++local.inverted = true
++try r.save([local], global: false)
++precondition(!hidden(a, p, "private") && hidden(a, p, "ok"))
++local.enabled = false
++try r.save([local], global: false)
++precondition(!hidden(a, p, "ok"))
++r.mute("401", name: "test")
++precondition(hidden(a, p, "ok") && !hidden(b, p, "ok") && hidden(a, q, "ok"))
++r.mute("401", name: nil)
++r.hide("5", value: true)
++precondition(hidden(a, p, "ok", false) && !hidden(a, q, "ok") && !hidden(b, p, "ok"))
++r.revealTemporarily(true)
++precondition(!hidden(a, p, "offer"))
++r.revealTemporarily(false)
++r.hide("5", value: false)
++precondition(hidden(a, p, "offer") && !hidden(a, p, "ok"))
++try XGramMessageFilterPreferences.setPattern("legacy", accountId: a)
++XGramMessageFilterPreferences.setEnabled(true, accountId: a)
++precondition(hidden(a, q, "legacy"))
++XGramMessageFilterPreferences.setEnabled(false, accountId: a)
++precondition(!hidden(a, q, "legacy"))
++precondition(!hidden(a, q, "ok", true, true))
++XGramPreferences.set("B08.blocked", true, defaults: d)
++XGramHistoryRules.refresh()
++precondition(hidden(a, q, "ok", true, true) && !hidden(a, q, "ok", true, false))
++let loop = try XGramMessageFilter(pattern: "(a+)+$")
++precondition(!loop.matches(String(repeating:"a", count: 1000) + "!"))
++let values = (0..<1000).map { String($0) + ($0 % 5 == 0 ? " offer " : " plain ") + String(repeating: "тест 👋 ", count: 20) }
++let baseline = try BaselineMessageFilter(pattern: "offer")
++let current = try XGramMessageFilter(pattern: "offer")
++func rss() -> Int {
++    var stats = rusage()
++    _ = getrusage(RUSAGE_SELF, &stats)
++    return Int(stats.ru_maxrss)
++}
++func bench(_ name: String, _ check: (String) -> Bool) {
++    var hits = 0
++    var samples = [Double]()
++    let warmup = values.filter(check).count
++    let before = rss()
++    for _ in 0..<20 {
++        let start = ProcessInfo.processInfo.systemUptime
++        hits += values.filter(check).count
++        samples.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
++    }
++    precondition(hits >= 3900 && hits <= 4000 && warmup >= 190)
++    print("XGRAM_HISTORY", name, "20x1000", "hits", hits, "median_ms", samples.sorted()[10], "peak_warm_bytes", before, "peak_end_bytes", rss())
++}
++bench("48", baseline.matches)
++bench("candidate", current.matches)
++bench("candidate_rules_2accounts", { text in
++    let filtered = hidden(a, p, text)
++    precondition(!hidden(b, p, text))
++    return filtered
++})
++'''
++
++class RuleLoad(unittest.TestCase):
++    @unittest.skipUnless(platform.system() == "Darwin", "Requires macOS Swift")
++    def test_scoped_production_filters(self):
++        with tempfile.TemporaryDirectory() as work:
++            folder = Path(work)
++            model = (CORE / "XGramMessageFilter.swift").read_text(encoding="utf-8")
++            model = model.replace("import Postbox", "").replace("import SwiftSignalKit", "")
++            (folder / "Model.swift").write_text(TYPES + model.replace("UserDefaults.standard", "Fixture.defaults").replace(
++                'enabled("B08.blocked")', 'enabled("B08.blocked", defaults: Fixture.defaults)'), encoding="utf-8")
++            (folder / "main.swift").write_text(CHECKS, encoding="utf-8")
++            for label, flags in [("optimized", ["-Osize"]), ("address", ["-sanitize=address"])]:
++                print("XGRAM_DIAGNOSTIC", platform.platform(), platform.machine(), label, flush=True)
++                subprocess.run(["swiftc", "-swift-version", "5", *flags, CORE / "XGramPreferences.swift",
++                                HERE / "History48.swift", folder / "Model.swift", folder / "main.swift",
++                                "-o", folder / label], check=True, timeout=160)
++                subprocess.run([folder / label], check=True, timeout=90)
++
++    @unittest.skipUnless(platform.system() == "Darwin", "Requires macOS Swift")
++    def test_archive_roundtrip_and_hub_release(self):
++        with tempfile.TemporaryDirectory() as work:
++            folder = Path(work)
++            (folder / "main.swift").write_text(r'''
++import Foundation
++import CryptoKit
++import Darwin
++
++struct Entry: Codable, Equatable { let id: Int; var text: String }
++func peak() -> Int {
++    var stats = rusage()
++    _ = getrusage(RUSAGE_SELF, &stats)
++    return Int(stats.ru_maxrss)
++}
++
++let key = SymmetricKey(size: .bits256)
++let original = (0..<10000).map { Entry(id: $0, text: "Образец 📌 №\($0)") }
++let old = try AES.GCM.seal(JSONEncoder().encode(original), using: key).combined!
++var live = Set<Int>()
++var elapsed = [Double]()
++var warm = 0
++for pass in 0...20 {
++    try autoreleasepool {
++        let start = ProcessInfo.processInfo.systemUptime
++        var hub: XGramHubAccountUsage<Int>? = XGramHubAccountUsage { id in
++            precondition(live.insert(id).inserted)
++            return { precondition(live.remove(id) != nil) }
++        }
++        hub?.accounts = Set(1...40)
++        hub?.foreground = true
++        hub?.showHub()
++        precondition(live.count == 40)
++        hub?.openChat(pass + 1)
++        hub?.hideHub()
++        precondition(live == [pass + 1])
++        hub?.foreground = false
++        precondition(live.isEmpty)
++        hub?.foreground = true
++        precondition(live == [pass + 1])
++        hub = nil
++        precondition(live.isEmpty)
++
++        let rows = try XGramArchiveRows<Entry>.open(old, key: key)
++        precondition(rows.entries == original && rows.unreadableCount == 0)
++        var changed = rows.entries
++        changed[pass].text.append(" edit")
++        let updated = try rows.seal(changed, key: key)
++        let restored = try JSONDecoder().decode([Entry].self, from: AES.GCM.open(AES.GCM.SealedBox(combined: updated), using: key))
++        precondition(restored == changed)
++        if pass > 0 { elapsed.append((ProcessInfo.processInfo.systemUptime - start) * 1000) }
++    }
++    if pass == 0 { warm = peak() }
++}
++print("XGRAM_ARCHIVE", "20x10000 40accounts", "median_ms", elapsed.sorted()[10], "peak_warm_bytes", warm, "peak_end_bytes", peak())
++''', encoding="utf-8")
++            exe = folder / "archive"
++            subprocess.run(["swiftc", "-swift-version", "5", "-Osize", "-target", f"{platform.machine()}-apple-macosx13.0",
++                            CORE / "XGramArchiveStorage.swift", HERE.parents[1] / "submodules/ChatListUI/Sources/XGramHubAccountUsage.swift",
++                            folder / "main.swift", "-o", exe], check=True, timeout=160)
++            subprocess.run([exe], check=True, timeout=120)
 diff --git a/build-system/xgram/test_hub_archive.py b/build-system/xgram/test_hub_archive.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..e2cbb2c3884a0beb78deb03d3f36dcca61cf7ff7
