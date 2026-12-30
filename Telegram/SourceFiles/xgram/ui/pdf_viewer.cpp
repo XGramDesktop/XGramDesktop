@@ -294,7 +294,9 @@ public:
 			p.setFont(st::semiboldFont);
 			p.drawText(_counter->rect(), Qt::AlignCenter, _position);
 		}, lifetime());
-		box->scrolls() | rpl::on_next([=] { refresh(); }, lifetime());
+		box->setInitScrollCallback([this] {
+			_box->scrolls() | rpl::on_next([this] { refresh(); }, lifetime());
+		});
 		box->sizeValue() | rpl::on_next([=] { refresh(); }, lifetime());
 		setToolTip(tr::ayu_PdfZoomHint(tr::now));
 	}
@@ -375,13 +377,22 @@ private:
 		return rect.translated(std::clamp(_pan, -limit, limit), 0);
 	}
 
+	int currentPage(int top, int viewport) const {
+		if (top <= 0) {
+			return 0;
+		} else if (top + viewport >= height()) {
+			return int(_sheets.size()) - 1;
+		}
+		return pageAt(top + viewport / 2);
+	}
+
 	void refresh() {
 		if (_sheets.empty() || _layingOut) {
 			return;
 		}
 		const auto top = _box->scrollTop();
 		const auto viewport = std::max(1, _box->scrollHeight());
-		const auto current = pageAt(top + viewport / 2);
+		const auto current = currentPage(top, viewport);
 		_position = QString::number(current + 1)
 			+ u" / "_q + QString::number(int(_sheets.size()));
 		_counter->resize(st::semiboldFont->width(_position) + 2 * st::xgramPdfCounterPadding,
