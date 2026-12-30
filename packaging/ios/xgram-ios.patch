@@ -7601,6 +7601,34 @@ index 0000000000000000000000000000000000000000..1a834c10ffbd587e8ab0067492392dfa
 +        precondition(XGramGlyphFilter.project(source).string == raw)
 +    }
 +}
+diff --git a/build-system/xgram/StickerChecks.swift b/build-system/xgram/StickerChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..809afa17c30141dec5804c3b5897312ba6cb9a97
+--- /dev/null
++++ b/build-system/xgram/StickerChecks.swift
+@@ -0,0 +1,22 @@
++@main
++struct StickerChecks {
++    static func main() {
++        var account: [Int] = []
++        var cloud: [Int] = []
++        for id in 1 ... 250 {
++            cloud.insert(id, at: 0)
++            cloud = Array(cloud.prefix(20))
++            account = XGramStickerHistory.merged(cloud: cloud, local: account, id: { $0 })
++        }
++        precondition(cloud.count == 20 && account.count == 200)
++        precondition(account.first == 250 && account.last == 51)
++        let second = XGramStickerHistory.merged(cloud: [500], local: [], id: { $0 })
++        precondition(second == [500])
++        let repeated = XGramStickerHistory.merged(cloud: [99] + cloud, local: account, id: { $0 })
++        precondition(repeated.first == 99 && Set(repeated).count == 200)
++        let cleared = XGramStickerHistory.merged(cloud: [], local: account, id: { $0 })
++        precondition(cleared.isEmpty)
++        let longCloud = Array(0 ... 250)
++        precondition(XGramStickerHistory.merged(cloud: longCloud, local: account, id: { $0 }) == longCloud)
++    }
++}
 diff --git a/build-system/xgram/altstore.bazelrc b/build-system/xgram/altstore.bazelrc
 new file mode 100644
 index 0000000000000000000000000000000000000000..f79d0fa96b169329beecc9e3ee1d7c8d5099a347
@@ -9266,6 +9294,56 @@ index 0000000000000000000000000000000000000000..a48b835b9aa5dd3a1fb4a1d49027a199
 +            exe = Path(work) / "RenderingChecks"
 +            subprocess.run(["swiftc", "-swift-version", "5", "-warnings-as-errors",
 +                            DISPLAY / "XGramGlyphFilter.swift", Path(__file__).with_name("RenderingChecks.swift"),
++                            "-o", exe], cwd=ROOT, timeout=120, check=True)
++            subprocess.run([exe], cwd=ROOT, timeout=30, check=True)
+diff --git a/build-system/xgram/test_lab_stickers.py b/build-system/xgram/test_lab_stickers.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a8b4553e9c2b3bbaf487123104f3aa706a9e3986
+--- /dev/null
++++ b/build-system/xgram/test_lab_stickers.py
+@@ -0,0 +1,44 @@
++import shutil
++import subprocess
++import tempfile
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[2]
++MODULES = ROOT / "submodules"
++ENGINE = MODULES / "TelegramCore/Sources"
++KEYBOARD = MODULES / "TelegramUI/Components/EntityKeyboard/Sources/EmojiPagerContentSignals.swift"
++
++
++class StickerTests(unittest.TestCase):
++    def test_featured_groups_and_local_history(self):
++        keyboard = KEYBOARD.read_text(encoding="utf-8")
++        self.assertIn("XGramExperiments.changed", keyboard)
++        self.assertIn('xgramKeyboardOption("A20")', keyboard)
++        self.assertIn('xgramKeyboardOption("A20.recent")', keyboard)
++        self.assertIn("xgramExtendedRecentStickers()", keyboard)
++        self.assertIn("featuredEmojiPacks()", keyboard)
++        self.assertIn("featuredStickerPacks()", keyboard)
++        engine = (ENGINE / "TelegramEngine/Stickers/TelegramEngineStickers.swift").read_text(encoding="utf-8")
++        self.assertIn('XGramExperiments.enabled("A20.recent")', engine)
++        self.assertIn("XGramStickerHistory.merged", engine)
++        self.assertIn("transaction.setPreferencesEntry(key: xgramRecentKey, value: nil)", engine)
++        self.assertIn("history.items.removeAll", engine)
++
++    def test_native_cloud_sync_limit_unchanged(self):
++        matches = []
++        for name in ("ApplyUpdateMessage.swift", "Sync/StateReplay+Finalize.swift", "SynchronizeRecentlyUsedMediaOperations.swift"):
++            for line in (ENGINE / "State" / name).read_text(encoding="utf-8").splitlines():
++                if "CloudRecentStickers" in line and "removeTailIfCountExceeds" in line:
++                    matches.append(line)
++                    self.assertIn("removeTailIfCountExceeds: 20)", line)
++        self.assertEqual(len(matches), 4)
++
++    @unittest.skipUnless(shutil.which("swiftc"), "Requires a Swift toolchain")
++    def test_recent_limits(self):
++        with tempfile.TemporaryDirectory() as work:
++            exe = Path(work) / "StickerChecks"
++            subprocess.run(["swiftc", "-swift-version", "5", "-warnings-as-errors",
++                            ENGINE / "Settings/XGramStickerHistory.swift", Path(__file__).with_name("StickerChecks.swift"),
 +                            "-o", exe], cwd=ROOT, timeout=120, check=True)
 +            subprocess.run([exe], cwd=ROOT, timeout=30, check=True)
 diff --git a/build-system/xgram/test_profile_metadata.py b/build-system/xgram/test_profile_metadata.py
@@ -17186,10 +17264,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..361ca735d61cc7161aea0c8e43e1b7beb88f10b1
+index 0000000000000000000000000000000000000000..60db8004e4470bab9a1fdd1676c2fabfa7df4d4e
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,83 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -17206,6 +17284,8 @@ index 0000000000000000000000000000000000000000..361ca735d61cc7161aea0c8e43e1b7be
 +    static let groups: [(String, String, [XGramLabOption])] = [
 +        ("Интерфейс", "Interface", [
 +            .init("A01", "Поиск по настройкам", "Settings search", "параметры настройки поиск find options"),
++            .init("A20", "Только добавленные наборы эмодзи и стикеров", "Only installed emoji and sticker packs"),
++            .init("A20.recent", "До 200 недавних стикеров", "Up to 200 recent stickers"),
 +        ]),
 +        ("Профили и чаты", "Profiles and chats", [
 +            .init("B01", "Расширенные фильтры подарков", "Advanced gift filters", "коллекция модель фон символ nft collection model backdrop symbol"),
@@ -21852,6 +21932,29 @@ index 0000000000000000000000000000000000000000..48710834bff766c4bf857a62ad25e1c4
 +        return self.quietMode(settings: settings, accountId: accountId).applies(isGhostModeEnabled: settings.isEnabled)
 +    }
 +}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramStickerHistory.swift b/submodules/TelegramCore/Sources/Settings/XGramStickerHistory.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ed5b0df688957e992bd7e9694e3013918046d86
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramStickerHistory.swift
+@@ -0,0 +1,17 @@
++/// A larger, local recent list. Telegram's server order and any longer server
++/// list win. Only this installation's extra history has a 200-item budget.
++enum XGramStickerHistory {
++    static func merged<Item, Key: Hashable>(cloud: [Item], local: [Item], id: (Item) -> Key) -> [Item] {
++        guard !cloud.isEmpty else { return [] }
++        var result: [Item] = []
++        var included = Set<Key>()
++        let limit = max(200, cloud.count)
++        for list in [cloud, local] {
++            for item in list where included.insert(id(item)).inserted {
++                result.append(item)
++                if result.count == limit { return result }
++            }
++        }
++        return result
++    }
++}
 diff --git a/submodules/TelegramCore/Sources/State/AccountStateManager+ProcessBatch.swift b/submodules/TelegramCore/Sources/State/AccountStateManager+ProcessBatch.swift
 index 3b4b69877c42e85ba6ba459c20d9f814211495b5..5d492db8b2d94db0b36344673908328eb367e0cd 100644
 --- a/submodules/TelegramCore/Sources/State/AccountStateManager+ProcessBatch.swift
@@ -23390,6 +23493,74 @@ index 254ca438519ad1dcc40037a8a44dff8e4752a443..605500f42b39f0db6dd6d40d12357560
 +        }
 +    }
 +}
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Stickers/TelegramEngineStickers.swift b/submodules/TelegramCore/Sources/TelegramEngine/Stickers/TelegramEngineStickers.swift
+index a451472989ad663b370605cd6c410c7e0f5ee0a0..f7a1274bc028e89edb30f16817971a9dc434144f 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Stickers/TelegramEngineStickers.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Stickers/TelegramEngineStickers.swift
+@@ -2,6 +2,12 @@ import SwiftSignalKit
+ import Postbox
+ internal import TelegramApi
+ 
++private let xgramRecentKey = ValueBoxKey("xgram.test.recentStickers.v1")
++
++private struct XGramRecentStickerList: Codable {
++    var items: [RecentMediaItem]
++}
++
+ public extension TelegramEngine {
+     final class Stickers {
+         private let account: Account
+@@ -255,8 +261,32 @@ public extension TelegramEngine {
+             }
+         }
+         
++        /// Observe the real, acknowledged list while the keyboard is in use.
++        /// Keep extra entries out of the cloud list and its synchronization hash.
++        public func xgramExtendedRecentStickers() -> Signal<[RecentMediaItem], NoError> {
++            let postbox = self.account.postbox
++            let list = Namespaces.OrderedItemList.CloudRecentStickers
++            return postbox.combinedView(keys: [.orderedItemList(id: list), .preferences(keys: [xgramRecentKey])])
++            |> mapToSignal { _ -> Signal<[RecentMediaItem], NoError> in
++                return postbox.transaction { transaction -> [RecentMediaItem] in
++                    guard XGramExperiments.enabled("A20.recent") else { return [] }
++                    let current = transaction.getOrderedListItems(collectionId: list).compactMap { $0.contents.get(RecentMediaItem.self) }
++                    let previous = transaction.getPreferencesEntry(key: xgramRecentKey)?.get(XGramRecentStickerList.self)?.items ?? []
++                    let merged = XGramStickerHistory.merged(cloud: current, local: previous, id: { $0.media.fileId })
++                    if merged.map(\.media.fileId) != previous.map(\.media.fileId) {
++                        transaction.setPreferencesEntry(key: xgramRecentKey, value: PreferencesEntry(XGramRecentStickerList(items: merged)))
++                    }
++                    return merged
++                }
++            }
++            |> distinctUntilChanged
++        }
++
+         public func clearRecentlyUsedStickers() -> Signal<Never, NoError> {
+             return self.account.postbox.transaction { transaction -> Void in
++                if transaction.getPreferencesEntry(key: xgramRecentKey) != nil {
++                    transaction.setPreferencesEntry(key: xgramRecentKey, value: nil)
++                }
+                 _internal_clearRecentlyUsedStickers(transaction: transaction)
+             }
+             |> ignoreValues
+@@ -339,6 +369,17 @@ public extension TelegramEngine {
+         
+         public func removeRecentlyUsedSticker(fileReference: FileMediaReference) {
+             let _ = self.account.postbox.transaction({ transaction -> Void in
++                if var history = transaction.getPreferencesEntry(key: xgramRecentKey)?.get(XGramRecentStickerList.self) {
++                    let id = fileReference.media.fileId
++                    let count = history.items.count
++                    history.items.removeAll { $0.media.fileId == id }
++                    if history.items.count != count {
++                        transaction.setPreferencesEntry(key: xgramRecentKey, value: PreferencesEntry(history))
++                        if transaction.getOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudRecentStickers, itemId: RecentMediaItemId(id).rawValue) == nil {
++                            return
++                        }
++                    }
++                }
+                 _internal_removeRecentlyUsedSticker(transaction: transaction, fileReference: fileReference)
+             }).start()
+         }
 diff --git a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift b/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
 index 01bec102c62b823a0e6196cfe8c1b079c10d1211..3b0068033cf4dd22039a3c09ea620b9cc35251ab 100644
 --- a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
@@ -26518,6 +26689,90 @@ index b107599a0e18bca539df6850da8d7bcca70db33c..2ac24633cdf7843317613bced28cd2b5
      private(set) var isDismissing = false
  
      var node: Node {
+diff --git a/submodules/TelegramUI/Components/EntityKeyboard/Sources/EmojiPagerContentSignals.swift b/submodules/TelegramUI/Components/EntityKeyboard/Sources/EmojiPagerContentSignals.swift
+index c7b08f6fa26bd411d9402d3012fb8d7f0a3e39ae..75b6ec4795c4920482c2743ac458179db31aaa97 100644
+--- a/submodules/TelegramUI/Components/EntityKeyboard/Sources/EmojiPagerContentSignals.swift
++++ b/submodules/TelegramUI/Components/EntityKeyboard/Sources/EmojiPagerContentSignals.swift
+@@ -10,6 +10,17 @@ import TelegramNotices
+ import FlatBuffers
+ import FlatSerialization
+ 
++private func xgramKeyboardOption(_ key: String) -> Signal<Bool, NoError> {
++    return Signal<Bool, NoError> { subscriber in
++        let token = NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: .main) { _ in
++            subscriber.putNext(XGramExperiments.enabled(key))
++        }
++        subscriber.putNext(XGramExperiments.enabled(key))
++        return ActionDisposable { NotificationCenter.default.removeObserver(token) }
++    }
++    |> distinctUntilChanged
++}
++
+ public extension EmojiPagerContentComponent {    
+     private static func hasPremium(context: AccountContext, chatPeerId: EnginePeer.Id?, premiumIfSavedMessages: Bool) -> Signal<Bool, NoError> {
+         let hasPremium: Signal<Bool, NoError>
+@@ -199,10 +210,16 @@ public extension EmojiPagerContentComponent {
+             searchCategories = .single(nil)
+         }
+         
++        // Only the chat keyboard filters recommendations. Group packs, Unicode
++        // and the independent status/reaction/photo pickers retain their rules.
++        let suggestions = xgramKeyboardOption("A20")
++        |> mapToSignal { installedOnly -> Signal<[FeaturedStickerPackItem], NoError> in
++            return installedOnly && subject == .emoji ? .single([]) : context.account.viewTracker.featuredEmojiPacks()
++        }
+         let emojiItems: Signal<EmojiPagerContentComponent, NoError> = combineLatest(
+             context.account.postbox.itemCollectionsView(orderedItemListCollectionIds: orderedItemListCollectionIds, namespaces: [Namespaces.ItemCollection.CloudEmojiPacks], aroundIndex: nil, count: 10000000),
+             forceHasPremium ? .single(true) : hasPremium(context: context, chatPeerId: chatPeerId, premiumIfSavedMessages: premiumIfSavedMessages),
+-            context.account.viewTracker.featuredEmojiPacks(),
++            suggestions,
+             availableReactions,
+             searchCategories,
+             iconStatusEmoji,
+@@ -1723,16 +1740,27 @@ public extension EmojiPagerContentComponent {
+             }
+         }
+         
++        let suggestions = xgramKeyboardOption("A20")
++        |> mapToSignal { installedOnly -> Signal<[FeaturedStickerPackItem], NoError> in
++            guard hasTrending, !installedOnly || subject != .chatStickers else { return .single([]) }
++            return context.account.viewTracker.featuredStickerPacks()
++        }
++        let recent = xgramKeyboardOption("A20.recent")
++        |> mapToSignal { enabled -> Signal<[RecentMediaItem]?, NoError> in
++            guard enabled, subject == .chatStickers, stickerOrderedItemListCollectionIds.contains(Namespaces.OrderedItemList.CloudRecentStickers) else { return .single(nil) }
++            return context.engine.stickers.xgramExtendedRecentStickers() |> map { Optional($0) }
++        }
+         return combineLatest(
+             context.account.postbox.itemCollectionsView(orderedItemListCollectionIds: stickerOrderedItemListCollectionIds, namespaces: stickerNamespaces, aroundIndex: nil, count: 10000000),
+             hasPremium(context: context, chatPeerId: chatPeerId, premiumIfSavedMessages: false),
+-            hasTrending ? context.account.viewTracker.featuredStickerPacks() : .single([]),
++            suggestions,
+             context.engine.data.get(TelegramEngine.EngineData.Item.ItemCache.Item(collectionId: Namespaces.CachedItemCollection.featuredStickersConfiguration, id: ValueBoxKey(length: 0))),
+             ApplicationSpecificNotice.dismissedTrendingStickerPacks(accountManager: context.sharedContext.accountManager),
+             peerSpecificPack,
+-            searchCategories
++            searchCategories,
++            recent
+         )
+-        |> map { view, hasPremium, featuredStickerPacks, featuredStickersConfiguration, dismissedTrendingStickerPacks, peerSpecificPack, searchCategories -> EmojiPagerContentComponent in
++        |> map { view, hasPremium, featuredStickerPacks, featuredStickersConfiguration, dismissedTrendingStickerPacks, peerSpecificPack, searchCategories, extendedRecent -> EmojiPagerContentComponent in
+             let hasPremium = forceHasPremium || hasPremium
+             struct ItemGroup {
+                 var supergroupId: AnyHashable
+@@ -1890,10 +1918,8 @@ public extension EmojiPagerContentComponent {
+             var addedCreateStickerButton = false
+             if let recentStickers = recentStickers {
+                 let groupId = "recent"
+-                for item in recentStickers.items {
+-                    guard let item = item.contents.get(RecentMediaItem.self) else {
+-                        continue
+-                    }
++                let recentItems = extendedRecent ?? recentStickers.items.compactMap { $0.contents.get(RecentMediaItem.self) }
++                for item in recentItems {
+                     if isPremiumDisabled && item.media.isPremiumSticker {
+                         continue
+                     }
 diff --git a/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftItemComponent.swift b/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftItemComponent.swift
 index 6a4bec263ee529482ad058d825e128a41f7ab245..f62331829c2a94b0d7542943772fba301265f319 100644
 --- a/submodules/TelegramUI/Components/Gifts/GiftItemComponent/Sources/GiftItemComponent.swift
