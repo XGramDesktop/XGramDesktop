@@ -7321,6 +7321,79 @@ index 0000000000000000000000000000000000000000..c5b6b66fbee8e41d70e9a2e945c1c974
 +        precondition(XGramArchiveIssue.format.canContinueSeparately)
 +    }
 +}
+diff --git a/build-system/xgram/LabAppearanceChecks.swift b/build-system/xgram/LabAppearanceChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..6bd6625e2fc79504c66240a0c599d7f398d2f50a
+--- /dev/null
++++ b/build-system/xgram/LabAppearanceChecks.swift
+@@ -0,0 +1,67 @@
++import Foundation
++
++@main
++struct LabAppearanceChecks {
++    static func main() {
++        let suite = "XGram.AppearanceChecks." + UUID().uuidString
++        let defaults = UserDefaults(suiteName: suite)!
++        defer { defaults.removePersistentDomain(forName: suite) }
++
++        func set(_ key: String, _ value: Bool = true) {
++            XGramExperiments.set(key, value, defaults: defaults)
++        }
++        func value(_ key: String, _ number: Int) {
++            defaults.set(number, forKey: XGramExperiments.prefix + key + ".value")
++        }
++        let sticker = CGSize(width: 180, height: 90)
++        let round = CGSize(width: 240, height: 240)
++        func scaled(_ isSticker: Bool, width: CGFloat = 600) -> CGSize {
++            XGramMessageGeometry.media(isSticker ? sticker : round, sticker: isSticker, availableWidth: width, defaults: defaults)
++        }
++
++        precondition(XGramMessageGeometry.spacing(defaults: defaults) == nil)
++        precondition(XGramMessageGeometry.radius(defaults: defaults) == nil)
++        set("master")
++        value("B13.sticker", 120)
++        precondition(scaled(true) == sticker)
++        set("B13.sticker")
++        precondition(scaled(true) == CGSize(width: 216, height: 108))
++        precondition(scaled(false) == round)
++        set("B13.round")
++        value("B13.round", 55)
++        precondition(scaled(false) == CGSize(width: 120, height: 120))
++        value("B13.round", Int.max)
++        precondition(scaled(false) == CGSize(width: 336, height: 336))
++        value("B13.sticker", Int.min)
++        precondition(scaled(true) == CGSize(width: 90, height: 45))
++
++        for percent in stride(from: 50, through: 140, by: 10) {
++            value("B13.sticker", percent)
++            value("B13.round", percent)
++            for width: CGFloat in [100, 160, 200, 320, 390, 600, 1024] {
++                let image = scaled(true, width: width)
++                let video = scaled(false, width: width)
++                precondition(abs(image.width - min(width, 180 * CGFloat(percent) / 100)) < 0.001)
++                precondition(abs(video.width - min(width, 240 * CGFloat(percent) / 100)) < 0.001)
++                precondition(image.width == image.height * 2 && video.width == video.height)
++            }
++        }
++
++        set("B13.space")
++        set("B13.radius")
++        precondition(XGramMessageGeometry.spacing(defaults: defaults) == 2)
++        precondition(XGramMessageGeometry.radius(defaults: defaults) == 16)
++        value("B13.space", 7)
++        precondition(XGramMessageGeometry.spacing(defaults: defaults) == 3.5)
++        value("B13.space", 100)
++        value("B13.radius", -1)
++        precondition(XGramMessageGeometry.spacing(defaults: defaults) == 6)
++        precondition(XGramMessageGeometry.radius(defaults: defaults) == 4)
++        set("master", false)
++        precondition(XGramMessageGeometry.spacing(defaults: defaults) == nil)
++        precondition(XGramMessageGeometry.radius(defaults: defaults) == nil)
++        precondition(scaled(true) == sticker && scaled(false) == round)
++        set("master")
++        precondition(scaled(true).width == 252 && scaled(false).width == 336)
++    }
++}
 diff --git a/build-system/xgram/LabChannelChecks.swift b/build-system/xgram/LabChannelChecks.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..081465cc9d8c323b6958b67a1d4e835165e8d742
@@ -8755,6 +8828,66 @@ index 0000000000000000000000000000000000000000..ba97f2fb43f1e51f731f6f773005deba
 +        self.assertIn("message.stableVersion == expectedVersion, xgramUnopenedOnce(message)", core)
 +        self.assertIn("message.flags.contains(.Incoming)", core)
 +        self.assertIn("countdownBeginTime ?? 0) == 0", core)
+diff --git a/build-system/xgram/test_lab_appearance.py b/build-system/xgram/test_lab_appearance.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..132982b2288c9efc7759b781477eb0260a0d6bf0
+--- /dev/null
++++ b/build-system/xgram/test_lab_appearance.py
+@@ -0,0 +1,54 @@
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2]
++CORE = ROOT / "submodules/TelegramCore/Sources/Settings"
++CHAT = ROOT / "submodules/TelegramUI/Components/Chat"
++
++
++def source(name, filename=None):
++    return (CHAT / name / "Sources" / ((filename or name) + ".swift")).read_text(encoding="utf-8")
++
++
++class MessageAppearance(unittest.TestCase):
++    def test_b13_measure_before_image_and_transition_layout(self):
++        for name in ("ChatMessageStickerItemNode", "ChatMessageAnimatedStickerItemNode"):
++            node = source(name)
++            self.assertLess(node.index("xgramChatMediaSize("), node.index("let arguments = TransformImageArguments("))
++            self.assertIn("!isEmoji, telegramFile != nil", node)
++        self.assertIn("telegramDice == nil", source("ChatMessageAnimatedStickerItemNode"))
++        # The playback transition must use the exact same resting size as the list item.
++        self.assertEqual(source("ChatMessageInstantVideoItemNode").count("xgramChatMediaSize("), 2)
++        bubble = source("ChatMessageInstantVideoBubbleContentNode", "ChatMessageInstantVideoBubbleContentNode")
++        self.assertIn("XGramMessageGeometry.media(", bubble)
++        archived = (ROOT / "submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift").read_text(encoding="utf-8")
++        self.assertEqual(archived.count("XGramMessageGeometry.media("), 2)
++
++    def test_b13_styling_and_real_forward_count(self):
++        view = source("ChatMessageItemView")
++        for marker in ("XGramMessageGeometry.spacing()", "result.bubble.mergedSpacing = spacing",
++                       "result.instantVideo.insets.bottom = spacing", "avatarInset", "deliveryFailedInset"):
++            self.assertIn(marker, view)
++        corners = (ROOT / "submodules/TelegramPresentationData/Sources/PresentationData.swift").read_text(encoding="utf-8")
++        self.assertIn("XGramMessageGeometry.radius()", corners)
++        for text in (source("ChatMessageReplyInfoNode"),
++                     (ROOT / "submodules/TextFormat/Sources/StringWithAppliedEntities.swift").read_text(encoding="utf-8")):
++            self.assertIn('XGramExperiments.enabled("B13.quote")', text)
++        stamp = source("ChatMessageDateAndStatusNode", "StringForMessageTimestampStatus")
++        self.assertIn('XGramExperiments.enabled("B13.forwards")', stamp)
++        self.assertIn("as? ForwardCountMessageAttribute", stamp)
++        self.assertIn("count > 0", stamp)
++
++    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS Swift SDK")
++    def test_b13_geometry(self):
++        with tempfile.TemporaryDirectory() as output:
++            executable = Path(output) / "LabAppearanceChecks"
++            subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-warnings-as-errors",
++                            CORE / "XGramExperiments.swift", CORE / "XGramMessageGeometry.swift",
++                            ROOT / "build-system/xgram/LabAppearanceChecks.swift",
++                            "-o", executable], cwd=ROOT, check=True, timeout=120)
++            subprocess.run([executable], check=True, timeout=30)
 diff --git a/build-system/xgram/test_lab_b02.py b/build-system/xgram/test_lab_b02.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..0ba26657a597591c72fa98c8c4ee1fef3d707a05
@@ -17884,10 +18017,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..1b90edd2bf51fb457beea6a3a318ab40800b1b94
+index 0000000000000000000000000000000000000000..fc3c301cf4bdb1265fe049bd242734ec97c6d50a
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,99 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -17973,6 +18106,12 @@ index 0000000000000000000000000000000000000000..1b90edd2bf51fb457beea6a3a318ab40
 +            .init("B15.forum", "Одинаковые аватары чатов и форумов", "Same corners for chats and forums"),
 +            .init("B15.premium", "Скрыть Premium-статусы", "Hide Premium status icons"),
 +            .init("B15.all", "Скрыть вкладку «Все чаты»", "Hide All Chats tab", "папки folders"),
++            .init("B13.space", "Интервал между сообщениями", "Message spacing"),
++            .init("B13.radius", "Скругление пузырей", "Bubble corners"),
++            .init("B13.sticker", "Размер стикеров", "Sticker size"),
++            .init("B13.round", "Размер кружочков", "Round video size"),
++            .init("B13.quote", "Упрощённые цитаты", "Simplified quotes"),
++            .init("B13.forwards", "Счётчик пересылок", "Forward count"),
 +        ]),
 +        ("Инструменты", "Tools", [
 +            .init("A22", "Отключить фоновые запросы курсов и догрузку архива", "Stop background quotes and archive downloads"),
@@ -18673,10 +18812,10 @@ index 0000000000000000000000000000000000000000..a60edd74ae069ff7beb6629a3ea14cc9
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6d47f8778722010b407afbd1fb94c34fe0da5b1a
+index 0000000000000000000000000000000000000000..7031cb38002f82f12401d7a1d35fcbb748e0409d
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,851 @@
+@@ -0,0 +1,855 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -18982,6 +19121,10 @@ index 0000000000000000000000000000000000000000..6d47f8778722010b407afbd1fb94c34f
 +                case "B17": addChoice(russian ? "Переводчик" : "Translator", "B17.mode", [0, 1], ["Apple · iOS 18+", "Telegram"], 0)
 +                case "B14.alpha": addChoice(russian ? "Непрозрачность" : "Opacity", "B14.alpha.value", Array(stride(from: 20, through: 100, by: 10)), stride(from: 20, through: 100, by: 10).map { String($0) + "%" }, 60)
 +                case "B15.avatar": addChoice(russian ? "Скругление аватара" : "Avatar rounding", "B15.avatar.value", Array(stride(from: 0, through: 50, by: 5)), stride(from: 0, through: 50, by: 5).map { String($0) + "%" }, 30)
++                case "B13.space": addChoice(russian ? "Отступ, пт" : "Spacing, pt", "B13.space.value", Array(0 ... 12), nil, 4)
++                case "B13.radius": addChoice(russian ? "Радиус, пт" : "Radius, pt", "B13.radius.value", Array(4 ... 16), nil, 16)
++                case "B13.sticker": addChoice(russian ? "Масштаб стикеров" : "Sticker scale", "B13.sticker.value", Array(stride(from: 50, through: 140, by: 10)), stride(from: 50, through: 140, by: 10).map { String($0) + "%" }, 100)
++                case "B13.round": addChoice(russian ? "Масштаб кружочков" : "Round video scale", "B13.round.value", Array(stride(from: 50, through: 140, by: 10)), stride(from: 50, through: 140, by: 10).map { String($0) + "%" }, 100)
 +                default: break // XGram choices
 +                }
 +            }
@@ -22671,6 +22814,41 @@ index 0000000000000000000000000000000000000000..3c94558daa01213b1bf1041beaf6945a
 +        return hits || legacy.contains(where: { $0.matches(text) })
 +    }
 +}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageGeometry.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageGeometry.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..488d63583c006444cb671e26a29d735dc1425329
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramMessageGeometry.swift
+@@ -0,0 +1,29 @@
++import Foundation
++
++/// Shared by live and archived messages. Leave the stock layout completely untouched
++/// for disabled controls, including when a value has been saved before.
++public enum XGramMessageGeometry {
++    private static func value(_ key: String, fallback: Int, limits: ClosedRange<Int>, defaults: UserDefaults) -> Int? {
++        guard XGramExperiments.enabled(key, defaults: defaults) else { return nil }
++        let stored = defaults.object(forKey: XGramExperiments.prefix + key + ".value") as? Int ?? fallback
++        return min(limits.upperBound, max(limits.lowerBound, stored))
++    }
++
++    /// The list combines the bottom inset of a row and the top inset of the next row.
++    public static func spacing(defaults: UserDefaults = .standard) -> CGFloat? {
++        return value("B13.space", fallback: 4, limits: 0...12, defaults: defaults).map { CGFloat($0) * 0.5 }
++    }
++
++    public static func radius(defaults: UserDefaults = .standard) -> CGFloat? {
++        return value("B13.radius", fallback: 16, limits: 4...16, defaults: defaults).map { CGFloat($0) }
++    }
++
++    public static func media(_ size: CGSize, sticker: Bool, availableWidth: @autoclosure () -> CGFloat, defaults: UserDefaults = .standard) -> CGSize {
++        guard size.width > 0, size.height > 0,
++              let percent = value(sticker ? "B13.sticker" : "B13.round", fallback: 100, limits: 50...140, defaults: defaults) else {
++            return size
++        }
++        let width = min(max(1.0, availableWidth()), size.width * CGFloat(percent / 10 * 10) / 100.0)
++        return CGSize(width: width, height: width * size.height / size.width)
++    }
++}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramReadThrough.swift b/submodules/TelegramCore/Sources/Settings/XGramReadThrough.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..b9c705090e32f199bf172f20b1baab5b88647a90
@@ -25583,7 +25761,7 @@ index 227b5c0d67c3d891e5f57257b9387ea445a84bc0..a918e40469bdd1026dcf9567a9a56d75
          self.isPreview = isPreview
          
 diff --git a/submodules/TelegramPresentationData/Sources/PresentationData.swift b/submodules/TelegramPresentationData/Sources/PresentationData.swift
-index 48fb69edf257458a79af027c58e7caecd750f9ab..1bd28c84f538944c470b32a63a0c591e213821be 100644
+index 48fb69edf257458a79af027c58e7caecd750f9ab..2a0e530dc316db2c6adb30a0ac6fbecaab5852b1 100644
 --- a/submodules/TelegramPresentationData/Sources/PresentationData.swift
 +++ b/submodules/TelegramPresentationData/Sources/PresentationData.swift
 @@ -69,6 +69,8 @@ public struct PresentationChatBubbleCorners: Equatable, Hashable {
@@ -25595,7 +25773,7 @@ index 48fb69edf257458a79af027c58e7caecd750f9ab..1bd28c84f538944c470b32a63a0c591e
      // Mirrors PresentationChatBubbleSettings.bubbleMode. Only the app's presentation data carries false: every other
      // constructor keeps the default, so surfaces outside the chat keep their bubbles.
      public var bubbleMode: Bool
-@@ -88,6 +90,13 @@ public struct PresentationChatBubbleCorners: Equatable, Hashable {
+@@ -88,6 +90,17 @@ public struct PresentationChatBubbleCorners: Equatable, Hashable {
      public init(settings: PresentationChatBubbleSettings) {
          self.init(mainRadius: CGFloat(settings.mainRadius), auxiliaryRadius: CGFloat(settings.auxiliaryRadius), mergeBubbleCorners: settings.mergeBubbleCorners, bubbleMode: settings.bubbleMode, serifMessageText: settings.serifMessageFont)
      }
@@ -25604,6 +25782,10 @@ index 48fb69edf257458a79af027c58e7caecd750f9ab..1bd28c84f538944c470b32a63a0c591e
 +    public func applyingXGramMessageTailPreference() -> PresentationChatBubbleCorners {
 +        var result = self
 +        result.xgramRemovesMessageTails = UserDefaults.standard.bool(forKey: "XGram.removeMessageTails")
++        if let radius = XGramMessageGeometry.radius() {
++            result.mainRadius = radius
++            result.auxiliaryRadius = min(result.auxiliaryRadius, radius)
++        }
 +        return result
 +    }
  }
@@ -26035,7 +26217,7 @@ index 727bb3507a3e4874477780f538c4645b6414f252..5d58274bafacd4522e23f9d1ae539431
          var messageContainers: [ChatLoadingPlaceholderMessageContainer] = []
          for _ in 0 ..< 14 {
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageAnimatedStickerItemNode/Sources/ChatMessageAnimatedStickerItemNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageAnimatedStickerItemNode/Sources/ChatMessageAnimatedStickerItemNode.swift
-index 6b2da6e4eda69150b73db60765c814f45abffb9d..b6f385b809260dbe07cfacb6242e4b5c42b359dd 100644
+index 6b2da6e4eda69150b73db60765c814f45abffb9d..905238b0dea1090e9564751dcf6bbab9e4927e9f 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageAnimatedStickerItemNode/Sources/ChatMessageAnimatedStickerItemNode.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageAnimatedStickerItemNode/Sources/ChatMessageAnimatedStickerItemNode.swift
 @@ -1066,6 +1066,9 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
@@ -26048,7 +26230,22 @@ index 6b2da6e4eda69150b73db60765c814f45abffb9d..b6f385b809260dbe07cfacb6242e4b5c
              
              var isEmoji = false
              if let _ = telegramDice {
-@@ -1176,7 +1179,7 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
+@@ -1147,6 +1150,14 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
+             let displayLeftInset = params.leftInset + layoutConstants.bubble.edgeInset + avatarInset
+             
+             
++            if !isEmoji, telegramFile != nil, telegramDice == nil {
++                let scaled = xgramChatMediaSize(imageSize, sticker: true, item: item, params: params, constants: layoutConstants, avatarInset: avatarInset, deliveryFailedInset: deliveryFailedInset, padding: imageInset * 2.0 + imageHorizontalOffset)
++                if imageSize.height > 0, scaled != imageSize {
++                    imageVerticalInset *= scaled.height / imageSize.height
++                    imageHorizontalOffset *= scaled.height / imageSize.height
++                }
++                imageSize = scaled
++            }
+             var innerImageSize = imageSize
+             imageSize = CGSize(width: imageSize.width + imageInset * 2.0, height: imageSize.height + imageInset * 2.0)
+             var imageFrame = CGRect(origin: CGPoint(x: 0.0 + (incoming ? (params.leftInset + layoutConstants.bubble.edgeInset + avatarInset + layoutConstants.bubble.contentInsets.left) : (params.width - params.rightInset - imageSize.width - layoutConstants.bubble.edgeInset - layoutConstants.bubble.contentInsets.left - deliveryFailedInset - imageHorizontalOffset)), y: imageVerticalInset + imageTopPadding), size: CGSize(width: imageSize.width, height: imageSize.height))
+@@ -1176,7 +1187,7 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
              var dateReplies = 0
              var starsCount: Int64?
              var tonAmount: Int64?
@@ -26057,7 +26254,7 @@ index 6b2da6e4eda69150b73db60765c814f45abffb9d..b6f385b809260dbe07cfacb6242e4b5c
              if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
                  dateReactionsAndPeers = ([], [])
              }
-@@ -1497,7 +1500,7 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
+@@ -1497,7 +1508,7 @@ public class ChatMessageAnimatedStickerItemNode: ChatMessageItemView {
              if shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) {
                  reactions = ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
              } else {
@@ -26175,7 +26372,7 @@ index 67774e5c594b7c43e2148ac22f0623be97753ad2..fe902b5f022f13c09cc663fd32da5188
              }
              if let impressionCount = arguments.impressionCount {
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
-index bf71cb207328261b644bc13dda3f3563bdb761f8..75a7bcdb9b16174fbce0a71e2bdbe7ce1a69f344 100644
+index bf71cb207328261b644bc13dda3f3563bdb761f8..763a47554ad90a30f3357fa885e55d5f815ef933 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
 @@ -163,7 +163,9 @@ public func stringForMessageTimestampStatus(
@@ -26213,6 +26410,16 @@ index bf71cb207328261b644bc13dda3f3563bdb761f8..75a7bcdb9b16174fbce0a71e2bdbe7ce
      }
      
      var authorTitle = messageTimestampStatusAuthorTitle(context: context, message: message, strings: strings, nameDisplayOrder: nameDisplayOrder)
+@@ -258,5 +262,9 @@ public func stringForMessageTimestampStatus(
+         }
+     }
+     
++    if XGramExperiments.enabled("B13.forwards"), !associatedData.isForwardOptionsPreview, message.scheduleTime == nil,
++       let count = message.attributes.compactMap({ ($0 as? ForwardCountMessageAttribute)?.count }).first, count > 0 {
++        dateText = "↗︎" + compactNumericCountString(count, decimalSeparator: dateTimeFormat.decimalSeparator) + " " + dateText
++    }
+     return dateText
+ }
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageFactCheckBubbleContentNode/Sources/ChatMessageFactCheckBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageFactCheckBubbleContentNode/Sources/ChatMessageFactCheckBubbleContentNode.swift
 index 19a1eff7d38b710bcd84e04eb42eaf52f255f90c..28fe27a3f6f96f0f3d4a5a18cdc8545fe6345ea1 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageFactCheckBubbleContentNode/Sources/ChatMessageFactCheckBubbleContentNode.swift
@@ -26541,8 +26748,21 @@ index 611aa4e4a5c5c2954930ca167ff5927a96123cfb..c15024e7b589a81b8d853edaf70b1843
                  if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
                      dateReactionsAndPeers = ([], [])
                  }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoBubbleContentNode/Sources/ChatMessageInstantVideoBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoBubbleContentNode/Sources/ChatMessageInstantVideoBubbleContentNode.swift
+index 8a9f478fd086c2e77206422302a9e515e17615b7..719a1c80861aed6c547988fc5d9d980b08f1c9ae 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoBubbleContentNode/Sources/ChatMessageInstantVideoBubbleContentNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoBubbleContentNode/Sources/ChatMessageInstantVideoBubbleContentNode.swift
+@@ -267,7 +267,7 @@ public class ChatMessageInstantVideoBubbleContentNode: ChatMessageBubbleContentN
+             }
+             
+             var isPlaying = false
+-            let normalDisplaySize = layoutConstants.instantVideo.dimensions
++            let normalDisplaySize = XGramMessageGeometry.media(layoutConstants.instantVideo.dimensions, sticker: false, availableWidth: min(404.0, constrainedSize.width - avatarInset - 2.0))
+             var displaySize = normalDisplaySize
+             let maximumDisplaySize = CGSize(width: min(404, constrainedSize.width - 2.0), height: min(404, constrainedSize.width - 2.0))
+             if (item.associatedData.currentlyPlayingMessageId == item.message.index || forceIsPlaying) && (!isViewOnceMessage || item.associatedData.isStandalone) {
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoItemNode/Sources/ChatMessageInstantVideoItemNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoItemNode/Sources/ChatMessageInstantVideoItemNode.swift
-index 7012ff8fe9a012305fa444b85560db577632091f..e45a12352b38c872dfe6c7e99e73d9713a54e59d 100644
+index 7012ff8fe9a012305fa444b85560db577632091f..44112656e86503efb2df6f3a1577a1819fed535b 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoItemNode/Sources/ChatMessageInstantVideoItemNode.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageInstantVideoItemNode/Sources/ChatMessageInstantVideoItemNode.swift
 @@ -398,6 +398,9 @@ public class ChatMessageInstantVideoItemNode: ChatMessageItemView, ASGestureReco
@@ -26555,6 +26775,15 @@ index 7012ff8fe9a012305fa444b85560db577632091f..e45a12352b38c872dfe6c7e99e73d971
              
              var layoutInsets = layoutConstants.instantVideo.insets
              if dateHeaderAtBottom.hasDate && dateHeaderAtBottom.hasTopic {
+@@ -417,7 +420,7 @@ public class ChatMessageInstantVideoItemNode: ChatMessageItemView, ASGestureReco
+             }
+             
+             var isPlaying = false
+-            let normalDisplaySize = layoutConstants.instantVideo.dimensions
++            let normalDisplaySize = xgramChatMediaSize(layoutConstants.instantVideo.dimensions, sticker: false, item: item, params: params, constants: layoutConstants, avatarInset: avatarInset, deliveryFailedInset: deliveryFailedInset)
+             var displaySize = normalDisplaySize
+             let maximumDisplaySize = CGSize(width: min(404, params.width - 20.0), height: min(404, params.width - 20.0))
+             var effectiveAvatarInset = avatarInset
 @@ -619,7 +622,7 @@ public class ChatMessageInstantVideoItemNode: ChatMessageItemView, ASGestureReco
              if shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) {
                  reactions = ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
@@ -26564,6 +26793,33 @@ index 7012ff8fe9a012305fa444b85560db577632091f..e45a12352b38c872dfe6c7e99e73d971
              }
              
              var reactionButtonsFinalize: ((CGFloat) -> (CGSize, (_ animation: ListViewItemUpdateAnimation) -> ChatMessageReactionButtonsNode))?
+@@ -1353,7 +1356,6 @@ public class ChatMessageInstantVideoItemNode: ChatMessageItemView, ASGestureReco
+         }
+         
+         var isPlaying = false
+-        var displaySize = layoutConstants.instantVideo.dimensions
+         let maximumDisplaySize = CGSize(width: min(404, params.width - 20.0), height: min(404, params.width - 20.0))
+         if item.associatedData.currentlyPlayingMessageId == item.message.index {
+             isPlaying = true
+@@ -1374,12 +1376,16 @@ public class ChatMessageInstantVideoItemNode: ChatMessageItemView, ASGestureReco
+         
+         let makeVideoLayout = self.interactiveVideoNode.asyncLayout()
+         
++        var displaySize = xgramChatMediaSize(layoutConstants.instantVideo.dimensions, sticker: false, item: item, params: params, constants: layoutConstants, avatarInset: avatarInset, deliveryFailedInset: deliveryFailedInset)
+         let initialSize: CGSize
+         let targetSize: CGSize
+-        let animationProgress: CGFloat = (currentValue - initialHeight) / (targetHeight - initialHeight)
++        let heightDelta = targetHeight - initialHeight
++        let animationProgress: CGFloat = heightDelta == 0 ? 1.0 : (currentValue - initialHeight) / heightDelta
+         let scaleProgress: CGFloat
+         var effectiveAvatarInset = avatarInset
+-        if abs(targetHeight - initialHeight) > 80.0 {
++        // A large resting round video can expand by less than the usual 80 points.
++        let smallExpansion = displaySize != layoutConstants.instantVideo.dimensions && abs(heightDelta) > 0.0 && abs(abs(heightDelta) - (maximumDisplaySize.height - displaySize.height)) <= 1.0
++        if abs(heightDelta) > 80.0 || smallExpansion {
+             if currentValue < targetHeight {
+                 initialSize = displaySize
+                 targetSize = maximumDisplaySize
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift
 index 879072447d329e0f34259a1ca15172eb67232b71..d653bc15dd7820ff2cf305868f199a7ae623f317 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageInteractiveFileNode/Sources/ChatMessageInteractiveFileNode.swift
@@ -26778,6 +27034,40 @@ index 46d9a7f57007798edc7cd69ae6bd757a268144df..08c258cf69f900e952029669e0857ae6
              if bottomDateHeaderId != self.dateHeader.id {
                  dateAtBottom.hasDate = true
              }
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageItemView/Sources/ChatMessageItemView.swift b/submodules/TelegramUI/Components/Chat/ChatMessageItemView/Sources/ChatMessageItemView.swift
+index c445d7a114b94e7bb6db5daebd070e90076509f4..6e0f1f103eb8c70b7cef175164ed204ccee93122 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageItemView/Sources/ChatMessageItemView.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageItemView/Sources/ChatMessageItemView.swift
+@@ -36,9 +36,29 @@ public func chatMessageItemLayoutConstants(_ constants: (ChatMessageItemLayoutCo
+     result.text.bubbleInsets.left = textInset
+     result.text.bubbleInsets.right = textInset
+     result.instantVideo.dimensions = params.width > 320.0 ? constants.1.instantVideo.dimensions : constants.0.instantVideo.dimensions
++    if let spacing = XGramMessageGeometry.spacing() {
++        result.bubble.defaultSpacing = spacing
++        result.bubble.mergedSpacing = spacing
++        result.instantVideo.insets.top = spacing
++        result.instantVideo.insets.bottom = spacing
++    }
+     return result
+ }
+ 
++/// Measure at the final size so hit testing, status labels, reactions and the preview
++/// transition all share the same frame. Reserve the side column used by replies.
++public func xgramChatMediaSize(_ size: CGSize, sticker: Bool, item: ChatMessageItem, params: ListViewItemLayoutParams, constants: ChatMessageItemLayoutConstants, avatarInset: CGFloat, deliveryFailedInset: CGFloat, padding: CGFloat = 0.0) -> CGSize {
++    func availableWidth() -> CGFloat {
++        let hasSideText = item.message.forwardInfo != nil || item.message.attributes.contains(where: {
++            $0 is ReplyMessageAttribute || $0 is QuotedReplyMessageAttribute || $0 is ReplyStoryAttribute || $0 is InlineBotMessageAttribute
++        })
++        let sideInset: CGFloat = hasSideText ? 84.0 : 40.0
++        let fullWidth = params.width - params.leftInset - params.rightInset - avatarInset - deliveryFailedInset
++        return fullWidth - constants.bubble.edgeInset * 2.0 - constants.bubble.contentInsets.left - padding - sideInset
++    }
++    return XGramMessageGeometry.media(size, sticker: sticker, availableWidth: availableWidth())
++}
++
+ public enum ChatMessageItemBottomNeighbor {
+     case none
+     case merged(semi: Bool)
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageJoinedChannelBubbleContentNode/Sources/ChatMessageJoinedChannelBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageJoinedChannelBubbleContentNode/Sources/ChatMessageJoinedChannelBubbleContentNode.swift
 index d1a7f7bd500e4a049cd2271e2e54bd0100b8b468..587ed87245e17f2d2bba06d4c32cefdf863f0cbf 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageJoinedChannelBubbleContentNode/Sources/ChatMessageJoinedChannelBubbleContentNode.swift
@@ -26844,7 +27134,7 @@ index e86d6d9035fb87a2ff434a138c7a9ec578135600..d608d394b17d14c87d41036d28a8ef7f
                      context: item.context,
                      presentationData: item.presentationData,
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageReplyInfoNode/Sources/ChatMessageReplyInfoNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageReplyInfoNode/Sources/ChatMessageReplyInfoNode.swift
-index 490443fc48020618cc67bd9c1b0cd8580e1a6710..b673035df6503a73a8ee5e7c447c8097be0e9e75 100644
+index 490443fc48020618cc67bd9c1b0cd8580e1a6710..c684b57fc421b6b80cb419a2c011b45c37fe6ec6 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageReplyInfoNode/Sources/ChatMessageReplyInfoNode.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageReplyInfoNode/Sources/ChatMessageReplyInfoNode.swift
 @@ -853,7 +853,7 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
@@ -26856,6 +27146,30 @@ index 490443fc48020618cc67bd9c1b0cd8580e1a6710..b673035df6503a73a8ee5e7c447c8097
                  }
                  
                  titleNode.frame = CGRect(origin: CGPoint(x: leftInset - textInsets.left - 2.0, y: spacing - textInsets.top + 1.0), size: titleLayout.size)
+@@ -947,8 +947,9 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
+                 
+                 node.backgroundView.frame = backgroundFrame
+                 
++                let simple = XGramExperiments.enabled("B13.quote")
+                 var pattern: MessageInlineBlockBackgroundView.Pattern?
+-                if let backgroundEmojiId = author?.backgroundEmojiId {
++                if !simple, let backgroundEmojiId = author?.backgroundEmojiId {
+                     pattern = MessageInlineBlockBackgroundView.Pattern(
+                         context: arguments.context,
+                         fileId: backgroundEmojiId,
+@@ -973,9 +974,9 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
+                     size: backgroundFrame.size,
+                     isTransparent: isTransparent,
+                     primaryColor: mainColor,
+-                    secondaryColor: secondaryColor,
+-                    thirdColor: tertiaryColor,
+-                    backgroundColor: nil,
++                    secondaryColor: simple ? nil : secondaryColor,
++                    thirdColor: simple ? nil : tertiaryColor,
++                    backgroundColor: simple ? .clear : nil,
+                     pattern: pattern,
+                     animation: animation
+                 )
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode/Sources/ChatMessageRestrictedBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode/Sources/ChatMessageRestrictedBubbleContentNode.swift
 index 0dafb5b39a062eec15e69bb01d215ead1ec25365..757cbf3a9f245078e6dc4d1c0ac52c679c4b4664 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageRestrictedBubbleContentNode/Sources/ChatMessageRestrictedBubbleContentNode.swift
@@ -26937,7 +27251,7 @@ index fcfc2a50334be67317aa6d457af4364f08b0c349..98a9c5156f55e65ca77e2828c6934f55
      public func update(presentationData: ChatPresentationData, controllerInteraction: ChatControllerInteraction, chatLocation: ChatLocation, subject: ChatControllerSubject?, message: EngineMessage, accountPeerId: EnginePeer.Id, disableComments: Bool = false, isSummarize: Bool = false) -> CGSize {
          let isGlass = !presentationData.chatBubbleCorners.bubbleMode
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageStickerItemNode/Sources/ChatMessageStickerItemNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageStickerItemNode/Sources/ChatMessageStickerItemNode.swift
-index 069165a255426c11eef99e7e690c1b7c022a3cc6..be83fc819157e7ff65d7069683d2684bbc56c1ad 100644
+index 069165a255426c11eef99e7e690c1b7c022a3cc6..df494d20f1f8979bb9488198463390f85f405053 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageStickerItemNode/Sources/ChatMessageStickerItemNode.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageStickerItemNode/Sources/ChatMessageStickerItemNode.swift
 @@ -612,6 +612,9 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
@@ -26950,7 +27264,17 @@ index 069165a255426c11eef99e7e690c1b7c022a3cc6..be83fc819157e7ff65d7069683d2684b
              
              var layoutInsets = UIEdgeInsets(top: mergedTop.merged ? layoutConstants.bubble.mergedSpacing : layoutConstants.bubble.defaultSpacing, left: 0.0, bottom: mergedBottom.merged ? layoutConstants.bubble.mergedSpacing : layoutConstants.bubble.defaultSpacing, right: 0.0)
              if dateHeaderAtBottom.hasDate && dateHeaderAtBottom.hasTopic {
-@@ -657,7 +660,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
+@@ -633,6 +636,9 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
+             let displayLeftInset = params.leftInset + layoutConstants.bubble.edgeInset + avatarInset
+             
+             let innerImageInset: CGFloat = 10.0
++            if !isEmoji, telegramFile != nil {
++                imageSize = xgramChatMediaSize(imageSize, sticker: true, item: item, params: params, constants: layoutConstants, avatarInset: avatarInset, deliveryFailedInset: deliveryFailedInset, padding: innerImageInset * 2.0)
++            }
+             let innerImageSize = CGSize(width: imageSize.width + innerImageInset * 2.0, height: imageSize.height + innerImageInset * 2.0)
+             var imageFrame = CGRect(origin: CGPoint(x: 0.0 + (incoming ? (params.leftInset + layoutConstants.bubble.edgeInset + avatarInset + layoutConstants.bubble.contentInsets.left) : (params.width - params.rightInset - innerImageSize.width - layoutConstants.bubble.edgeInset - layoutConstants.bubble.contentInsets.left - deliveryFailedInset)), y: -innerImageInset), size: innerImageSize)
+             
+@@ -657,7 +663,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
              var viewCount: Int? = nil
              var dateReplies = 0
              var starsCount: Int64?
@@ -26959,7 +27283,7 @@ index 069165a255426c11eef99e7e690c1b7c022a3cc6..be83fc819157e7ff65d7069683d2684b
              if item.message.isRestricted(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) {
                  dateReactionsAndPeers = ([], [])
              }
-@@ -966,7 +969,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
+@@ -966,7 +972,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
              if shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) {
                  reactions = ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
              } else {
@@ -35289,10 +35613,10 @@ index 0000000000000000000000000000000000000000..18be03646dcf5448d6a9647efb2f4f24
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..23ec96b5b7a1939f2999c3b0ada1ed36c5e1b78e
+index 0000000000000000000000000000000000000000..d5f118170fc6c1212ba92ec38f95833a2ef840d8
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramArchivedChatItems.swift
-@@ -0,0 +1,939 @@
+@@ -0,0 +1,941 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -36047,11 +36371,13 @@ index 0000000000000000000000000000000000000000..23ec96b5b7a1939f2999c3b0ada1ed36
 +                    dimensions = nil
 +                }
 +                if isSticker {
-+                    let side = min(contentWidth, 154.0)
++                    let base = CGSize(width: 154.0, height: 154.0)
++                    let side = min(contentWidth, XGramMessageGeometry.media(base, sticker: true, availableWidth: contentWidth).width)
 +                    let fitted = (dimensions ?? CGSize(width: 512.0, height: 512.0)).aspectFitted(CGSize(width: side, height: side))
 +                    attachmentSize = CGSize(width: max(1.0, fitted.width), height: max(38.0, fitted.height))
 +                } else {
-+                    attachmentSize = xgramArchiveMediaSize(contentWidth: contentWidth + mediaExtension * 2.0, dimensions: dimensions, isRoundVideo: isRoundVideo, maximumSize: constants.image.maxDimensions)
++                    let natural = xgramArchiveMediaSize(contentWidth: contentWidth + mediaExtension * 2.0, dimensions: dimensions, isRoundVideo: isRoundVideo, maximumSize: constants.image.maxDimensions)
++                    attachmentSize = isRoundVideo ? XGramMessageGeometry.media(natural, sticker: false, availableWidth: contentWidth) : natural
 +                }
 +            } else if let attachment {
 +                let width = attachment.byteCount == 0 ? unavailableLayout.size.width + 14.0 : max(120.0, 41.0 + nameLayout.size.width)
@@ -41759,3 +42085,17 @@ index 0000000000000000000000000000000000000000..33ca9b0a69869c94362ea22afb919c14
 +        }
 +    }
 +}
+diff --git a/submodules/TextFormat/Sources/StringWithAppliedEntities.swift b/submodules/TextFormat/Sources/StringWithAppliedEntities.swift
+index 58f40835f6024e8fd3fe89f4dee9114826619c2b..f8a61d6fcffd2542955bac7503e0742122feac8b 100644
+--- a/submodules/TextFormat/Sources/StringWithAppliedEntities.swift
++++ b/submodules/TextFormat/Sources/StringWithAppliedEntities.swift
+@@ -451,7 +451,8 @@ public func stringWithAppliedEntities(_ text: String, entities: [MessageTextEnti
+             case let .BlockQuote(isCollapsed):
+                 addFontAttributes(range, .blockQuote)
+                 
+-                string.addAttribute(NSAttributedString.Key(rawValue: "Attribute__Blockquote"), value: TextNodeBlockQuoteData(kind: .quote, title: nil, color: baseQuoteTintColor, secondaryColor: baseQuoteSecondaryTintColor, tertiaryColor: baseQuoteTertiaryTintColor, backgroundColor: baseQuoteTintColor.withMultipliedAlpha(0.1), isCollapsible: isCollapsed), range: range)
++                let simple = XGramExperiments.enabled("B13.quote")
++                string.addAttribute(NSAttributedString.Key(rawValue: "Attribute__Blockquote"), value: TextNodeBlockQuoteData(kind: .quote, title: nil, color: baseQuoteTintColor, secondaryColor: simple ? nil : baseQuoteSecondaryTintColor, tertiaryColor: simple ? nil : baseQuoteTertiaryTintColor, backgroundColor: simple ? .clear : baseQuoteTintColor.withMultipliedAlpha(0.1), isCollapsible: isCollapsed), range: range)
+             case .BankCard:
+                 string.addAttribute(NSAttributedString.Key.foregroundColor, value: linkColor, range: range)
+                 if underlineLinks && underlineAllLinks {
