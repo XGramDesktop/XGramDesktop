@@ -7486,16 +7486,17 @@ index 0000000000000000000000000000000000000000..877294171fd02e2d0710dfb72be2390c
 +}
 diff --git a/build-system/xgram/LabRoundChecks.swift b/build-system/xgram/LabRoundChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c7bac1a63067fab48eae80b00ca68e396f00853a
+index 0000000000000000000000000000000000000000..d2a2793ff09a0c1a6a88b12f6b9a5a76a376ae61
 --- /dev/null
 +++ b/build-system/xgram/LabRoundChecks.swift
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,91 @@
 +import AVFoundation
++import CoreGraphics
 +import Foundation
 +
 +@main
 +struct LabRoundChecks {
-+    static func main() throws {
++    static func main() async throws {
 +        precondition(XGramRoundSlice(duration: .infinity) == nil)
 +        precondition(XGramRoundSlice(duration: .nan) == nil)
 +        precondition(XGramRoundSlice(duration: 0.1) == nil)
@@ -7535,7 +7536,8 @@ index 0000000000000000000000000000000000000000..c7bac1a63067fab48eae80b00ca68e39
 +        defer { try? FileManager.default.removeItem(at: folder) }
 +        let url = URL(fileURLWithPath: "Tests/CallUITest/Resources/test2.mp4")
 +        let movie = AVURLAsset(url: url)
-+        precondition(movie.tracks(withMediaType: .audio).isEmpty)
++        let movieAudio = try await movie.loadTracks(withMediaType: .audio)
++        precondition(movieAudio.isEmpty)
 +        let audioURL = folder.appendingPathComponent("silence.caf")
 +        do {
 +            let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
@@ -7546,17 +7548,19 @@ index 0000000000000000000000000000000000000000..c7bac1a63067fab48eae80b00ca68e39
 +            try writer.write(from: pcm)
 +        }
 +        let sound = AVURLAsset(url: audioURL)
++        let movieVideo = try await movie.loadTracks(withMediaType: .video)
++        let soundTracks = try await sound.loadTracks(withMediaType: .audio)
 +        let combined = AVMutableComposition()
 +        let range = CMTimeRange(start: .zero, duration: CMTime(seconds: 1.5, preferredTimescale: 600))
-+        try combined.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(range, of: movie.tracks(withMediaType: .video)[0], at: .zero)
-+        try combined.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(range, of: sound.tracks(withMediaType: .audio)[0], at: .zero)
-+        try check(asset: movie, folder: folder, mute: false, expectAudio: false)
-+        try check(asset: combined, folder: folder, mute: false, expectAudio: true)
-+        try check(asset: combined, folder: folder, mute: true, expectAudio: false)
++        try combined.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(range, of: movieVideo[0], at: .zero)
++        try combined.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(range, of: soundTracks[0], at: .zero)
++        try await check(asset: movie, folder: folder, mute: false, expectAudio: false)
++        try await check(asset: combined, folder: folder, mute: false, expectAudio: true)
++        try await check(asset: combined, folder: folder, mute: true, expectAudio: false)
 +    }
 +
-+    private static func check(asset: AVAsset, folder: URL, mute: Bool, expectAudio: Bool) throws {
-+        let source = XGramRoundSource(asset: asset)!
++    private static func check(asset: AVAsset, folder: URL, mute: Bool, expectAudio: Bool) async throws {
++        let source = try await XGramRoundSource(asset: asset)!
 +        var slice = source.initialSlice
 +        slice.move(to: 0.25)
 +        slice.resize(to: 1)
@@ -7565,13 +7569,16 @@ index 0000000000000000000000000000000000000000..c7bac1a63067fab48eae80b00ca68e39
 +        crop.pan(dx: -200, dy: 100)
 +        let output = folder.appendingPathComponent(UUID().uuidString + ".mp4")
 +        let session = try source.export(slice: slice, crop: crop, mute: mute, output: output)!
-+        let semaphore = DispatchSemaphore(value: 0)
-+        session.exportAsynchronously { semaphore.signal() }
-+        precondition(semaphore.wait(timeout: .now() + 15) == .success && session.status == .completed)
++        await session.export()
++        precondition(session.status == .completed)
 +        let result = AVURLAsset(url: output)
-+        precondition(abs(result.duration.seconds - 1.0) < 0.05)
-+        precondition(result.tracks(withMediaType: .video)[0].naturalSize == CGSize(width: 384, height: 384))
-+        precondition(result.tracks(withMediaType: .audio).isEmpty != expectAudio)
++        let time = try await result.load(.duration)
++        let videos = try await result.loadTracks(withMediaType: .video)
++        let sound = try await result.loadTracks(withMediaType: .audio)
++        let size = try await videos[0].load(.naturalSize)
++        precondition(abs(time.seconds - 1.0) < 0.05)
++        precondition(size == CGSize(width: 384, height: 384))
++        precondition(sound.isEmpty != expectAudio)
 +    }
 +}
 diff --git a/build-system/xgram/LabStickerChecks.swift b/build-system/xgram/LabStickerChecks.swift
@@ -9155,10 +9162,10 @@ index 0000000000000000000000000000000000000000..4db050a58774f6c6c071bc5521af2a28
 +            subprocess.run([executable], check=True, timeout=30)
 diff --git a/build-system/xgram/test_lab_media.py b/build-system/xgram/test_lab_media.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..91f66ee02a9a224df16d8472d7b79e66eb6a69a8
+index 0000000000000000000000000000000000000000..3c92e01d2da570cf5bef6edfa78d12aa573249b9
 --- /dev/null
 +++ b/build-system/xgram/test_lab_media.py
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,120 @@
 +from pathlib import Path
 +import platform
 +import subprocess
@@ -9190,9 +9197,10 @@ index 0000000000000000000000000000000000000000..91f66ee02a9a224df16d8472d7b79e66
 +            self.assertIn(value, editor)
 +        self.assertNotIn(".Animated", editor)
 +        model = read(CHAT / "XGramRoundExport.swift")
-+        self.assertIn("!asset.hasProtectedContent", model)
++        self.assertIn("try await asset.load(.hasProtectedContent)", model)
++        self.assertIn("guard !protected, playable, exportable", model)
 +        self.assertIn("AVMutableVideoComposition", model)
-+        self.assertIn("asset.tracks(withMediaType: .audio)", model)
++        self.assertIn("asset.loadTracks(withMediaType: .audio)", model)
 +        self.assertNotIn("silent", model)
 +
 +    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS AVFoundation")
@@ -37651,10 +37659,10 @@ index 0000000000000000000000000000000000000000..be22cc7c63dffe449927e4659d8c102e
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramRoundExport.swift b/submodules/TelegramUI/Sources/Chat/XGramRoundExport.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6558fb51473cec4c77d401fc089c0a62230a6668
+index 0000000000000000000000000000000000000000..c7428b63cba226e7dd9dfc95b7c3fc6a2232921d
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramRoundExport.swift
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,160 @@
 +import AVFoundation
 +import CoreGraphics
 +import Foundation
@@ -37746,15 +37754,29 @@ index 0000000000000000000000000000000000000000..6558fb51473cec4c77d401fc089c0a62
 +    let initialSlice: XGramRoundSlice
 +    let initialCrop: XGramRoundCrop
 +
-+    init?(asset: AVAsset) {
-+        guard !asset.hasProtectedContent, asset.isPlayable, asset.isExportable,
-+              let video = asset.tracks(withMediaType: .video).first else { return nil }
-+        let range = overlap(video.timeRange, CMTimeRange(start: .zero, duration: asset.duration))
++    private let orientation: CGAffineTransform
++    private let audioTime: CMTimeRange?
++
++    init?(asset: AVAsset) async throws {
++        let protected = try await asset.load(.hasProtectedContent)
++        let playable = try await asset.load(.isPlayable)
++        let exportable = try await asset.load(.isExportable)
++        guard !protected, playable, exportable else { return nil }
++        let videos = try await asset.loadTracks(withMediaType: .video)
++        let sounds = try await asset.loadTracks(withMediaType: .audio)
++        guard let video = videos.first else { return nil }
++        let duration = try await asset.load(.duration)
++        let videoTime = try await video.load(.timeRange)
++        let naturalSize = try await video.load(.naturalSize)
++        let transform = try await video.load(.preferredTransform)
++        let range = overlap(videoTime, CMTimeRange(start: .zero, duration: duration))
 +        guard let slice = XGramRoundSlice(duration: range.duration.seconds),
-+              let crop = XGramRoundCrop(size: video.naturalSize, transform: video.preferredTransform) else { return nil }
++              let crop = XGramRoundCrop(size: naturalSize, transform: transform) else { return nil }
 +        self.asset = asset
 +        self.video = video
-+        self.audio = asset.tracks(withMediaType: .audio).first
++        self.audio = sounds.first
++        self.audioTime = try await sounds.first?.load(.timeRange)
++        self.orientation = transform
 +        self.timeRange = range
 +        self.initialSlice = slice
 +        self.initialCrop = crop
@@ -37772,8 +37794,8 @@ index 0000000000000000000000000000000000000000..6558fb51473cec4c77d401fc089c0a62
 +        guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { return nil }
 +        try track.insertTimeRange(range, of: self.video, at: .zero)
 +
-+        if !mute, let audio = self.audio {
-+            let audioRange = overlap(range, audio.timeRange)
++        if !mute, let audio = self.audio, let audioTime = self.audioTime {
++            let audioRange = overlap(range, audioTime)
 +            if audioRange.duration.seconds > 0 {
 +                guard let soundtrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { return nil }
 +                try soundtrack.insertTimeRange(audioRange, of: audio, at: CMTimeSubtract(audioRange.start, range.start))
@@ -37781,7 +37803,7 @@ index 0000000000000000000000000000000000000000..6558fb51473cec4c77d401fc089c0a62
 +        }
 +
 +        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
-+        layer.setTransform(crop.transform(from: self.video.preferredTransform, side: Self.side), at: .zero)
++        layer.setTransform(crop.transform(from: self.orientation, side: Self.side), at: .zero)
 +        let instruction = AVMutableVideoCompositionInstruction()
 +        instruction.timeRange = CMTimeRange(start: .zero, duration: range.duration)
 +        instruction.layerInstructions = [layer]
@@ -37803,10 +37825,10 @@ index 0000000000000000000000000000000000000000..6558fb51473cec4c77d401fc089c0a62
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramRoundVideoController.swift b/submodules/TelegramUI/Sources/Chat/XGramRoundVideoController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..5b61d277afde03f18db2c77a15346a27ea1d557b
+index 0000000000000000000000000000000000000000..e4008d35023cc3498cef3d89b54cdd51ec409f15
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramRoundVideoController.swift
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,360 @@
 +import AVFoundation
 +import AccountContext
 +import Foundation
@@ -37940,18 +37962,17 @@ index 0000000000000000000000000000000000000000..5b61d277afde03f18db2c77a15346a27
 +
 +    private func inspect(_ asset: AVAsset) {
 +        let generation = self.generation
-+        DispatchQueue.global(qos: .userInitiated).async { [weak self, scope = self.scope] in
-+            let source = withExtendedLifetime(scope) { XGramRoundSource(asset: asset) }
-+            DispatchQueue.main.async {
-+                guard let self, self.accepts(generation) else { return }
-+                guard let source else {
-+                    self.failedToLoad()
-+                    return
-+                }
-+                self.source = source
-+                self.configure(source)
-+                self.ready()
++        Task { @MainActor [weak self, scope = self.scope] in
++            defer { withExtendedLifetime(scope) {} }
++            let source = try? await XGramRoundSource(asset: asset)
++            guard let self, self.accepts(generation) else { return }
++            guard let source else {
++                self.failedToLoad()
++                return
 +            }
++            self.source = source
++            self.configure(source)
++            self.ready()
 +        }
 +    }
 +
@@ -38117,21 +38138,21 @@ index 0000000000000000000000000000000000000000..5b61d277afde03f18db2c77a15346a27
 +            return
 +        }
 +        self.session = session
-+        session.exportAsynchronously { [weak self, scope = self.scope] in
-+            defer { try? FileManager.default.removeItem(at: output) }
-+            let prepared: XGramPreparedLocalMedia? = withExtendedLifetime(scope) {
-+                guard session.status == .completed else { return nil }
-+                return xgramPreparedRound(url: output, silent: silent, mute: mute)
++        Task { @MainActor [weak self, scope = self.scope] in
++            defer {
++                withExtendedLifetime(scope) {}
++                try? FileManager.default.removeItem(at: output)
 +            }
-+            DispatchQueue.main.async {
-+                guard let self, self.accepts(generation), self.session === session else { return }
-+                self.session = nil
-+                guard let prepared else {
-+                    self.failedToPrepare()
-+                    return
-+                }
-+                self.store(prepared)
++            await session.export()
++            guard let self, self.accepts(generation), self.session === session else { return }
++            let prepared = session.status == .completed ? await xgramPreparedRound(url: output, silent: silent, mute: mute) : nil
++            guard self.accepts(generation), self.session === session else { return }
++            self.session = nil
++            guard let prepared else {
++                self.failedToPrepare()
++                return
 +            }
++            self.store(prepared)
 +        }
 +    }
 +
@@ -38144,12 +38165,15 @@ index 0000000000000000000000000000000000000000..5b61d277afde03f18db2c77a15346a27
 +    }
 +}
 +
-+private func xgramPreparedRound(url: URL, silent: Bool, mute: Bool) -> XGramPreparedLocalMedia? {
++private func xgramPreparedRound(url: URL, silent: Bool, mute: Bool) async -> XGramPreparedLocalMedia? {
 +    let result = AVURLAsset(url: url)
 +    let side = XGramRoundSource.side
-+    let duration = result.duration.seconds
-+    guard result.tracks(withMediaType: .video).first?.naturalSize == CGSize(width: side, height: side),
-+          !mute || result.tracks(withMediaType: .audio).isEmpty,
++    guard let time = try? await result.load(.duration),
++          let tracks = try? await result.loadTracks(withMediaType: .video), let track = tracks.first,
++          let dimensionsLoaded = try? await track.load(.naturalSize),
++          let audio = try? await result.loadTracks(withMediaType: .audio) else { return nil }
++    let duration = time.seconds
++    guard dimensionsLoaded == CGSize(width: side, height: side), !mute || audio.isEmpty,
 +          duration.isFinite, duration > 0, duration <= 60.0,
 +          let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return nil }
 +    let generator = AVAssetImageGenerator(asset: result)
