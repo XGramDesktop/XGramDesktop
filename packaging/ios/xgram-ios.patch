@@ -7092,10 +7092,10 @@ index 0000000000000000000000000000000000000000..24b63f46df43f7a5dd5a58490af0dbe4
 +}
 diff --git a/build-system/xgram/GiftIndexChecks.swift b/build-system/xgram/GiftIndexChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..776f9736a8ffdc76504ba314839dfc77deb1c342
+index 0000000000000000000000000000000000000000..b771c689010160007922eb3131d4914b1dedd4eb
 --- /dev/null
 +++ b/build-system/xgram/GiftIndexChecks.swift
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,157 @@
 +import Foundation
 +#if os(macOS)
 +import Darwin
@@ -7185,6 +7185,29 @@ index 0000000000000000000000000000000000000000..776f9736a8ffdc76504ba314839dfc77
 +        index.update(count: 4, appendedCount: nil, filter: edit) { _ in gifts[3] }
 +        precondition(index.models == ["C": ["Gold"]] && index.matches.isEmpty)
 +
++        // A selected value first appears on a continuation page. Keep all
++        // earlier matches, then reset from the cached catalog without extraction.
++        let paged = XGramGiftFilterIndex()
++        var partial = XGramGiftFilter()
++        partial.set(.collection, ["A", "B"])
++        partial.set(.model, ["Blue"])
++        partial.set(.backdrop, ["Sky", "Mint"])
++        partial.set(.symbol, ["Night"])
++        var reads = 0
++        for n in 1 ... gifts.count {
++            paged.update(count: n, appendedCount: 1, filter: partial) { i in
++                precondition(i == n - 1)
++                reads += 1
++                return gifts[i]
++            }
++            precondition(paged.matches == gifts.indices.filter { $0 < n && partial.matches(gifts[$0]) })
++        }
++        precondition(reads == gifts.count && paged.matches == [0, 2])
++        precondition(paged.options[.model] == ["Blue", "Red"])
++        paged.update(count: 4, appendedCount: 0, filter: XGramGiftFilter()) { _ in preconditionFailure("Re-extracted cached gift") }
++        precondition(paged.options[.model] == ["Blue", "Gold", "Red"])
++        precondition(paged.options[.symbol] == ["Day", "Night"])
++        precondition(paged.matches.isEmpty)
 +        let search = XGramGiftSearch()
 +        let names = ["КОЛЛЕКЦИЯ", "Gift", "🎁"]
 +        let first = search.advance()
@@ -35159,10 +35182,10 @@ index 0000000000000000000000000000000000000000..6584d6310922400cc5087d11dceea2c0
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c483746e5da867c8fa017409e3c8ef17a7255091
+index 0000000000000000000000000000000000000000..8f7ad0ee852daf285c126aa77318e522e2b7039c
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,228 @@
 +import Foundation
 +
 +struct XGramGiftFacets: Equatable {
@@ -35208,87 +35231,154 @@ index 0000000000000000000000000000000000000000..c483746e5da867c8fa017409e3c8ef17
 +/// One instance per profile list, used only on its serial indexing queue.
 +final class XGramGiftFilterIndex {
 +    typealias Field = XGramGiftFilter.Field
++
++    // Keep one copy of each name, not four strings per gift. Zero denotes an
++    // absent attribute. IDs never move when the display order changes.
++    private struct Column {
++        var ids: [String: UInt32] = [:]
++        var names: [String] = [""]
++        var ordered: [String] = []
++
++        @discardableResult
++        mutating func intern(_ value: String?) -> UInt32 {
++            guard let value, !value.isEmpty else { return 0 }
++            if let id = self.ids[value] { return id }
++            let id = UInt32(self.names.count)
++            self.ids[value] = id
++            self.names.append(value)
++            var low = 0
++            var high = self.ordered.count
++            while low < high {
++                let mid = (low + high) / 2
++                if self.ordered[mid].localizedStandardCompare(value) == .orderedAscending {
++                    low = mid + 1
++                } else {
++                    high = mid
++                }
++            }
++            self.ordered.insert(value, at: low)
++            return id
++        }
++
++        func including(_ selected: Set<String>) -> [String] {
++            guard selected.contains(where: { self.ids[$0] == nil }) else { return self.ordered }
++            var result = self
++            for name in selected { result.intern(name) }
++            return result.ordered
++        }
++
++        func selection(_ names: Set<String>) -> Selection {
++            let ids = Set(names.compactMap { self.ids[$0] })
++            return Selection(active: !names.isEmpty, only: ids.count == 1 ? ids.first : nil, ids: ids)
++        }
++    }
++
++    private struct Selection {
++        let active: Bool
++        let only: UInt32?
++        let ids: Set<UInt32>
++
++        func allows(_ id: UInt32) -> Bool {
++            if !self.active { return true }
++            if let only { return id == only }
++            return self.ids.contains(id)
++        }
++    }
++
++    private struct Row {
++        let collection: UInt32
++        let model: UInt32
++        let backdrop: UInt32
++        let symbol: UInt32
++    }
++
++    private var rows: [Row] = []
++    private var collections = Column()
++    private var allModels = Column()
++    private var backdrops = Column()
++    private var symbols = Column()
++    private var visibleModels = Column()
++    private var visibleBackdrops = Column()
++    private var visibleSymbols = Column()
++    private var pairs = Set<UInt64>()
 +    private(set) var models: [String: Set<String>] = [:]
-+    private var facets: [XGramGiftFacets] = []
 +    private var filter = XGramGiftFilter()
-+    private var seen: [Field: Set<String>] = [:]
 +    private(set) var options: [Field: [String]] = [:]
 +    private(set) var matches: [Int] = []
 +    private(set) var revision = 0
 +
-+    // A filter change reuses the already extracted attributes. A replacement,
-+    // including an edit at the same item count, must discard that cache.
++    // A changed filter reuses both the compact rows and the sorted catalog.
++    // A replacement, even one of identical size, invalidates the entire catalog.
 +    func update(count: Int, appendedCount: Int?, filter: XGramGiftFilter, facetAt: (Int) -> XGramGiftFacets) {
-+        let extending = count >= self.facets.count && appendedCount == count - self.facets.count
-+        let first = extending ? self.facets.count : 0
++        let extending = count >= self.rows.count && appendedCount == count - self.rows.count
++        let rebuild = !extending || self.filter != filter
 +        if !extending {
++            self.collections = Column()
++            self.allModels = Column()
++            self.backdrops = Column()
++            self.symbols = Column()
 +            self.models.removeAll(keepingCapacity: true)
-+            self.facets.removeAll(keepingCapacity: true)
++            self.pairs.removeAll(keepingCapacity: true)
++            self.rows.removeAll(keepingCapacity: true)
 +        }
++        let first = self.rows.count
++        if first == count && !rebuild { return }
 +        for i in first ..< count {
 +            let gift = facetAt(i)
-+            self.facets.append(gift)
-+            if let collection = gift.collection, let model = gift.model {
-+                self.models[collection, default: []].insert(model)
++            let collection = self.collections.intern(gift.collection)
++            let model = self.allModels.intern(gift.model)
++            let backdrop = self.backdrops.intern(gift.backdrop)
++            let symbol = self.symbols.intern(gift.symbol)
++            self.rows.append(Row(collection: collection, model: model, backdrop: backdrop, symbol: symbol))
++            if collection != 0 && model != 0 && self.pairs.insert(UInt64(collection) << 32 | UInt64(model)).inserted {
++                self.models[self.collections.names[Int(collection)], default: []].insert(self.allModels.names[Int(model)])
 +            }
 +        }
 +
-+        let rebuild = !extending || self.filter != filter
 +        if rebuild {
 +            self.filter = filter
-+            self.seen.removeAll(keepingCapacity: true)
-+            self.options.removeAll(keepingCapacity: true)
 +            self.matches.removeAll(keepingCapacity: true)
++            self.visibleModels = Column()
++            self.visibleBackdrops = Column()
++            self.visibleSymbols = Column()
++            for name in filter.selected(.model) { self.visibleModels.intern(name) }
++            for name in filter.selected(.backdrop) { self.visibleBackdrops.intern(name) }
++            for name in filter.selected(.symbol) { self.visibleSymbols.intern(name) }
++        }
++
++        // Resolve strings once per page. A selected attribute may appear for
++        // the first time on this page, so an empty set of IDs is not "all".
++        let selectedCollections = filter.selected(.collection)
++        if !filter.isEmpty {
++            let c = self.collections.selection(selectedCollections)
++            let m = self.allModels.selection(filter.selected(.model))
++            let b = self.backdrops.selection(filter.selected(.backdrop))
++            let s = self.symbols.selection(filter.selected(.symbol))
++            for i in (rebuild ? 0 : first) ..< count {
++                let row = self.rows[i]
++                guard c.allows(row.collection) else { continue }
++                if c.active { self.visibleModels.intern(self.allModels.names[Int(row.model)]) }
++                guard m.allows(row.model) else { continue }
++                let backdrop = b.allows(row.backdrop)
++                let symbol = s.allows(row.symbol)
++                if symbol { self.visibleBackdrops.intern(self.backdrops.names[Int(row.backdrop)]) }
++                if backdrop { self.visibleSymbols.intern(self.symbols.names[Int(row.symbol)]) }
++                if backdrop && symbol { self.matches.append(i) }
++            }
++        }
++
++        var next: [Field: [String]] = [:]
++        let collectionNames = self.collections.including(selectedCollections)
++        let modelNames = selectedCollections.isEmpty ? self.allModels.including(filter.selected(.model)) : self.visibleModels.ordered
++        let backdropNames = filter.isEmpty ? self.backdrops.ordered : self.visibleBackdrops.ordered
++        let symbolNames = filter.isEmpty ? self.symbols.ordered : self.visibleSymbols.ordered
++        if !collectionNames.isEmpty { next[.collection] = collectionNames }
++        if !modelNames.isEmpty { next[.model] = modelNames }
++        if !backdropNames.isEmpty { next[.backdrop] = backdropNames }
++        if !symbolNames.isEmpty { next[.symbol] = symbolNames }
++        if rebuild || self.options != next {
 +            self.revision &+= 1
-+        }
-+        var newNames: [Field: [String]] = [:]
-+        func include(_ field: Field, _ value: String?) {
-+            if let value, !value.isEmpty, self.seen[field, default: []].insert(value).inserted {
-+                newNames[field, default: []].append(value)
-+            }
-+        }
-+        if rebuild {
-+            for field in Field.allCases {
-+                for name in filter.selected(field) { include(field, name) }
-+            }
-+        }
-+        for i in (rebuild ? 0 : first) ..< count {
-+            let gift = self.facets[i]
-+            let c = filter.allows(.collection, gift.collection)
-+            let m = filter.allows(.model, gift.model)
-+            let b = filter.allows(.backdrop, gift.backdrop)
-+            let s = filter.allows(.symbol, gift.symbol)
-+            // The user can always switch collections. Model choices depend
-+            // only on that selection, including the union of multiple sets.
-+            include(.collection, gift.collection)
-+            if c { include(.model, gift.model) }
-+            if c && m && s { include(.backdrop, gift.backdrop) }
-+            if c && m && b { include(.symbol, gift.symbol) }
-+            if !filter.isEmpty && c && m && b && s { self.matches.append(i) }
-+        }
-+        if !newNames.isEmpty {
-+            self.revision &+= 1
-+        }
-+        for (field, names) in newNames {
-+            guard var ordered = self.options[field] else {
-+                self.options[field] = names.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-+                continue
-+            }
-+            // Binary insertion avoids sorting the existing names on every page.
-+            for name in names {
-+                var low = 0
-+                var high = ordered.count
-+                while low < high {
-+                    let mid = (low + high) / 2
-+                    if ordered[mid].localizedStandardCompare(name) == .orderedAscending {
-+                        low = mid + 1
-+                    } else {
-+                        high = mid
-+                    }
-+                }
-+                ordered.insert(name, at: low)
-+            }
-+            self.options[field] = ordered
++            self.options = next
 +        }
 +    }
 +}
