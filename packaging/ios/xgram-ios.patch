@@ -8845,10 +8845,10 @@ index 0000000000000000000000000000000000000000..251b678114d64f0fed583c4d09389cb5
 +        subprocess.run([executable], check=True, timeout=60)
 diff --git a/build-system/xgram/test_lab_music.py b/build-system/xgram/test_lab_music.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..de5c8ddc3a14a928be2cb41547d78bd3a65a85ca
+index 0000000000000000000000000000000000000000..ad9e4e2a8e4f0941d0b4c419e13f345b26eef7a0
 --- /dev/null
 +++ b/build-system/xgram/test_lab_music.py
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,66 @@
 +from pathlib import Path
 +import shutil
 +import subprocess
@@ -8897,6 +8897,15 @@ index 0000000000000000000000000000000000000000..de5c8ddc3a14a928be2cb41547d78bd3
 +            self.assertIn(token, sheet)
 +        self.assertNotIn("URLSession", text)
 +        self.assertLess(player.index("consumeSleep("), player.index("switch strongSelf.playlist.looping"))
++
++    def test_profile_art_is_local_only(self):
++        helper = (ROOT / "submodules/PhotoResources/Sources/XGramProfileMusicArt.swift").read_text(encoding="utf-8")
++        for token in ('enabled("B19")', 'cachedRepresentationStoragePath', 'decodeTinyThumbnail', 'XGramExperiments.changed', 'self.generation == generation'):
++            self.assertIn(token, helper)
++        for token in ('fetchAlbumCover', 'playerAlbumArt', 'URLSession', 'http://', 'https://', '.fetch('):
++            self.assertNotIn(token, helper)
++        for source in ('ProfileScreen/Sources/ProfileMusicIslandView.swift', 'PeerInfoScreen/Sources/PeerInfoHeaderNode.swift'):
++            self.assertIn('XGramProfileMusicArt', (UI.parent / 'Components/PeerInfo' / source).read_text(encoding='utf-8'))
 +
 +    @unittest.skipUnless(shutil.which("swiftc"), "Requires a Swift toolchain")
 +    def test_music_model(self):
@@ -14401,6 +14410,158 @@ index 0000000000000000000000000000000000000000..700f52801f44d2dab50887e69e48cee7
 +    }
 +}
 +#endif
+diff --git a/submodules/PhotoResources/Sources/XGramProfileMusicArt.swift b/submodules/PhotoResources/Sources/XGramProfileMusicArt.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..c3eee8f49b370ddd0fe8671640db0d69be443933
+--- /dev/null
++++ b/submodules/PhotoResources/Sources/XGramProfileMusicArt.swift
+@@ -0,0 +1,146 @@
++import UIKit
++import ImageIO
++import SwiftSignalKit
++import TelegramCore
++import MediaResources
++import TinyThumbnail
++
++private func xgramArtSample(_ source: CGImageSource) -> (UIImage, UIColor)? {
++    let options: [CFString: Any] = [
++        kCGImageSourceCreateThumbnailFromImageAlways: true,
++        kCGImageSourceThumbnailMaxPixelSize: 96,
++        kCGImageSourceCreateThumbnailWithTransform: true
++    ]
++    guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
++    var pixel = [UInt8](repeating: 0, count: 4)
++    let drawn = pixel.withUnsafeMutableBytes { bytes -> Bool in
++        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
++        guard let context = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info) else { return false }
++        context.interpolationQuality = .high
++        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
++        return true
++    }
++    guard drawn, pixel[3] > 0 else { return nil }
++    let scale = CGFloat(pixel[3])
++    return (UIImage(cgImage: image), UIColor(red: CGFloat(pixel[0]) / scale, green: CGFloat(pixel[1]) / scale, blue: CGFloat(pixel[2]) / scale, alpha: 1.0))
++}
++
++/// Only sample artwork Telegram has already cached or embedded in the document.
++/// Never open the audio file, fetch a remote cover, or send title/artist metadata.
++private func xgramReadArt(resources: TelegramEngine.Resources, file: TelegramMediaFile) -> (UIImage, UIColor)? {
++    for side: CGFloat in [48, 320] {
++        let representation = CachedAlbumArtworkRepresentation(size: CGSize(width: side, height: side))
++        let path = resources.cachedRepresentationStoragePath(id: EngineMediaResource(file.resource).id, representation: representation)
++        if FileManager.default.fileExists(atPath: path), let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil), let sample = xgramArtSample(source) {
++            return sample
++        }
++    }
++    for preview in file.previewRepresentations {
++        if let path = resources.completedResourceStoragePath(id: EngineMediaResource(preview.resource).id),
++           let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil), let sample = xgramArtSample(source) {
++            return sample
++        }
++    }
++    if let data = file.immediateThumbnailData.flatMap(decodeTinyThumbnail),
++       let source = CGImageSourceCreateWithData(data as CFData, nil) {
++        return xgramArtSample(source)
++    }
++    return nil
++}
++
++public final class XGramProfileMusicArt: UIView {
++    private let image = UIImageView()
++    private var generation: UInt64 = 0
++    private var fileId: EngineMedia.Id?
++    private weak var account: Account?
++    private var dark = false
++    private var tint: UIColor?
++    private var thumbnailX: CGFloat?
++    private var preferences: NSObjectProtocol?
++
++    override public class var layerClass: AnyClass { return CAGradientLayer.self }
++
++    override public init(frame: CGRect) {
++        super.init(frame: frame)
++        self.isUserInteractionEnabled = false
++        self.accessibilityElementsHidden = true
++        self.clipsToBounds = true
++        self.image.clipsToBounds = true
++        self.image.contentMode = .scaleAspectFill
++        self.addSubview(self.image)
++        if let layer = self.layer as? CAGradientLayer {
++            layer.startPoint = CGPoint(x: 0, y: 0.5)
++            layer.endPoint = CGPoint(x: 1, y: 0.5)
++        }
++        self.preferences = NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: .main) { [weak self] _ in
++            if !XGramExperiments.enabled("B19") { self?.reset() }
++        }
++    }
++
++    public required init?(coder: NSCoder) { fatalError() }
++
++    deinit {
++        if let preferences = self.preferences { NotificationCenter.default.removeObserver(preferences) }
++    }
++
++    private func reset() {
++        self.generation &+= 1
++        self.image.image = nil
++        self.fileId = nil
++        self.tint = nil
++        self.isHidden = true
++    }
++
++    private func updateTint() {
++        guard let tint = self.tint else { return }
++        (self.layer as? CAGradientLayer)?.colors = [
++            tint.withAlphaComponent(self.dark ? 0.32 : 0.20).cgColor,
++            tint.withAlphaComponent(0.04).cgColor
++        ]
++    }
++
++    public func update(engine: TelegramEngine, file: TelegramMediaFile, dark: Bool, thumbnailX: CGFloat?) {
++        guard XGramExperiments.enabled("B19") else {
++            self.reset()
++            return
++        }
++        if self.dark != dark {
++            self.dark = dark
++            self.updateTint()
++        }
++        if self.thumbnailX != thumbnailX {
++            self.thumbnailX = thumbnailX
++            self.setNeedsLayout()
++        }
++        guard self.account !== engine.account || self.fileId != file.fileId else { return }
++        self.reset()
++        self.fileId = file.fileId
++        self.account = engine.account
++        let generation = self.generation
++        let resources = engine.resources
++        Queue.concurrentDefaultQueue().async { [weak self] in
++            guard XGramExperiments.enabled("B19"), let sample = xgramReadArt(resources: resources, file: file) else { return }
++            Queue.mainQueue().async { [weak self] in
++                guard let self, self.generation == generation, XGramExperiments.enabled("B19") else { return }
++                self.tint = sample.1
++                self.image.image = sample.0
++                self.updateTint()
++                self.isHidden = false
++                self.setNeedsLayout()
++            }
++        }
++    }
++
++    override public func layoutSubviews() {
++        super.layoutSubviews()
++        self.layer.cornerRadius = min(14.0, self.bounds.height / 2.0)
++        if let x = self.thumbnailX {
++            let side = min(18.0, max(0.0, self.bounds.height - 2.0))
++            self.image.frame = CGRect(x: x, y: floor((self.bounds.height - side) / 2.0), width: side, height: side)
++            self.image.layer.cornerRadius = side / 2
++            self.image.isHidden = false
++        } else {
++            self.image.isHidden = true
++        }
++    }
++}
 diff --git a/submodules/Postbox/Sources/Coding.swift b/submodules/Postbox/Sources/Coding.swift
 index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..6ffa84816df793eeeb0e4c84f878536a5fad3ad2 100644
 --- a/submodules/Postbox/Sources/Coding.swift
@@ -16587,10 +16748,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..05d3c442f974e42d30f0ead085c0c758a169fb24
+index 0000000000000000000000000000000000000000..4258ffd94f344955221663e70f0c34105cb424d0
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,77 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -16650,6 +16811,7 @@ index 0000000000000000000000000000000000000000..05d3c442f974e42d30f0ead085c0c758
 +            .init("A05", "Музыкальная библиотека", "Music library"),
 +            .init("A06", "Текст композиции", "Lyrics", "lrc"),
 +            .init("A07", "Таймер сна", "Sleep timer"),
++            .init("B19", "Цвета обложки в профиле", "Adaptive profile music colors"),
 +        ]),
 +        ("Приватность", "Privacy", [
 +            .init("A18", "Удалить свои сообщения в супергруппе", "Delete my messages in supergroups"),
@@ -27022,10 +27184,18 @@ index d6bd301be945fe1a8f2bc22c073ca998d3e9c816..e7bfb12cbdf8f5c56806986daae8f028
          let height = itemNode.contentSize.height
          
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
-index e0f1b15309fa5085288c94e7e197705745487762..fe3de6d736019a7f01b7387e14eff7327b8e74c6 100644
+index e0f1b15309fa5085288c94e7e197705745487762..18219bf4484ba27c5f05aeb9f86c9c2d8e3a1869 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
-@@ -720,7 +720,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+@@ -220,6 +220,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+     let editingEdgeEffectView: EdgeEffectView
+     
+     var musicBackground: UIView?
++    private var xgramMusicCover: XGramProfileMusicArt?
+     var music: ComponentView<Empty>?
+     var walletBalance: ComponentView<Empty>?
+     private var walletBalanceCutoutIcon: (color: UIColor, image: UIImage)?
+@@ -720,7 +721,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
                  credibilityIcon = .scam
              } else if let emojiStatus = peer.emojiStatus {
                  statusIcon = .emojiStatus(emojiStatus)
@@ -27035,7 +27205,7 @@ index e0f1b15309fa5085288c94e7e197705745487762..fe3de6d736019a7f01b7387e14eff732
                  credibilityIcon = .premium
              } else {
                  credibilityIcon = .none
-@@ -1270,7 +1271,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+@@ -1270,7 +1272,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
          var panelSubtitleString: (text: String, attributes: MultiScaleTextState.Attributes)?
          let usernameString: (text: String, attributes: MultiScaleTextState.Attributes)
          if let peer = peer {
@@ -27044,7 +27214,7 @@ index e0f1b15309fa5085288c94e7e197705745487762..fe3de6d736019a7f01b7387e14eff732
              isVerified = peer.isVerified
              isFake = peer.isFake || peer.isScam
          }
-@@ -1314,12 +1315,14 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+@@ -1314,12 +1316,14 @@ final class PeerInfoHeaderNode: ASDisplayNode {
              smallTitleAttributes = MultiScaleTextState.Attributes(font: Font.medium(28.0), color: .white, shadowColor: titleShadowColor)
              
              if self.isSettings, case let .user(user) = peer {
@@ -27063,6 +27233,31 @@ index e0f1b15309fa5085288c94e7e197705745487762..fe3de6d736019a7f01b7387e14eff732
                  subtitleAttributes = MultiScaleTextState.Attributes(font: Font.regular(17.0), color: .white)
                  smallSubtitleAttributes = MultiScaleTextState.Attributes(font: Font.regular(16.0), color: .white, shadowColor: titleShadowColor)
                  
+@@ -2811,6 +2815,16 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+                 )
+                 let musicFrame = CGRect(origin: CGPoint(x: stripLeft, y: (apparentBackgroundHeight - backgroundHeight) + backgroundHeight - musicHeight - (hasBackground || self.isAvatarExpanded ? 0.0 : 4.0) + 1.0 - UIScreenPixel), size: musicSize)
+                 if let musicView = music.view {
++                    if XGramExperiments.enabled("B19") {
++                        let art = self.xgramMusicCover ?? XGramProfileMusicArt(frame: .zero)
++                        self.xgramMusicCover = art
++                        if art.superview !== musicView { musicView.insertSubview(art, at: 0) }
++                        art.frame = CGRect(origin: .zero, size: musicFrame.size)
++                        art.update(engine: self.context.engine, file: currentSavedMusic, dark: presentationData.theme.overallDarkAppearance, thumbnailX: musicFrame.width > 200.0 ? 6.0 : nil)
++                    } else {
++                        self.xgramMusicCover?.removeFromSuperview()
++                        self.xgramMusicCover = nil
++                    }
+                     self.regularContentNode.accessibilityTrailingView = musicView
+                     if musicView.superview == nil {
+                         // A newly loaded strip item fades in at its final position.
+@@ -2841,6 +2855,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+             }
+         }
+         if currentSavedMusic == nil {
++            self.xgramMusicCover = nil
+             if let music = self.music {
+                 self.music = nil
+                 music.view?.isUserInteractionEnabled = false
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoInteraction.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoInteraction.swift
 index 2dc2851e6e5679a15ce4a0271d807d218c20631e..f4743497d07205da25fa984192034f54c568aef3 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoInteraction.swift
@@ -29745,6 +29940,18 @@ index c8fbef892a5544384a51d4cf9742f823abfddeca..e7282816e5b8ec3a8ca3a2dc8fad49ae
          case .shareTopicLink:
              // Today's `openUsername(linkText, true)`: the link shared (a username's collectible info when it has one).
              if let link = self.topicLink {
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/PageCore/ProfilePageCore+Music.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/PageCore/ProfilePageCore+Music.swift
+index 38aa60d98613cbadc2fc1952955e9789a6cb60d9..047c74c23ba1ed07e6dc954726ecd5ba08aedf0c 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/PageCore/ProfilePageCore+Music.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/PageCore/ProfilePageCore+Music.swift
+@@ -343,6 +343,7 @@ extension ProfilePageCore {
+             fill = theme.list.itemAccentColor.withAlphaComponent(theme.overallDarkAppearance ? 0.4 : 0.22)
+         }
+         islandTransition.setFrame(view: island, frame: frame)
++        island.updateCover(engine: self.context?.engine, file: handler.displayTrack, dark: theme.overallDarkAppearance)
+         island.update(size: frame.size, content: content, style: ProfileMusicIslandView.Style(ink: ink, tint: tint, isDark: theme.overallDarkAppearance, fill: fill), session: handler.session, status: handler.status, transition: islandTransition)
+     }
+ 
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMemberRowContent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMemberRowContent.swift
 index 31a5801d4e5928e2765aba3bc327c675a1aaf2c7..7d50788d66509fb6ff48a5cdb97971c1492e37d9 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMemberRowContent.swift
@@ -29785,6 +29992,62 @@ index 31a5801d4e5928e2765aba3bc327c675a1aaf2c7..7d50788d66509fb6ff48a5cdb97971c1
          itemNode.visibility = .visible(1.0, .infinite)
          let height_ = itemNode.contentSize.height
          itemNode.frame = CGRect(x: 0.0, y: 0.0, width: width, height: height_)
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMusicIslandView.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMusicIslandView.swift
+index d565ef38990466778cf379295dc3ef16acf84e48..04121fd7da7f9dabaed72d6d29899ef57f139e5c 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMusicIslandView.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMusicIslandView.swift
+@@ -6,6 +6,8 @@ import GlassBackgroundComponent
+ import UniversalMediaPlayer
+ import ProfileModel
+ import ProfileMusicAnalysis
++import PhotoResources
++import TelegramCore
+ 
+ /// The music island (slice 8b, F §2.7): a 24 pt glass capsule under the status with the three bars, "Title - Artist" and
+ /// the progress filling the whole island. Tap plays or pauses, a horizontal drag seeks, a long press opens the playlist
+@@ -32,6 +34,7 @@ final class ProfileMusicIslandView: UIView, UIGestureRecognizerDelegate {
+     private let fillClipLayer = SimpleLayer()
+     private let barLayers: [SimpleLayer] = [SimpleLayer(), SimpleLayer(), SimpleLayer()]
+     private let label = ProfileTintText()
++    private var cover: XGramProfileMusicArt?
+ 
+     var onTap: ((Bool) -> Void)?
+     var onSeek: ((Double) -> Void)?
+@@ -110,7 +113,23 @@ final class ProfileMusicIslandView: UIView, UIGestureRecognizerDelegate {
+     /// The island's width for its content: the insets, the bars, their gap and the text (`Music.swift:539-542`).
+     static func measure(_ content: Content) -> CGFloat {
+         let width = ProfileMusicIslandView.text(content, ink: .white).boundingRect(with: CGSize(width: 10000.0, height: 100.0), options: [.usesLineFragmentOrigin], context: nil).width
+-        return ProfileMusicIslandMetrics.inset * 2.0 + ProfileMusicIslandMetrics.barsWidth + ProfileMusicIslandMetrics.barsGap + ceil(width)
++        let artWidth: CGFloat = XGramExperiments.enabled("B19") ? 22.0 : 0.0
++        return ProfileMusicIslandMetrics.inset * 2.0 + ProfileMusicIslandMetrics.barsWidth + ProfileMusicIslandMetrics.barsGap + artWidth + ceil(width)
++    }
++
++    func updateCover(engine: TelegramEngine?, file: TelegramMediaFile?, dark: Bool) {
++        guard XGramExperiments.enabled("B19"), let engine, let file else {
++            self.cover?.removeFromSuperview()
++            self.cover = nil
++            return
++        }
++        let cover = self.cover ?? XGramProfileMusicArt(frame: .zero)
++        if self.cover == nil {
++            self.cover = cover
++            self.glass.contentView.insertSubview(cover, at: 0)
++        }
++        let x = ProfileMusicIslandMetrics.inset + ProfileMusicIslandMetrics.barsWidth + ProfileMusicIslandMetrics.barsGap
++        cover.update(engine: engine, file: file, dark: dark, thumbnailX: x)
+     }
+ 
+     func update(size: CGSize, content: Content, style: Style, session: ProfileMusicSession?, status: MediaPlayerStatus?, transition: ComponentTransition) {
+@@ -133,7 +152,8 @@ final class ProfileMusicIslandView: UIView, UIGestureRecognizerDelegate {
+ 
+         // The colours animate as properties through `transition` (the look switch); a first one applies at once.
+         let colorTransition: ComponentTransition = self.fillLayer.backgroundColor == nil ? .immediate : transition
+-        let textX = ProfileMusicIslandMetrics.inset + ProfileMusicIslandMetrics.barsWidth + ProfileMusicIslandMetrics.barsGap
++        self.cover?.frame = bounds
++        let textX = ProfileMusicIslandMetrics.inset + ProfileMusicIslandMetrics.barsWidth + ProfileMusicIslandMetrics.barsGap + (self.cover == nil ? 0 : 22)
+         let labelWidth = max(0.0, size.width - textX - ProfileMusicIslandMetrics.inset)
+         // Every pass (the width truncates the text; unchanged colours return early). The artist is the ink at 0.65: its
+         // run's alpha, under the one tint.
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
 index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..1210569ff70d1c92cf588b0c97ff538df33dd8f4 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
@@ -36685,19 +36948,20 @@ index 14821932aafbc7539380329e7278b9079f080e99..9573b5956e38cc39570e7ec6da3133b7
                  items.append(
                      .action(ContextMenuActionItem(text: presentationData.strings.MediaPlayer_ContextMenu_SaveTo, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/DownloadTone"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, _ in
 diff --git a/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift b/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift
-index 65615fd4668bede44cabc9d894aa3b0238404176..1d5331db7dbd4a0db09559d9be109cdac260abb9 100644
+index 65615fd4668bede44cabc9d894aa3b0238404176..9b0e3a89445d79ee452a73bc3646e9be95985547 100644
 --- a/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift
 +++ b/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift
-@@ -200,6 +200,8 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+@@ -200,6 +200,9 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
      var requestCollapse: (() -> Void)?
      var requestShare: ((ShareControllerSubject) -> Void)?
      var requestSearchByArtist: ((String) -> Void)?
 +    var requestXGramMusic: (() -> Void)?
 +    private var xgramMusicButton: UIButton?
++    private var xgramProfileCover: XGramProfileMusicArt?
      var requestSaveToProfile: ((FileMediaReference) -> Void)?
      var requestRemoveFromProfile: ((FileMediaReference) -> Void)?
      var requestLayout: ((ContainedViewLayoutTransition) -> Void)?
-@@ -779,7 +781,7 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+@@ -779,7 +782,7 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
          let sideInset: CGFloat = 20.0
          
          let infoLabelsLeftInset: CGFloat = 53.0
@@ -36706,7 +36970,7 @@ index 65615fd4668bede44cabc9d894aa3b0238404176..1d5331db7dbd4a0db09559d9be109cda
          
          let infoVerticalOrigin: CGFloat = 21.0
          
-@@ -954,6 +956,24 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+@@ -954,6 +957,24 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
          self.updateLabels(transition: transition)
          
          transition.updateFrame(node: self.shareNode, frame: CGRect(origin: CGPoint(x: width - rightInset - sideInset - 34.0, y: infoVerticalOrigin), size: CGSize(width: 42.0, height: 42.0)))
@@ -36731,7 +36995,27 @@ index 65615fd4668bede44cabc9d894aa3b0238404176..1d5331db7dbd4a0db09559d9be109cda
          
          let albumArtSize = CGSize(width: 46.0, height: 46.0)
          let makeAlbumArtLayout = self.albumArtNode.asyncLayout()
-@@ -1089,6 +1109,10 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+@@ -961,6 +982,19 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+         applyAlbumArt()
+         let albumArtFrame = CGRect(origin: CGPoint(x: leftInset + sideInset, y: infoVerticalOrigin - 3.0), size: albumArtSize)
+         transition.updateFrame(node: self.albumArtNode, frame: albumArtFrame)
++        if XGramExperiments.enabled("B19"), case .custom(_, _, _, true, _, _, _) = self.source,
++           let file = self.currentFileReference?.media {
++            let cover = self.xgramProfileCover ?? XGramProfileMusicArt(frame: .zero)
++            if self.xgramProfileCover == nil {
++                self.xgramProfileCover = cover
++                self.view.insertSubview(cover, belowSubview: self.albumArtNode.view)
++            }
++            cover.frame = albumArtFrame.insetBy(dx: -6, dy: -6)
++            cover.update(engine: self.engine, file: file, dark: self.presentationData.theme.overallDarkAppearance, thumbnailX: nil)
++        } else {
++            self.xgramProfileCover?.removeFromSuperview()
++            self.xgramProfileCover = nil
++        }
+         
+         let scrubberVerticalOrigin: CGFloat = infoVerticalOrigin + 58.0
+         let scrubberInset: CGFloat = 9.0
+@@ -1089,6 +1123,10 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
          self.requestCollapse?()
      }
      
