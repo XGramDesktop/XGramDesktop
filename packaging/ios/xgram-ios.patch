@@ -7354,6 +7354,96 @@ index 0000000000000000000000000000000000000000..877294171fd02e2d0710dfb72be2390c
 +        precondition(sent == 1)
 +    }
 +}
+diff --git a/build-system/xgram/LabRoundChecks.swift b/build-system/xgram/LabRoundChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..c7bac1a63067fab48eae80b00ca68e396f00853a
+--- /dev/null
++++ b/build-system/xgram/LabRoundChecks.swift
+@@ -0,0 +1,84 @@
++import AVFoundation
++import Foundation
++
++@main
++struct LabRoundChecks {
++    static func main() throws {
++        precondition(XGramRoundSlice(duration: .infinity) == nil)
++        precondition(XGramRoundSlice(duration: .nan) == nil)
++        precondition(XGramRoundSlice(duration: 0.1) == nil)
++        for total in [0.5, 1, 59.9, 60, 60.1, 300.0] {
++            var slice = XGramRoundSlice(duration: total)!
++            precondition(slice.start == 0 && slice.length == min(60, total))
++            for start in [-1, 0, 0.2, 55, 60, 300, Double.nan] {
++                slice.move(to: start)
++                for length in [-1, 0, 0.1, 2, 60, 70, Double.infinity] {
++                    slice.resize(to: length)
++                    precondition(slice.start >= 0 && slice.end <= total + 1e-8)
++                    precondition(slice.length >= 0.5 && slice.length <= 60.0)
++                }
++            }
++        }
++        let size = CGSize(width: 1920, height: 1080)
++        let input = CGRect(origin: .zero, size: size)
++        let target = CGRect(x: 0, y: 0, width: 384, height: 384).insetBy(dx: 0.01, dy: 0.01)
++        for orientation in [CGAffineTransform.identity, CGAffineTransform(rotationAngle: .pi / 2), CGAffineTransform(scaleX: -1, y: 1)] {
++            var crop = XGramRoundCrop(size: size, transform: orientation)!
++            let original = crop.rect
++            for scale: CGFloat in [0.1, 1, 2, 10] {
++                crop.scale(to: scale)
++                for distance: CGFloat in [-99999, 0, 100000] {
++                    crop.pan(dx: distance, dy: -distance)
++                    let transformed = input.applying(crop.transform(from: orientation, side: 384))
++                    precondition(transformed.contains(target))
++                    precondition(crop.side <= 1080.01 && crop.side >= 323.99)
++                }
++            }
++            crop.reset()
++            precondition(crop.rect == original)
++        }
++
++        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
++        defer { try? FileManager.default.removeItem(at: folder) }
++        let url = URL(fileURLWithPath: "Tests/CallUITest/Resources/test2.mp4")
++        let movie = AVURLAsset(url: url)
++        precondition(movie.tracks(withMediaType: .audio).isEmpty)
++        let audioURL = folder.appendingPathComponent("silence.caf")
++        do {
++            let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
++            let writer = try AVAudioFile(forWriting: audioURL, settings: format.settings)
++            let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 88200)!
++            pcm.frameLength = pcm.frameCapacity
++            memset(pcm.floatChannelData![0], 0, Int(pcm.frameLength) * MemoryLayout<Float>.size)
++            try writer.write(from: pcm)
++        }
++        let sound = AVURLAsset(url: audioURL)
++        let combined = AVMutableComposition()
++        let range = CMTimeRange(start: .zero, duration: CMTime(seconds: 1.5, preferredTimescale: 600))
++        try combined.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(range, of: movie.tracks(withMediaType: .video)[0], at: .zero)
++        try combined.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(range, of: sound.tracks(withMediaType: .audio)[0], at: .zero)
++        try check(asset: movie, folder: folder, mute: false, expectAudio: false)
++        try check(asset: combined, folder: folder, mute: false, expectAudio: true)
++        try check(asset: combined, folder: folder, mute: true, expectAudio: false)
++    }
++
++    private static func check(asset: AVAsset, folder: URL, mute: Bool, expectAudio: Bool) throws {
++        let source = XGramRoundSource(asset: asset)!
++        var slice = source.initialSlice
++        slice.move(to: 0.25)
++        slice.resize(to: 1)
++        var crop = source.initialCrop
++        crop.scale(to: 1.7)
++        crop.pan(dx: -200, dy: 100)
++        let output = folder.appendingPathComponent(UUID().uuidString + ".mp4")
++        let session = try source.export(slice: slice, crop: crop, mute: mute, output: output)!
++        let semaphore = DispatchSemaphore(value: 0)
++        session.exportAsynchronously { semaphore.signal() }
++        precondition(semaphore.wait(timeout: .now() + 15) == .success && session.status == .completed)
++        let result = AVURLAsset(url: output)
++        precondition(abs(result.duration.seconds - 1.0) < 0.05)
++        precondition(result.tracks(withMediaType: .video)[0].naturalSize == CGSize(width: 384, height: 384))
++        precondition(result.tracks(withMediaType: .audio).isEmpty != expectAudio)
++    }
++}
 diff --git a/build-system/xgram/altstore.bazelrc b/build-system/xgram/altstore.bazelrc
 new file mode 100644
 index 0000000000000000000000000000000000000000..f79d0fa96b169329beecc9e3ee1d7c8d5099a347
@@ -8551,11 +8641,12 @@ index 0000000000000000000000000000000000000000..8e26e5c6f0170a82b620d52a9899cae0
 +        self.assertIn("XGramNumericSearch", content)
 diff --git a/build-system/xgram/test_lab_media.py b/build-system/xgram/test_lab_media.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..629ce445fb7faa2546b194edc72b7fb4ee6364a3
+index 0000000000000000000000000000000000000000..a296e8ff111566dfec06048269c891c9ef8913b3
 --- /dev/null
 +++ b/build-system/xgram/test_lab_media.py
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,90 @@
 +from pathlib import Path
++import platform
 +import subprocess
 +import sys
 +import tempfile
@@ -8571,6 +8662,29 @@ index 0000000000000000000000000000000000000000..629ce445fb7faa2546b194edc72b7fb4
 +
 +
 +class MediaWiring(unittest.TestCase):
++    def test_a02_gallery_files_and_video_message_flags(self):
++        attachment = read(CHAT.parent / "ChatControllerOpenAttachmentMenu.swift")
++        self.assertIn("xgramSingleAssetActions[.video]", attachment)
++        self.assertIn("xgramOfferRoundVideo", attachment)
++        entry = read(CHAT / "ChatControllerXGramRoundVideo.swift")
++        self.assertIn("sendAsFile()", entry)
++        self.assertIn("cancelled:", entry)
++        editor = read(CHAT / "XGramRoundVideoController.swift")
++        for value in ("requestAVAsset", "startAccessingSecurityScopedResource", "stopAccessingSecurityScopedResource",
++                      "cancelExport()", "UIPanGestureRecognizer", "UIPinchGestureRecognizer", "self.silent.isOn",
++                      "self.mute.isOn", ".instantRoundVideo", '"video/mp4"', "self.player.pause()"):
++            self.assertIn(value, editor)
++        self.assertNotIn(".Animated", editor)
++        model = read(CHAT / "XGramRoundExport.swift")
++        self.assertIn("!asset.hasProtectedContent", model)
++        self.assertIn("AVMutableVideoComposition", model)
++        self.assertIn("asset.tracks(withMediaType: .audio)", model)
++        self.assertNotIn("silent", model)
++
++    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS AVFoundation")
++    def test_a02_exports(self):
++        swift_test("LabRoundChecks", [CHAT / "XGramRoundExport.swift"])
++
 +    def test_local_attachment_policy(self):
 +        picker = read(ROOT / "submodules/MediaPickerUI/Sources/MediaPickerScreen.swift")
 +        for value in ("selectionCount == 1", "price == nil", "!hasSpoilers", "!isCaptionAboveMediaAvailable",
@@ -8617,6 +8731,7 @@ index 0000000000000000000000000000000000000000..629ce445fb7faa2546b194edc72b7fb4
 +    with tempfile.TemporaryDirectory() as output:
 +        executable = Path(output) / name
 +        subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-warnings-as-errors",
++                        "-target", f"{platform.machine()}-apple-macosx13.0",
 +                        *sources, ROOT / "build-system/xgram" / f"{name}.swift", "-o", executable],
 +                       cwd=ROOT, check=True, timeout=120)
 +        subprocess.run([executable], check=True, timeout=60)
@@ -16301,10 +16416,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..120a35ea0f0de96395635c321e0439f6b4436d70
+index 0000000000000000000000000000000000000000..d9f12488d033898d173b3ef75d507fe15203fee1
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,71 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -16356,6 +16471,7 @@ index 0000000000000000000000000000000000000000..120a35ea0f0de96395635c321e0439f6
 +            .init("A10.gif", "Подтверждать отправку GIF", "Confirm GIFs"),
 +            .init("A10.voice", "Подтверждать голосовые", "Confirm voice messages"),
 +            .init("A10.round", "Подтверждать видеосообщения", "Confirm round videos"),
++            .init("A02", "Видео из галереи в кружочек", "Send video as a round message"),
 +        ]),
 +        ("Музыка", "Music", [
 +        ]),
@@ -31787,6 +31903,66 @@ index 0000000000000000000000000000000000000000..c887dbb73efdebf22cbd5b15d963305f
 +        }))
 +    }
 +}
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramRoundVideo.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramRoundVideo.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ae4ceffb6ddfae872a1328b0ea7bbaaad8329b2
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramRoundVideo.swift
+@@ -0,0 +1,54 @@
++import AccountContext
++import Display
++import Foundation
++import LegacyMediaPickerUI
++import MediaPickerUI
++import Photos
++import PresentationDataUtils
++import TelegramCore
++import TelegramPresentationData
++import UIKit
++
++extension ChatControllerImpl {
++    func xgramRoundAction(asset: PHAsset, location: ChatLocation, sent: @escaping () -> Void) -> MediaPickerScreenImpl.SingleAssetAction? {
++        guard asset.mediaType == .video, self.xgramCanSendLocalMedia(.round, to: location) else { return nil }
++        return (XGramLocalMedia.round.title(russian: self.xgramMessageActionsUseRussian), "video.circle", { [weak self] in
++            guard let self else { return }
++            self.xgramPresentRoundVideo(.photoLibrary(asset), location: location, sent: sent)
++        })
++    }
++
++    private func xgramPresentRoundVideo(_ input: XGramRoundVideoController.Input, location: ChatLocation, sent: @escaping () -> Void, cancelled: (() -> Void)? = nil) {
++        let editor = XGramRoundVideoController(input: input, context: self.context, theme: self.presentationData.theme, russian: self.xgramMessageActionsUseRussian, silent: self.xgramDefaultSilentPosting)
++        self.xgramPresentLocalMedia(editor, location: location, sent: sent, cancelled: cancelled)
++    }
++
++    // The document picker has already closed. Keep its original send closure and URL across Cancel.
++    @discardableResult
++    func xgramOfferRoundVideo(url: URL, location: ChatLocation, sendAsFile: @escaping () -> Void) -> Bool {
++        guard self.xgramCanSendLocalMedia(.round, to: location), url.isFileURL,
++              guessMimeTypeByFileExtension(url.pathExtension.lowercased()).hasPrefix("video/") else { return false }
++        let sheet = ActionSheetController(presentationData: self.presentationData)
++        let strings = self.presentationData.strings
++        var chosen = false
++        let file = ActionSheetButtonItem(title: strings.Attachment_SendAsFile, action: { [weak self, weak sheet] in
++            guard let self, self.chatLocation == location, !chosen else { return }
++            chosen = true
++            sheet?.dismissAnimated()
++            sendAsFile()
++        })
++        let round = ActionSheetButtonItem(title: XGramLocalMedia.round.title(russian: self.xgramMessageActionsUseRussian), action: { [weak self, weak sheet] in
++            guard let self, self.chatLocation == location, !chosen else { return }
++            chosen = true
++            sheet?.dismissAnimated()
++            self.xgramPresentRoundVideo(.file(url), location: location, sent: {}, cancelled: { [weak self] in
++                self?.xgramOfferRoundVideo(url: url, location: location, sendAsFile: sendAsFile)
++            })
++        })
++        sheet.setItemGroups([ActionSheetItemGroup(items: [file, round]), ActionSheetItemGroup(items: [
++            ActionSheetButtonItem(title: strings.Common_Cancel, font: .bold, action: { [weak sheet] in sheet?.dismissAnimated() })
++        ])])
++        self.present(sheet, in: .window(.root))
++        return true
++    }
++}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramTools.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramTools.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..b72293cd44240441dbbef5e8698f1ee048645dcf
@@ -33746,6 +33922,522 @@ index 0000000000000000000000000000000000000000..be22cc7c63dffe449927e4659d8c102e
 +        self.action = nil
 +    }
 +}
+diff --git a/submodules/TelegramUI/Sources/Chat/XGramRoundExport.swift b/submodules/TelegramUI/Sources/Chat/XGramRoundExport.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..6558fb51473cec4c77d401fc089c0a62230a6668
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/XGramRoundExport.swift
+@@ -0,0 +1,146 @@
++import AVFoundation
++import CoreGraphics
++import Foundation
++
++struct XGramRoundSlice {
++    let total: Double
++    private(set) var start: Double = 0.0
++    private(set) var length: Double
++
++    init?(duration: Double) {
++        guard duration.isFinite, duration >= 0.5 else { return nil }
++        self.total = duration
++        self.length = min(60.0, duration)
++    }
++
++    var maxLength: Double { min(60.0, self.total - self.start) }
++    var end: Double { self.start + self.length }
++
++    mutating func move(to time: Double) {
++        guard time.isFinite else { return }
++        self.start = min(self.total - 0.5, max(0, time))
++        self.length = min(self.length, self.maxLength)
++    }
++
++    mutating func resize(to duration: Double) {
++        guard duration.isFinite else { return }
++        self.length = min(self.maxLength, max(0.5, duration))
++    }
++}
++
++/// All coordinates are oriented video pixels. Preview, pan bounds and export share the same square.
++struct XGramRoundCrop {
++    let bounds: CGRect
++    private(set) var zoom: CGFloat = 1.0
++    private(set) var center: CGPoint
++    var side: CGFloat { min(self.bounds.width, self.bounds.height) / self.zoom }
++    var rect: CGRect {
++        CGRect(x: self.center.x - 0.5 * self.side, y: self.center.y - 0.5 * self.side, width: self.side, height: self.side)
++    }
++
++    init?(size: CGSize, transform: CGAffineTransform) {
++        let bounds = CGRect(origin: .zero, size: size).applying(transform)
++        guard bounds.width.isFinite, bounds.height.isFinite, bounds.minX.isFinite, bounds.minY.isFinite,
++              bounds.width > 0, bounds.height > 0 else { return nil }
++        self.bounds = bounds
++        self.center = CGPoint(x: bounds.midX, y: bounds.midY)
++    }
++
++    mutating func pan(dx: CGFloat, dy: CGFloat) {
++        guard dx.isFinite, dy.isFinite else { return }
++        let half = self.side * 0.5
++        self.center = CGPoint(
++            x: min(self.bounds.maxX - half, max(self.bounds.minX + half, self.center.x - dx)),
++            y: min(self.bounds.maxY - half, max(self.bounds.minY + half, self.center.y - dy))
++        )
++    }
++
++    mutating func scale(to zoom: CGFloat) {
++        guard zoom.isFinite else { return }
++        self.zoom = min(1.0 / 0.3, max(1.0, zoom))
++        self.pan(dx: 0, dy: 0)
++    }
++
++    mutating func reset() {
++        self.zoom = 1.0
++        self.center = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
++    }
++
++    func transform(from orientation: CGAffineTransform, side: CGFloat) -> CGAffineTransform {
++        let scale = side / self.side
++        return orientation
++            .concatenating(CGAffineTransform(translationX: -self.rect.minX, y: -self.rect.minY))
++            .concatenating(CGAffineTransform(scaleX: scale, y: scale))
++    }
++}
++
++private func overlap(_ lhs: CMTimeRange, _ rhs: CMTimeRange) -> CMTimeRange {
++    let start = CMTimeMaximum(lhs.start, rhs.start)
++    let end = CMTimeMinimum(CMTimeAdd(lhs.start, lhs.duration), CMTimeAdd(rhs.start, rhs.duration))
++    return CMTimeRange(start: start, duration: CMTimeMaximum(.zero, CMTimeSubtract(end, start)))
++}
++
++struct XGramRoundSource {
++    static let side: CGFloat = 384
++    let asset: AVAsset
++    let video: AVAssetTrack
++    let audio: AVAssetTrack?
++    let timeRange: CMTimeRange
++    let initialSlice: XGramRoundSlice
++    let initialCrop: XGramRoundCrop
++
++    init?(asset: AVAsset) {
++        guard !asset.hasProtectedContent, asset.isPlayable, asset.isExportable,
++              let video = asset.tracks(withMediaType: .video).first else { return nil }
++        let range = overlap(video.timeRange, CMTimeRange(start: .zero, duration: asset.duration))
++        guard let slice = XGramRoundSlice(duration: range.duration.seconds),
++              let crop = XGramRoundCrop(size: video.naturalSize, transform: video.preferredTransform) else { return nil }
++        self.asset = asset
++        self.video = video
++        self.audio = asset.tracks(withMediaType: .audio).first
++        self.timeRange = range
++        self.initialSlice = slice
++        self.initialCrop = crop
++    }
++
++    func time(_ seconds: Double) -> CMTime {
++        CMTimeAdd(self.timeRange.start, CMTime(seconds: seconds, preferredTimescale: 60000))
++    }
++
++    func export(slice: XGramRoundSlice, crop: XGramRoundCrop, mute: Bool, output: URL) throws -> AVAssetExportSession? {
++        guard slice.total == self.initialSlice.total, crop.bounds == self.initialCrop.bounds else { return nil }
++        let range = overlap(self.timeRange, CMTimeRange(start: self.time(slice.start), duration: CMTime(seconds: slice.length, preferredTimescale: 60000)))
++        guard range.duration.seconds > 0, range.duration.seconds <= 60.0 else { return nil }
++        let composition = AVMutableComposition()
++        guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else { return nil }
++        try track.insertTimeRange(range, of: self.video, at: .zero)
++
++        if !mute, let audio = self.audio {
++            let audioRange = overlap(range, audio.timeRange)
++            if audioRange.duration.seconds > 0 {
++                guard let soundtrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { return nil }
++                try soundtrack.insertTimeRange(audioRange, of: audio, at: CMTimeSubtract(audioRange.start, range.start))
++            }
++        }
++
++        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
++        layer.setTransform(crop.transform(from: self.video.preferredTransform, side: Self.side), at: .zero)
++        let instruction = AVMutableVideoCompositionInstruction()
++        instruction.timeRange = CMTimeRange(start: .zero, duration: range.duration)
++        instruction.layerInstructions = [layer]
++        let video = AVMutableVideoComposition()
++        video.renderSize = CGSize(width: Self.side, height: Self.side)
++        video.frameDuration = CMTime(value: 1, timescale: 30)
++        video.instructions = [instruction]
++
++        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality),
++              session.supportedFileTypes.contains(.mp4) else { return nil }
++        session.timeRange = instruction.timeRange
++        session.videoComposition = video
++        session.outputURL = output
++        session.outputFileType = .mp4
++        session.shouldOptimizeForNetworkUse = true
++        session.metadata = []
++        return session
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/Chat/XGramRoundVideoController.swift b/submodules/TelegramUI/Sources/Chat/XGramRoundVideoController.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b61d277afde03f18db2c77a15346a27ea1d557b
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/XGramRoundVideoController.swift
+@@ -0,0 +1,358 @@
++import AVFoundation
++import AccountContext
++import Foundation
++import Photos
++import TelegramCore
++import TelegramPresentationData
++import UIKit
++
++private final class XGramScopedVideo {
++    private let url: URL
++    private let accessed: Bool
++
++    init(url: URL) {
++        self.url = url
++        self.accessed = url.startAccessingSecurityScopedResource()
++    }
++
++    deinit {
++        if self.accessed { self.url.stopAccessingSecurityScopedResource() }
++    }
++}
++
++private final class XGramRoundPreview: UIView {
++    let playerLayer = AVPlayerLayer()
++    var crop: XGramRoundCrop? {
++        didSet { self.setNeedsLayout() }
++    }
++    var changed: ((CGFloat) -> Void)?
++
++    override init(frame: CGRect) {
++        super.init(frame: frame)
++        self.backgroundColor = .black
++        self.clipsToBounds = true
++        self.playerLayer.videoGravity = .resize
++        self.layer.addSublayer(self.playerLayer)
++        self.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(self.pan(_:))))
++        self.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(self.pinch(_:))))
++    }
++
++    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
++
++    override func layoutSubviews() {
++        super.layoutSubviews()
++        guard let crop = self.crop else { return }
++        self.layer.cornerRadius = self.bounds.width / 2.0
++        let ratio = self.bounds.width / crop.side
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        self.playerLayer.frame = CGRect(x: (crop.bounds.minX - crop.rect.minX) * ratio, y: (crop.bounds.minY - crop.rect.minY) * ratio, width: crop.bounds.width * ratio, height: crop.bounds.height * ratio)
++        CATransaction.commit()
++    }
++
++    @objc private func pan(_ gesture: UIPanGestureRecognizer) {
++        guard let crop = self.crop, self.bounds.width > 0 else { return }
++        let offset = gesture.translation(in: self)
++        gesture.setTranslation(.zero, in: self)
++        let ratio = crop.side / self.bounds.width
++        self.crop?.pan(dx: offset.x * ratio, dy: offset.y * ratio)
++    }
++
++    @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
++        guard let zoom = self.crop?.zoom else { return }
++        self.crop?.scale(to: zoom * gesture.scale)
++        gesture.scale = 1.0
++        self.changed?(self.crop?.zoom ?? 1.0)
++    }
++}
++
++final class XGramRoundVideoController: XGramLocalMediaController {
++    enum Input {
++        case photoLibrary(PHAsset)
++        case file(URL)
++    }
++
++    private let input: Input
++    private var scope: XGramScopedVideo?
++    private var source: XGramRoundSource?
++    private var slice: XGramRoundSlice?
++    private var session: AVAssetExportSession?
++    private var endObserver: NSObjectProtocol?
++    private let player = AVPlayer()
++    private let preview = XGramRoundPreview()
++    private let playButton = UIButton(type: .system)
++    private let start = UISlider()
++    private let length = UISlider()
++    private let zoom = UISlider()
++    private let mute = UISwitch()
++    private let silent = UISwitch()
++    private let startLabel = UILabel()
++    private let durationLabel = UILabel()
++
++    init(input: Input, context: AccountContext, theme: PresentationTheme, russian: Bool, silent: Bool) {
++        self.input = input
++        super.init(kind: .round, context: context, theme: theme, russian: russian)
++        self.silent.isOn = silent
++    }
++
++    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
++
++    deinit {
++        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
++        self.session?.cancelExport()
++    }
++
++    override func loadMedia() {
++        let generation = self.generation
++        switch self.input {
++        case let .photoLibrary(asset):
++            let options = PHVideoRequestOptions()
++            options.deliveryMode = .highQualityFormat
++            options.isNetworkAccessAllowed = true
++            self.requestId = PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { [weak self] asset, _, _ in
++                DispatchQueue.main.async {
++                    guard let self, self.accepts(generation) else { return }
++                    guard let asset else {
++                        self.failedToLoad()
++                        return
++                    }
++                    self.inspect(asset)
++                }
++            }
++        case let .file(url):
++            guard url.isFileURL else {
++                self.failedToLoad()
++                return
++            }
++            self.scope = XGramScopedVideo(url: url)
++            self.inspect(AVURLAsset(url: url))
++        }
++    }
++
++    private func inspect(_ asset: AVAsset) {
++        let generation = self.generation
++        DispatchQueue.global(qos: .userInitiated).async { [weak self, scope = self.scope] in
++            let source = withExtendedLifetime(scope) { XGramRoundSource(asset: asset) }
++            DispatchQueue.main.async {
++                guard let self, self.accepts(generation) else { return }
++                guard let source else {
++                    self.failedToLoad()
++                    return
++                }
++                self.source = source
++                self.configure(source)
++                self.ready()
++            }
++        }
++    }
++
++    private func configure(_ source: XGramRoundSource) {
++        self.slice = source.initialSlice
++        self.preview.crop = source.initialCrop
++        self.preview.changed = { [weak self] value in self?.zoom.value = Float(value) }
++        self.preview.playerLayer.player = self.player
++        let item = AVPlayerItem(asset: source.asset)
++        self.player.replaceCurrentItem(with: item)
++        self.endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
++            self?.seekToStart()
++        }
++        let holder = UIView()
++        holder.addSubview(self.preview)
++        self.preview.translatesAutoresizingMaskIntoConstraints = false
++        let width = self.preview.widthAnchor.constraint(equalTo: holder.widthAnchor)
++        width.priority = .defaultHigh
++        NSLayoutConstraint.activate([
++            self.preview.centerXAnchor.constraint(equalTo: holder.centerXAnchor),
++            self.preview.topAnchor.constraint(equalTo: holder.topAnchor),
++            self.preview.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
++            self.preview.widthAnchor.constraint(lessThanOrEqualToConstant: 320),
++            self.preview.heightAnchor.constraint(equalTo: self.preview.widthAnchor),
++            width
++        ])
++        self.content.addArrangedSubview(holder)
++        self.content.addArrangedSubview(self.label(self.russian ? "Переместите кадр пальцем. Для масштаба разведите пальцы или используйте ползунок." : "Drag to frame the video. Pinch or use the slider to zoom."))
++        let reset = UIButton(type: .system)
++        reset.setTitle(self.russian ? "Сбросить" : "Reset", for: .normal)
++        reset.addTarget(self, action: #selector(self.reset), for: .touchUpInside)
++        self.playButton.addTarget(self, action: #selector(self.togglePlayback), for: .touchUpInside)
++        let buttons = UIStackView(arrangedSubviews: [self.playButton, reset])
++        buttons.distribution = .fillEqually
++        for button in [self.playButton, reset] {
++            button.titleLabel?.font = .preferredFont(forTextStyle: .body)
++            button.titleLabel?.adjustsFontForContentSizeCategory = true
++            button.titleLabel?.numberOfLines = 0
++            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
++        }
++        self.content.addArrangedSubview(buttons)
++        self.zoom.minimumValue = 1.0
++        self.zoom.maximumValue = 1.0 / 0.3
++        self.zoom.value = 1.0
++        self.addSlider(self.zoom, label: UILabel(), text: self.russian ? "Масштаб" : "Zoom")
++        self.addSlider(self.start, label: self.startLabel, text: self.russian ? "Начало" : "Start")
++        self.addSlider(self.length, label: self.durationLabel, text: self.russian ? "Длительность" : "Duration")
++
++        self.mute.isEnabled = source.audio != nil
++        self.mute.isOn = source.audio == nil
++        self.mute.addTarget(self, action: #selector(self.updateSound), for: .valueChanged)
++        let muteText = source.audio == nil ? (self.russian ? "Видео без звука" : "No audio track") : (self.russian ? "Убрать звук видео" : "Remove audio track")
++        self.addSwitch(self.mute, title: muteText)
++        self.addSwitch(self.silent, title: self.russian ? "Отправить без уведомления" : "Send without notification")
++        self.updateSound()
++        self.updateSliders()
++        self.seekToStart()
++    }
++
++    @discardableResult
++    private func label(_ text: String, using label: UILabel = UILabel()) -> UILabel {
++        label.numberOfLines = 0
++        label.textColor = self.theme.list.itemPrimaryTextColor
++        label.font = .preferredFont(forTextStyle: .body)
++        label.adjustsFontForContentSizeCategory = true
++        label.text = text
++        return label
++    }
++
++    private func addSlider(_ slider: UISlider, label: UILabel, text: String) {
++        slider.accessibilityLabel = text
++        slider.addTarget(self, action: #selector(self.sliderChanged(_:)), for: .valueChanged)
++        slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
++        self.content.addArrangedSubview(self.label(text, using: label))
++        self.content.addArrangedSubview(slider)
++    }
++
++    private func addSwitch(_ toggle: UISwitch, title: String) {
++        toggle.accessibilityLabel = title
++        toggle.onTintColor = self.theme.list.itemAccentColor
++        let stack = UIStackView(arrangedSubviews: [self.label(title), toggle])
++        stack.spacing = 12
++        stack.alignment = .center
++        self.content.addArrangedSubview(stack)
++    }
++
++    private func updateSliders() {
++        guard let slice = self.slice else { return }
++        self.start.maximumValue = Float(slice.total - 0.5)
++        self.start.value = Float(slice.start)
++        self.length.maximumValue = Float(slice.maxLength)
++        self.length.minimumValue = 0.5
++        self.length.value = Float(slice.length)
++        self.start.isEnabled = slice.total > 0.5
++        self.length.isEnabled = slice.maxLength > 0.5
++
++        let from = String(format: "%d:%04.1f", Int(slice.start / 60), slice.start.truncatingRemainder(dividingBy: 60))
++        let duration = String(format: "%.1f", slice.length) + (self.russian ? " с" : " s")
++        self.startLabel.text = (self.russian ? "Начало  " : "Start  ") + from
++        self.durationLabel.text = (self.russian ? "Длительность  " : "Duration  ") + duration
++        self.start.accessibilityValue = from
++        self.length.accessibilityValue = duration
++    }
++
++    @objc private func sliderChanged(_ slider: UISlider) {
++        if slider === self.zoom {
++            self.preview.crop?.scale(to: CGFloat(slider.value))
++            return
++        } else if slider === self.start {
++            self.slice?.move(to: Double(slider.value))
++        } else {
++            self.slice?.resize(to: Double(slider.value))
++        }
++        self.updateSliders()
++        self.seekToStart()
++    }
++
++    @objc private func updateSound() {
++        self.player.isMuted = self.mute.isOn
++    }
++
++    @objc private func reset() {
++        self.preview.crop?.reset()
++        self.zoom.value = 1.0
++        self.slice = self.source?.initialSlice
++        self.updateSliders()
++        self.seekToStart()
++    }
++
++    @objc private func togglePlayback() {
++        if self.player.timeControlStatus == .paused {
++            self.player.play()
++            self.playButton.setTitle(self.russian ? "Пауза" : "Pause", for: .normal)
++        } else {
++            self.pause()
++        }
++    }
++
++    private func pause() {
++        self.player.pause()
++        self.playButton.setTitle(self.russian ? "Смотреть" : "Play", for: .normal)
++    }
++
++    private func seekToStart() {
++        guard let source = self.source, let slice = self.slice else { return }
++        self.pause()
++        self.player.currentItem?.forwardPlaybackEndTime = source.time(slice.end)
++        self.player.seek(to: source.time(slice.start), toleranceBefore: .zero, toleranceAfter: .zero)
++    }
++
++    override func prepare() {
++        self.pause()
++        guard let source = self.source, let slice = self.slice, let crop = self.preview.crop else {
++            self.failedToPrepare()
++            return
++        }
++        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
++        let generation = self.generation
++        let silent = self.silent.isOn
++        let mute = self.mute.isOn
++        guard let session = try? source.export(slice: slice, crop: crop, mute: mute, output: output) else {
++            self.failedToPrepare()
++            return
++        }
++        self.session = session
++        session.exportAsynchronously { [weak self, scope = self.scope] in
++            defer { try? FileManager.default.removeItem(at: output) }
++            let prepared: XGramPreparedLocalMedia? = withExtendedLifetime(scope) {
++                guard session.status == .completed else { return nil }
++                return xgramPreparedRound(url: output, silent: silent, mute: mute)
++            }
++            DispatchQueue.main.async {
++                guard let self, self.accepts(generation), self.session === session else { return }
++                self.session = nil
++                guard let prepared else {
++                    self.failedToPrepare()
++                    return
++                }
++                self.store(prepared)
++            }
++        }
++    }
++
++    override func cancelWork() {
++        self.player.pause()
++        self.player.replaceCurrentItem(with: nil)
++        self.session?.cancelExport()
++        self.session = nil
++        self.scope = nil
++    }
++}
++
++private func xgramPreparedRound(url: URL, silent: Bool, mute: Bool) -> XGramPreparedLocalMedia? {
++    let result = AVURLAsset(url: url)
++    let side = XGramRoundSource.side
++    let duration = result.duration.seconds
++    guard result.tracks(withMediaType: .video).first?.naturalSize == CGSize(width: side, height: side),
++          !mute || result.tracks(withMediaType: .audio).isEmpty,
++          duration.isFinite, duration > 0, duration <= 60.0,
++          let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return nil }
++    let generator = AVAssetImageGenerator(asset: result)
++    generator.maximumSize = CGSize(width: 320, height: 320)
++    var preview: (data: Data, dimensions: PixelDimensions)?
++    if let frame = try? generator.copyCGImage(at: .zero, actualTime: nil), let thumbnail = UIImage(cgImage: frame).jpegData(compressionQuality: 0.6) {
++        preview = (thumbnail, PixelDimensions(width: Int32(frame.width), height: Int32(frame.height)))
++    }
++    let dimensions = PixelDimensions(width: Int32(side), height: Int32(side))
++    // Removing audio must never turn a round video into a GIF or an ordinary movie.
++    return XGramPreparedLocalMedia(data: data, mimeType: "video/mp4", attributes: [
++        .FileName(fileName: "video.mp4"),
++        .Video(duration: duration, size: dimensions, flags: [.instantRoundVideo], preloadSize: nil, coverTime: nil, videoCodec: nil)
++    ], preview: preview, silent: silent)
++}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift b/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..8badf5fb185a2d52238335b42e3cbda5e196e8e5
@@ -34681,6 +35373,76 @@ index ea9b3ab668867a02f2bade8296db21b88cdae45c..ca21aa92918a4db492abbedf9acba6e2
                              replyPanel = inputPanelNode.accessoryPanelView
                              
                              usedCorrelationId = correlationId
+diff --git a/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift b/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
+index 594020846426cc870a3713947cd68fd6683aeb99..a40e08aab49d42b5bbdb4afe0853b337eac3356a 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
+@@ -527,6 +527,14 @@ extension ChatControllerImpl {
+                             })
+                         }
+                         strongSelf.presentMediaPicker(saveEditedPhotos: dataSettings.storeEditedPhotos, bannedSendPhotos: bannedSendPhotos, bannedSendVideos: bannedSendVideos, enableMultiselection: enableMultiselection, isEditingMessage: isEditingMessage, mainButton: editCurrentMediaButton, present: { controller, mediaPickerContext in
++                            if !isEditingMessage && XGramExperiments.enabled("A02") {
++                                let location = strongSelf.chatLocation
++                                controller.xgramSingleAssetActions[.video] = { [weak self, weak attachmentController] asset in
++                                    return self?.xgramRoundAction(asset: asset, location: location, sent: { [weak attachmentController] in
++                                        attachmentController?.dismiss(animated: true)
++                                    })
++                                }
++                            }
+                             let _ = currentMediaController.swap(controller)
+                             if !inputText.string.isEmpty {
+                                 mediaPickerContext?.setCaption(inputText)
+@@ -1462,6 +1470,7 @@ extension ChatControllerImpl {
+             let (accountPeer, limits, premiumLimits) = result
+             let isPremium = accountPeer?.isPremium ?? false
+ 
++            let attachmentLocation = strongSelf.chatLocation
+             strongSelf.present(legacyICloudFilePicker(theme: strongSelf.presentationData.theme, hasMultiselection: !editingMessage, documentTypes: documentTypes, completion: { [weak self] urls in
+                 if let strongSelf = self, !urls.isEmpty {
+                     var signals: [Signal<ICloudFileDescription?, NoError>] = []
+@@ -1543,21 +1552,28 @@ extension ChatControllerImpl {
+                                 if editingMessage {
+                                     strongSelf.editMessageMediaWithMessages(messages)
+                                 } else {
+-                                    strongSelf.chatDisplayNode.setupSendActionOnViewUpdate({
+-                                        if let strongSelf = self {
+-                                            strongSelf.chatDisplayNode.collapseInput()
++                                    let sendAsFile = { [weak self] in
++                                        guard let strongSelf = self else { return }
++                                        strongSelf.chatDisplayNode.setupSendActionOnViewUpdate({
++                                            if let strongSelf = self {
++                                                strongSelf.chatDisplayNode.collapseInput()
+ 
+-                                            strongSelf.updateChatPresentationInterfaceState(animated: true, interactive: false, {
+-                                                $0.updatedInterfaceState { $0.withUpdatedReplyMessageSubject(nil).withUpdatedSendMessageEffect(nil).withUpdatedPostSuggestionState(nil) }
+-                                            })
+-                                        }
+-                                    }, nil)
+-                                    strongSelf.presentPaidMessageAlertIfNeeded(completion: { [weak self] postpone in
+-                                        guard let strongSelf = self else {
+-                                            return
+-                                        }
+-                                        strongSelf.sendMessages(messages, postpone: postpone)
+-                                    })
++                                                strongSelf.updateChatPresentationInterfaceState(animated: true, interactive: false, {
++                                                    $0.updatedInterfaceState { $0.withUpdatedReplyMessageSubject(nil).withUpdatedSendMessageEffect(nil).withUpdatedPostSuggestionState(nil) }
++                                                })
++                                            }
++                                        }, nil)
++                                        strongSelf.presentPaidMessageAlertIfNeeded(completion: { [weak self] postpone in
++                                            guard let strongSelf = self else {
++                                                return
++                                            }
++                                            strongSelf.sendMessages(messages, postpone: postpone)
++                                        })
++                                    }
++                                    if urls.count == 1, let url = urls.first, strongSelf.xgramOfferRoundVideo(url: url, location: attachmentLocation, sendAsFile: sendAsFile) {
++                                        return
++                                    }
++                                    sendAsFile()
+                                 }
+                             }
+                         }
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 index 0a9ca111af541870b692e80e748ce96e517340a0..a5074dc6eb033f5c1679d7d3580d15267012cc33 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
