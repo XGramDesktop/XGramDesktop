@@ -7566,6 +7566,41 @@ index 0000000000000000000000000000000000000000..dde93518ce6440d973ce397e61d6f843
 +        precondition(!XGramSleep.endOfTrack(player: 2, file: 7).isFor(player: 3, file: 7))
 +    }
 +}
+diff --git a/build-system/xgram/RenderingChecks.swift b/build-system/xgram/RenderingChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..1a834c10ffbd587e8ab0067492392dfae26bafc5
+--- /dev/null
++++ b/build-system/xgram/RenderingChecks.swift
+@@ -0,0 +1,29 @@
++import Foundation
++
++@main
++struct RenderingChecks {
++    static func main() {
++        let normal = NSAttributedString(string: "Й е\u{308} عربِيّ שָׁלוֹם ไทย 1️⃣ 👨‍👩‍👧‍👦 🏳️‍🌈")
++        let raw = "Е" + String(repeating: "\u{301}", count: 40) + "👁️ https://example.test"
++        let source = NSMutableAttributedString(string: raw)
++        let range = (raw as NSString).range(of: "https://example.test")
++        let key = NSAttributedString.Key("TestEntity")
++        source.addAttribute(key, value: "link", range: range)
++        XGramGlyphFilter.enabled = false
++        precondition(XGramGlyphFilter.project(source) === source)
++        XGramGlyphFilter.enabled = true
++        precondition(XGramGlyphFilter.project(normal) === normal)
++        let drawn = XGramGlyphFilter.project(source)
++        precondition(source.string == raw && drawn.string != raw)
++        precondition(drawn.length == source.length)
++        precondition(drawn.string.unicodeScalars.filter { $0 == "\u{301}" }.count == 3)
++        precondition((drawn.string as NSString).range(of: "https://example.test") == range)
++        var style = NSRange()
++        let value = drawn.attribute(key, at: range.location, effectiveRange: &style)
++        precondition(style == range && (value as? String) == "link")
++        let nonBMP = NSAttributedString(string: "a" + String(repeating: "\u{1D167}", count: 12) + "🇷🇺")
++        precondition(XGramGlyphFilter.project(nonBMP).length == nonBMP.length)
++        XGramGlyphFilter.enabled = false
++        precondition(XGramGlyphFilter.project(source).string == raw)
++    }
++}
 diff --git a/build-system/xgram/altstore.bazelrc b/build-system/xgram/altstore.bazelrc
 new file mode 100644
 index 0000000000000000000000000000000000000000..f79d0fa96b169329beecc9e3ee1d7c8d5099a347
@@ -9196,6 +9231,43 @@ index 0000000000000000000000000000000000000000..65131186ea51915d7e5ddf04c73661e5
 +        self.assertIn("xgramReadAllChoice", source(LIST / "ChatListController.swift"))
 +        self.assertIn("xgramReadAllChoice", source(LIST / "XGramAccountHub.swift"))
 +        self.assertIn("xgramReadAllChoice", source(ROOT / "submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenActionFlows.swift"))
+diff --git a/build-system/xgram/test_lab_rendering.py b/build-system/xgram/test_lab_rendering.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..a48b835b9aa5dd3a1fb4a1d49027a19975c741e0
+--- /dev/null
++++ b/build-system/xgram/test_lab_rendering.py
+@@ -0,0 +1,31 @@
++import shutil
++import subprocess
++import tempfile
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[2]
++MODULES = ROOT / "submodules"
++UI = MODULES / "TelegramUI"
++DISPLAY = MODULES / "Display/Source"
++
++
++class RenderingTests(unittest.TestCase):
++    def test_only_typesetter_consumes_zalgo_projection(self):
++        for path in [DISPLAY / "TextNode.swift", UI / "Components/InteractiveTextComponent/Sources/InteractiveTextComponent.swift"]:
++            code = path.read_text(encoding="utf-8")
++            self.assertIn("XGramGlyphFilter.project(attributedString)", code)
++            self.assertIn("existingLayout.xgramFilterEnabled", code)
++            self.assertIn("attributedString: attributedString", code)
++        app = (UI / "Sources/AppDelegate.swift").read_text(encoding="utf-8")
++        self.assertIn('XGramExperiments.enabled("A19")', app)
++        self.assertIn('XGramExperiments.changed', app)
++
++    @unittest.skipUnless(shutil.which("swiftc"), "Requires a Swift toolchain")
++    def test_unicode_projection(self):
++        with tempfile.TemporaryDirectory() as work:
++            exe = Path(work) / "RenderingChecks"
++            subprocess.run(["swiftc", "-swift-version", "5", "-warnings-as-errors",
++                            DISPLAY / "XGramGlyphFilter.swift", Path(__file__).with_name("RenderingChecks.swift"),
++                            "-o", exe], cwd=ROOT, timeout=120, check=True)
++            subprocess.run([exe], cwd=ROOT, timeout=30, check=True)
 diff --git a/build-system/xgram/test_profile_metadata.py b/build-system/xgram/test_profile_metadata.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..9c37a586f65fee6108f2fda8d98fb6b9d6804a82
@@ -14034,6 +14106,71 @@ index d6a4b25421bea9fc8114178b0f527a0d56dfdd2b..ef868556ecf58065f4ceeb293e7cadb4
      var updateSize: ((CGSize) -> Void)?
      var layoutSubviewsEvent: (() -> Void)?
      var updateIsUpdatingOrientationLayout: ((Bool) -> Void)?
+diff --git a/submodules/Display/Source/TextNode.swift b/submodules/Display/Source/TextNode.swift
+index f06504311e7d14f6cc5fed1dbea4589bb17963ce..21c0991127aabc6ae157ce10c5d11202e4fa7b90 100644
+--- a/submodules/Display/Source/TextNode.swift
++++ b/submodules/Display/Source/TextNode.swift
+@@ -348,6 +348,7 @@ public final class TextNodeLayoutArguments {
+ }
+ 
+ public final class TextNodeLayout: NSObject {
++    fileprivate let xgramFilterEnabled = XGramGlyphFilter.enabled
+     public final class EmbeddedItem: Equatable {
+         public let range: NSRange
+         public let rect: CGRect
+@@ -1562,6 +1563,7 @@ open class TextNode: ASDisplayNode, TextNodeProtocol {
+             var additionalWidth: CGFloat = 0.0
+         }
+         
++        let typesetterText = XGramGlyphFilter.project(attributedString)
+         var calculatedSegments: [CalculatedSegment] = []
+         
+         for segment in stringSegments {
+@@ -1574,7 +1576,7 @@ open class TextNode: ASDisplayNode, TextNodeProtocol {
+             let rawSubstring = segment.substring.string as NSString
+             let substringLength = rawSubstring.length
+             
+-            let segmentTypesetterString = attributedString.attributedSubstring(from: NSRange(location: 0, length: segment.firstCharacterOffset + substringLength))
++            let segmentTypesetterString = typesetterText.attributedSubstring(from: NSRange(location: 0, length: segment.firstCharacterOffset + substringLength))
+             let typesetter = CTTypesetterCreateWithAttributedString(segmentTypesetterString as CFAttributedString)
+             
+             var currentLineStartIndex = segment.firstCharacterOffset
+@@ -1601,7 +1603,7 @@ open class TextNode: ASDisplayNode, TextNodeProtocol {
+             }
+             
+             if let title = segment.title {
+-                let rawTitleLine = CTLineCreateWithAttributedString(title)
++                let rawTitleLine = CTLineCreateWithAttributedString(XGramGlyphFilter.project(title))
+                 if let titleLine = CTLineCreateTruncatedLine(rawTitleLine, constrainedSegmentWidth - additionalSegmentRightInset, .end, nil) {
+                     var lineAscent: CGFloat = 0.0
+                     var lineDescent: CGFloat = 0.0
+@@ -1886,7 +1888,7 @@ open class TextNode: ASDisplayNode, TextNodeProtocol {
+         let blockQuotes: [TextNodeBlockQuote] = []
+         
+         var maybeTypesetter: CTTypesetter?
+-        maybeTypesetter = CTTypesetterCreateWithAttributedString(attributedString as CFAttributedString)
++        maybeTypesetter = CTTypesetterCreateWithAttributedString(XGramGlyphFilter.project(attributedString) as CFAttributedString)
+         if maybeTypesetter == nil {
+             return TextNodeLayout(attributedString: attributedString, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, constrainedSize: constrainedSize, explicitAlignment: alignment, resolvedAlignment: resolvedAlignment, verticalAlignment: verticalAlignment, lineSpacing: lineSpacingFactor, cutout: cutout, insets: insets, size: CGSize(), rawTextSize: CGSize(), truncated: false, firstLineOffset: 0.0, lines: [], blockQuotes: [], backgroundColor: backgroundColor, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke, displaySpoilers: displaySpoilers)
+         }
+@@ -2967,7 +2969,7 @@ open class TextNode: ASDisplayNode, TextNodeProtocol {
+                     colorMatch = false
+                 }
+                 
+-                if !colorMatch {
++                if !colorMatch || existingLayout.xgramFilterEnabled != XGramGlyphFilter.enabled {
+                     stringMatch = false
+                 } else if let existingString = existingLayout.attributedString, let string = arguments.attributedString {
+                     stringMatch = existingString.isEqual(to: string)
+@@ -3110,7 +3112,7 @@ open class TextView: UIView {
+                     colorMatch = false
+                 }
+                 
+-                if !colorMatch {
++                if !colorMatch || existingLayout.xgramFilterEnabled != XGramGlyphFilter.enabled {
+                     stringMatch = false
+                 } else if let existingString = existingLayout.attributedString, let string = arguments.attributedString {
+                     stringMatch = existingString.isEqual(to: string)
 diff --git a/submodules/Display/Source/WindowContent.swift b/submodules/Display/Source/WindowContent.swift
 index 5a57b411884ee8246fb749357cf6a044a4157ac4..12703602826ce1509dcb6a460f4a85cdaea17e9d 100644
 --- a/submodules/Display/Source/WindowContent.swift
@@ -14069,6 +14206,65 @@ index 5a57b411884ee8246fb749357cf6a044a4157ac4..12703602826ce1509dcb6a460f4a85cd
                  
          if let result = self.topPresentationContext.hitTest(view: self.hostView.containerView, point: point, with: event) {
              return result
+diff --git a/submodules/Display/Source/XGramGlyphFilter.swift b/submodules/Display/Source/XGramGlyphFilter.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..661de9577a516474fad66aafca7c9feadcd16413
+--- /dev/null
++++ b/submodules/Display/Source/XGramGlyphFilter.swift
+@@ -0,0 +1,53 @@
++import Foundation
++
++/// A display-only input to Core Text. Selection, search, VoiceOver and copying
++/// continue to use the original attributed string from the layout.
++public enum XGramGlyphFilter {
++    private static let lock = NSLock()
++    private static var active = false
++
++    public static var enabled: Bool {
++        get {
++            self.lock.lock()
++            defer { self.lock.unlock() }
++            return self.active
++        }
++        set {
++            self.lock.lock()
++            self.active = newValue
++            self.lock.unlock()
++        }
++    }
++
++    public static func project(_ source: NSAttributedString) -> NSAttributedString {
++        guard self.enabled, source.length >= 4 else { return source }
++        let text = source.string
++        var position = 0
++        var marks = 0
++        var units: [UInt16]?
++        for scalar in text.unicodeScalars {
++            let width = scalar.value > 0xffff ? 2 : 1
++            // Preserve emoji selectors, keycaps, joiners, spacing marks and normal
++            // stacks of vowel, tone and cantillation marks.
++            if scalar.properties.generalCategory == .nonspacingMark && !scalar.properties.isVariationSelector {
++                marks += 1
++                if marks > 3 {
++                    if units == nil { units = Array(text.utf16) }
++                    // One zero-width WORD JOINER for each original UTF-16 unit.
++                    units?[position] = 0x2060
++                    if width == 2 { units?[position + 1] = 0x2060 }
++                }
++            } else {
++                marks = 0
++            }
++            position += width
++        }
++        guard let units else { return source }
++        let result = NSMutableAttributedString(string: String(decoding: units, as: UTF16.self))
++        guard result.length == source.length else { return source }
++        source.enumerateAttributes(in: NSRange(location: 0, length: source.length), options: []) { attributes, range, _ in
++            result.setAttributes(attributes, range: range)
++        }
++        return result
++    }
++}
 diff --git a/submodules/Display/Tests/XGramMonospaceFontTests.swift b/submodules/Display/Tests/XGramMonospaceFontTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..46b8e9d555f0b2a943ec43d35b72f49e0a75b64b
@@ -16990,10 +17186,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e9cf76dde9bbe21edcdea5576f7461a2c807aca8
+index 0000000000000000000000000000000000000000..361ca735d61cc7161aea0c8e43e1b7beb88f10b1
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,81 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -17069,6 +17265,7 @@ index 0000000000000000000000000000000000000000..e9cf76dde9bbe21edcdea5576f7461a2
 +            .init("A14", "Локальное и серверное «Прочитать всё»", "Local and server Mark All as Read"),
 +        ]),
 +        ("Внешний вид", "Appearance", [
++            .init("A19", "Скрывать лишние надстрочные знаки", "Limit excess combining marks", "Zalgo диакритика"),
 +        ]),
 +        ("Инструменты", "Tools", [
 +        ])
@@ -26409,6 +26606,53 @@ index befddbbdbf1957f946305c8bd6a49875b13ade25..f123247a0245638f22ec58ccb8ab7245
              let badgeSpacing: CGFloat = 5.0
              
              var size = CGSize(width: sideInset, height: availableSize.height)
+diff --git a/submodules/TelegramUI/Components/InteractiveTextComponent/Sources/InteractiveTextComponent.swift b/submodules/TelegramUI/Components/InteractiveTextComponent/Sources/InteractiveTextComponent.swift
+index e076da66791223a660fe71fb9804e8ef029722c7..a9bcdaf7db1219e70a0147c004ce0314d40dc71d 100644
+--- a/submodules/TelegramUI/Components/InteractiveTextComponent/Sources/InteractiveTextComponent.swift
++++ b/submodules/TelegramUI/Components/InteractiveTextComponent/Sources/InteractiveTextComponent.swift
+@@ -378,6 +378,7 @@ public final class InteractiveTextNodeLayoutArguments {
+ }
+ 
+ public final class InteractiveTextNodeLayout: NSObject {
++    fileprivate let xgramFilterEnabled = XGramGlyphFilter.enabled
+     public final class EmbeddedItem: Equatable {
+         public let range: NSRange
+         public let rect: CGRect
+@@ -1658,6 +1659,7 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
+             }
+         }
+         
++        let typesetterText = XGramGlyphFilter.project(attributedString)
+         var calculatedSegments: [CalculatedSegment] = []
+         var remainingLines = maximumNumberOfLines <= 0 ? Int.max : maximumNumberOfLines
+         
+@@ -1681,7 +1683,7 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
+             let rawSubstring = segment.substring.string as NSString
+             let substringLength = rawSubstring.length
+             
+-            let segmentTypesetterString = attributedString.attributedSubstring(from: NSRange(location: 0, length: segment.firstCharacterOffset + substringLength))
++            let segmentTypesetterString = typesetterText.attributedSubstring(from: NSRange(location: 0, length: segment.firstCharacterOffset + substringLength))
+             let typesetter = CTTypesetterCreateWithAttributedString(segmentTypesetterString as CFAttributedString)
+             
+             var currentLineStartIndex = segment.firstCharacterOffset
+@@ -1714,7 +1716,7 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
+             }
+             
+             if let title = segment.title {
+-                let rawTitleLine = CTLineCreateWithAttributedString(title)
++                let rawTitleLine = CTLineCreateWithAttributedString(XGramGlyphFilter.project(title))
+                 let constrainedLineWidth = constrainedSegmentWidth - additionalSegmentRightInset
+                 if let titleLine = CTLineCreateTruncatedLine(rawTitleLine, constrainedLineWidth, .end, nil) {
+                     var lineAscent: CGFloat = 0.0
+@@ -2329,7 +2331,7 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
+                     colorMatch = false
+                 }
+                 
+-                if !colorMatch {
++                if !colorMatch || existingLayout.xgramFilterEnabled != XGramGlyphFilter.enabled {
+                     stringMatch = false
+                 } else if let existingString = existingLayout.attributedString, let string = arguments.attributedString {
+                     stringMatch = existingString.isEqual(to: string)
 diff --git a/submodules/TelegramUI/Components/News/NewsScreen/Sources/NewsFeedAdsModel.swift b/submodules/TelegramUI/Components/News/NewsScreen/Sources/NewsFeedAdsModel.swift
 index 9878bc2415ea9cf0794ab4cbca27fba6133a3fe2..a194f4d229345b9aa5babb27fe2994bc98a01ef8 100644
 --- a/submodules/TelegramUI/Components/News/NewsScreen/Sources/NewsFeedAdsModel.swift
@@ -31896,18 +32140,27 @@ index fcb2d3abe7b877e59eea014aa1a09c967bf89385..75014d84e91ba18db4a09fedcc77b3f9
              return
          }
 diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
-index 6444271d57e366de89bc3974befc5873eccec2cc..8f25c167714cd8e5ab3c1c4a6e307a312b31e12b 100644
+index 6444271d57e366de89bc3974befc5873eccec2cc..4bb28b4bd51efe61edb5b21d01d404e09a338b55 100644
 --- a/submodules/TelegramUI/Sources/AppDelegate.swift
 +++ b/submodules/TelegramUI/Sources/AppDelegate.swift
-@@ -275,6 +275,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+@@ -275,6 +275,8 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
      private let notificationAuthorizationDisposable = MetaDisposable()
      
      private var replyFromNotificationsDisposables = DisposableSet()
 +    private var xgramStreamerShield: XGramStreamerShield?
++    private var xgramGlyphSettings: NSObjectProtocol?
      private var watchedCallsDisposables = DisposableSet()
      
      private var _notificationTokenPromise: Promise<Data>?
-@@ -425,6 +426,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+@@ -421,10 +423,15 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+             )
+         }
+         
++        XGramGlyphFilter.enabled = XGramExperiments.enabled("A19")
++        self.xgramGlyphSettings = NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: .main) { _ in
++            XGramGlyphFilter.enabled = XGramExperiments.enabled("A19")
++        }
+         let (window, hostView) = nativeWindowHostView()
          let statusBarHost = ApplicationStatusBarHost(scene: window.windowScene)
          self.statusBarHost = statusBarHost
          self.mainWindow = Window1(hostView: hostView, statusBarHost: statusBarHost)
@@ -31915,7 +32168,7 @@ index 6444271d57e366de89bc3974befc5873eccec2cc..8f25c167714cd8e5ab3c1c4a6e307a31
          if let traitCollection = window.rootViewController?.traitCollection {
              if #available(iOS 13.0, *) {
                  switch traitCollection.userInterfaceStyle {
-@@ -561,10 +563,11 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+@@ -561,10 +568,11 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
          
          let baseAppBundleId = Bundle.main.bundleIdentifier!
          let appGroupName = "group.\(baseAppBundleId)"
@@ -31929,7 +32182,7 @@ index 6444271d57e366de89bc3974befc5873eccec2cc..8f25c167714cd8e5ab3c1c4a6e307a31
          
          let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
          self.buildConfig = buildConfig
-@@ -687,7 +690,20 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+@@ -687,7 +695,20 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
              networkEngineFactory: RustNetworkEngineFactory()
          )
          
@@ -31951,7 +32204,7 @@ index 6444271d57e366de89bc3974befc5873eccec2cc..8f25c167714cd8e5ab3c1c4a6e307a31
              self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
              return true
          }
-@@ -717,7 +733,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+@@ -717,7 +738,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
          } else {
              rootPath = rootPathForBasePath(appGroupUrl.path)
          }
@@ -31960,7 +32213,7 @@ index 6444271d57e366de89bc3974befc5873eccec2cc..8f25c167714cd8e5ab3c1c4a6e307a31
              performAppGroupUpgrades(appGroupPath: appGroupUrl.path, rootPath: rootPath)
          }
          
-@@ -3325,7 +3341,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+@@ -3325,7 +3346,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                      |> deliverOnMainQueue
                      |> mapToSignal { account -> Signal<Void, NoError> in
                          if let messageId = messageIdFromNotification(peerId: peerId, notification: response.notification) {
