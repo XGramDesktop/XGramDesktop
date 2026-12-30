@@ -8736,7 +8736,7 @@ index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..5b27cd48fe51d777f7ceaedea07bc7ee
                                      f(.default)
                                  })))
 diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
-index 044aa75575c1c99de0ccec2c298fe2c91223b199..280ed2084eb725403bc9c267bc6c1b9fbe0ffab3 100644
+index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d91759385a 100644
 --- a/submodules/ChatListUI/Sources/ChatListController.swift
 +++ b/submodules/ChatListUI/Sources/ChatListController.swift
 @@ -65,6 +65,10 @@ import AlertComponent
@@ -8827,20 +8827,67 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..280ed2084eb725403bc9c267bc6c1b9f
      override public func updateNavigationBarLayout(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
          super.updateNavigationBarLayout(layout, transition: transition)
      }
-@@ -3948,9 +3976,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3625,6 +3653,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+                         return nil
+                     }
+                 })
++                // Reordering the visible folder tabs must not move the hidden server default.
++                if !reorderedFilterIds.contains(0),
++                   let original = stateFilters.firstIndex(where: { $0.id == 0 }),
++                   let index = updatedFilters.firstIndex(where: { $0.id == 0 }) {
++                    let all = updatedFilters.remove(at: index)
++                    updatedFilters.insert(all, at: min(original, updatedFilters.count))
++                }
+                 return updatedFilters
+             }
+             |> deliverOnMainQueue).startStandalone(completed: { [weak self] in
+@@ -3948,9 +3983,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
          self.filterDisposable.set((combineLatest(queue: .mainQueue(),
              filterItems,
              self.context.account.postbox.peerView(id: self.context.account.peerId),
 -            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false))
 +            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false)),
-+            XGramAppearancePreferences.hideChatFolderBadgesSignal
++            XGramAppearancePreferences.hideChatFolderBadgesSignal,
++            XGramAppearancePreferences.folderLayoutSignal
          )
 -        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, peerView, limits in
-+        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, peerView, limits, _ in
++        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, peerView, limits, _, _ in
              guard let strongSelf = self else {
                  return
              }
-@@ -3990,6 +4019,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3958,7 +3995,21 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+             let isPremium = peerView.peers[peerView.peerId]?.isPremium
+             strongSelf.isPremium = isPremium ?? false
+             
+-            let (_, items) = countAndFilterItems
++            let (_, allItems) = countAndFilterItems
++            let hideAll: Bool
++            if case .chatList(.root) = strongSelf.location {
++                hideAll = UserDefaults.standard.bool(forKey: "XGram.hideAllChats")
++                    && allItems.contains(where: { item in
++                        if case .filter = item.0 { return true }
++                        return false
++                    })
++            } else {
++                hideAll = false
++            }
++            let items = allItems.filter { item in
++                if case .allChats = item.0 { return !hideAll }
++                return true
++            }
+             var filterItems: [ChatListFilterTabEntry] = []
+             
+             for (filter, unreadCount, hasUnmutedUnread) in items {
+@@ -3980,7 +4031,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+                 resolvedItems = []
+             }
+             
+-            let firstItem = countAndFilterItems.1.first?.0 ?? .allChats
++            let firstItem = items.first?.0 ?? .allChats
+             let firstItemEntryId: ChatListFilterTabEntryId
+             switch firstItem {
+                 case .allChats:
+@@ -3990,13 +4041,20 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
              }
              
              var selectedEntryId = !strongSelf.initializedFilters ? firstItemEntryId : strongSelf.chatListDisplayNode.mainContainerNode.currentItemFilter
@@ -8854,7 +8901,48 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..280ed2084eb725403bc9c267bc6c1b9f
              var resetCurrentEntry = false
              if !resolvedItems.contains(where: { $0.id == selectedEntryId }) {
                  resetCurrentEntry = true
-@@ -4293,6 +4329,24 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+                 if let tabContainerData = strongSelf.tabContainerData {
+                     var found = false
+                     if let index = tabContainerData.0.firstIndex(where: { $0.id == selectedEntryId }) {
+-                        for i in (0 ..< index - 1).reversed() {
++                        for i in (0 ..< index).reversed() {
+                             if resolvedItems.contains(where: { $0.id == tabContainerData.0[i].id }) {
+                                 selectedEntryId = tabContainerData.0[i].id
+                                 found = true
+@@ -4005,10 +4063,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+                         }
+                     }
+                     if !found {
+-                        selectedEntryId = .all
++                        selectedEntryId = resolvedItems.first?.id ?? .all
+                     }
+                 } else {
+-                    selectedEntryId = .all
++                    selectedEntryId = resolvedItems.first?.id ?? .all
+                 }
+             }
+             let filtersLimit = isPremium == false ? limits.maxFoldersCount : nil
+@@ -4028,7 +4086,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+                         availableFilters.append(.filter(item.0))
+                 }
+             }
+-            if !hasAllChats {
++            if !hasAllChats && !hideAll {
+                 availableFilters.insert(.all, at: 0)
+             }
+             strongSelf.chatListDisplayNode.mainContainerNode.updateAvailableFilters(availableFilters, limit: filtersLimit)
+@@ -4062,8 +4120,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+                 firstUpdate?()
+             }
+             
+-            if resetCurrentEntry {
+-                strongSelf.selectTab(id: selectedEntryId, switchToChatsIfNeeded: false)
++            if resetCurrentEntry && strongSelf.chatListDisplayNode.mainContainerNode.currentItemFilter != selectedEntryId {
++                strongSelf.chatListDisplayNode.mainContainerNode.switchToFilter(id: selectedEntryId, animated: false)
+             }
+         }))
+     }
+@@ -4293,6 +4351,24 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      }
      
      public func openStories(peerId: EnginePeer.Id, completion: @escaping (StoryContainerScreen) -> Void = { _ in }) {
@@ -8879,7 +8967,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..280ed2084eb725403bc9c267bc6c1b9f
          if let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View {
              if navigationBarView.storiesUnlocked {
                  self.shouldFixStorySubscriptionOrder = true
-@@ -5058,8 +5112,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5058,8 +5134,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      var havePrivateChats = false
                      var haveNonPrivateChats = false
@@ -8894,7 +8982,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..280ed2084eb725403bc9c267bc6c1b9f
                              switch peer {
                              case .user, .secretChat:
                                  havePrivateChats = true
-@@ -5217,11 +5277,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5217,11 +5299,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          actions.append(AlertScreen.Action(title: self.presentationData.strings.Common_Cancel))
                      }
                      
@@ -8915,7 +9003,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..280ed2084eb725403bc9c267bc6c1b9f
                          actions: actions
                      )
                      self.present(alertScreen, in: .window(.root))
-@@ -5589,15 +5656,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5589,15 +5678,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      if canStop {
                          actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.DialogList_DeleteBotConversationConfirmation, type: .destructive, action: {
@@ -8932,11 +9020,77 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..280ed2084eb725403bc9c267bc6c1b9f
                          }))
                      }
                      
+@@ -6725,7 +6806,7 @@ public func presentChatListTabBarMenu(
+             })
+         })))
+         
+-        if isFolderOpen {
++        if isFolderOpen && !(hasFolders && UserDefaults.standard.bool(forKey: "XGram.hideAllChats")) {
+             items.append(.separator)
+             
+             items.append(.action(ContextMenuActionItem(text: presentationData.strings.ChatList_FolderAllChats, icon: { theme in
 diff --git a/submodules/ChatListUI/Sources/ChatListControllerNode.swift b/submodules/ChatListUI/Sources/ChatListControllerNode.swift
-index 12600a573a581af84d8d10638f661155cbfc466b..bf0aad0fa0464e17463668a57baa21bc36b79dbc 100644
+index 12600a573a581af84d8d10638f661155cbfc466b..cfb188f46c0c5990031617d1a881206366b5e0d4 100644
 --- a/submodules/ChatListUI/Sources/ChatListControllerNode.swift
 +++ b/submodules/ChatListUI/Sources/ChatListControllerNode.swift
-@@ -1592,6 +1592,15 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -577,7 +577,8 @@ public final class ChatListContainerNode: ASDisplayNode, ASGestureRecognizerDele
+                 }
+                 return directions
+             }
+-            guard self.availableFilters.count > 1 || (self.controller?.isStoryPostingAvailable == true && !(self.context.sharedContext.callManager?.hasActiveCall ?? false)) else {
++            let swipeCamera = !UserDefaults.standard.bool(forKey: "XGram.disableStoryCameraSwipe")
++            guard self.availableFilters.count > 1 || (swipeCamera && self.controller?.isStoryPostingAvailable == true && !(self.context.sharedContext.callManager?.hasActiveCall ?? false)) else {
+                 return []
+             }
+             guard case .chatList(.root) = self.location else {
+@@ -602,6 +603,9 @@ public final class ChatListContainerNode: ASDisplayNode, ASGestureRecognizerDele
+                 }
+             }
+             if self.availableFilters.count > 1 {
++                if !swipeCamera && self.availableFilters.first?.id == self.selectedId {
++                    return [.leftCenter]
++                }
+                 return [.leftCenter, .rightCenter]
+             } else {
+                 return [.rightEdge]
+@@ -676,10 +680,12 @@ public final class ChatListContainerNode: ASDisplayNode, ASGestureRecognizerDele
+     }
+     
+     @objc private func panGesture(_ recognizer: InteractiveTransitionGestureRecognizer) {
+-        let filtersLimit = self.filtersLimit.flatMap({ $0 + 1 }) ?? Int32(self.availableFilters.count)
+-        let maxFilterIndex = min(Int(filtersLimit), self.availableFilters.count) - 1
++        let countsAll = self.availableFilters.contains(where: { $0.id == .all })
++        let filtersLimit = self.filtersLimit.map { Int($0) + (countsAll ? 1 : 0) } ?? self.availableFilters.count
++        let maxFilterIndex = min(filtersLimit, self.availableFilters.count) - 1
+ 
+         let canOpenStoryCamera = self.validLayout?.0.metrics.widthClass == .compact
++            && !UserDefaults.standard.bool(forKey: "XGram.disableStoryCameraSwipe")
+             && self.availableFilters.first?.id == self.selectedId
+             && !recognizer.currentAllowedDirections.intersection(.right).isEmpty
+             && self.controller?.isStoryPostingAvailable == true
+@@ -968,7 +974,7 @@ public final class ChatListContainerNode: ASDisplayNode, ASGestureRecognizerDele
+     }
+     
+     public func updateAvailableFilters(_ availableFilters: [ChatListContainerNodeFilter], limit: Int32?) {
+-        if self.availableFilters != availableFilters {
++        if self.availableFilters != availableFilters || self.filtersLimit != limit {
+             let apply: () -> Void = { [weak self] in
+                 guard let strongSelf = self else {
+                     return
+@@ -979,7 +985,11 @@ public final class ChatListContainerNode: ASDisplayNode, ASGestureRecognizerDele
+                     strongSelf.update(layout: layout, navigationBarHeight: navigationBarHeight, visualNavigationHeight: visualNavigationHeight, originalNavigationHeight: originalNavigationHeight, cleanNavigationBarHeight: cleanNavigationBarHeight, insets: insets, isReorderingFilters: isReorderingFilters, isEditing: isEditing, inlineNavigationLocation: inlineNavigationLocation, inlineNavigationTransitionFraction: inlineNavigationTransitionFraction, storiesInset: storiesInset, transition: .immediate)
+                 }
+             }
+-            if !availableFilters.contains(where: { $0.id == self.selectedId }) {
++            // The controller picks a visible replacement after installing the new list.
++            // Switching to .all first only works when both lists actually contain it.
++            if !availableFilters.contains(where: { $0.id == self.selectedId }),
++               self.availableFilters.contains(where: { $0.id == .all }),
++               availableFilters.contains(where: { $0.id == .all }) {
+                 self.switchToFilter(id: .all, completion: {
+                     apply()
+                 })
+@@ -1592,6 +1602,15 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
      
      private func updateNavigationBar(layout: ContainerViewLayout, deferScrollApplication: Bool, transition: ComponentTransition) -> (navigationHeight: CGFloat, storiesInset: CGFloat) {
          let headerContent = self.controller?.updateHeaderContent()
@@ -8952,7 +9106,29 @@ index 12600a573a581af84d8d10638f661155cbfc466b..bf0aad0fa0464e17463668a57baa21bc
          
          var panels: [HeaderPanelContainerComponent.Panel] = []
          if let chatListNotice = self.controller?.globalControlPanelsContextState?.chatListNotice {
-@@ -1918,6 +1927,7 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -1740,6 +1759,7 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+                     ), at: 0)
+                 }
+                 
++                let compactFolders = UserDefaults.standard.bool(forKey: "XGram.compactFolderNames")
+                 tabs = AnyComponent(HorizontalTabsComponent(
+                     context: self.context,
+                     theme: self.presentationData.theme,
+@@ -1752,11 +1772,11 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+                         switch entry {
+                         case .all:
+                             id = Int32.min
+-                            title = HorizontalTabsComponent.Tab.Title(text: self.presentationData.strings.ChatList_Tabs_All, entities: [], enableAnimations: false)
++                            title = HorizontalTabsComponent.Tab.Title(text: self.presentationData.strings.ChatList_Tabs_All, entities: [], enableAnimations: false, compact: compactFolders)
+                             isMainTab = true
+                         case let .filter(idValue, text, unread):
+                             id = AnyHashable(idValue)
+-                            title = HorizontalTabsComponent.Tab.Title(text: text.text, entities: text.entities, enableAnimations: text.enableAnimations)
++                            title = HorizontalTabsComponent.Tab.Title(text: text.text, entities: text.entities, enableAnimations: text.enableAnimations, compact: compactFolders)
+                             if unread.value != 0 {
+                                 badge = HorizontalTabsComponent.Tab.Badge(
+                                     title: "\(unread.value)",
+@@ -1918,6 +1938,7 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                  storySubscriptions: effectiveStorySubscriptions,
                  storiesIncludeHidden: self.location == .chatList(groupId: .archive),
                  uploadProgress: self.controller?.storyUploadProgress ?? [:],
@@ -8960,7 +9136,7 @@ index 12600a573a581af84d8d10638f661155cbfc466b..bf0aad0fa0464e17463668a57baa21bc
                  headerPanels: navigationHeaderPanels,
                  tabsNode: nil,
                  tabsNodeIsSearch: false,
-@@ -2749,6 +2759,9 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -2749,6 +2770,9 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
  }
  
  public func shouldDisplayStoriesInChatListHeader(storySubscriptions: EngineStorySubscriptions, isHidden: Bool) -> Bool {
@@ -15351,10 +15527,10 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e4d42466cecd4512e1ca8fc761772239205aaed7
+index 0000000000000000000000000000000000000000..e6a5f2dda6b0572e31bfc66ca376273b0154c018
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,562 @@
+@@ -0,0 +1,603 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -15816,12 +15992,16 @@ index 0000000000000000000000000000000000000000..e4d42466cecd4512e1ca8fc761772239
 +    let title: String
 +    let key: String?
 +    let enabled: Bool
++    var detail: String? = nil
 +
 +    static func < (lhs: Self, rhs: Self) -> Bool { lhs.stableId < rhs.stableId }
 +
 +    func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
 +        guard let key else { return ItemListSectionHeaderItem(presentationData: presentationData, text: self.title, sectionId: self.section) }
 +        let update = arguments as! (String, Bool) -> Void
++        if let detail = self.detail {
++            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: self.title, label: detail, sectionId: self.section, style: .blocks, action: { update(key, false) })
++        }
 +        return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: self.title, value: self.enabled, maximumNumberOfLines: 0, sectionId: self.section, style: .blocks, updated: { value in
 +            update(key, value)
 +        })
@@ -15831,6 +16011,8 @@ index 0000000000000000000000000000000000000000..e4d42466cecd4512e1ca8fc761772239
 +private func xgramToolsSettingsController(context: AccountContext) -> ViewController {
 +    let groups: [(String, String, [(String, String, String)])] = [
 +        ("Чаты и папки", "Chats and Folders", [
++            ("hideAllChats", "Скрыть «Все чаты», если есть папки", "Hide All Chats when folders exist"),
++            ("compactFolderNames", "Компактные вкладки папок", "Compact folder tabs"),
 +            ("rememberFolder", "Запоминать последнюю папку", "Remember last folder"),
 +            ("oneLineChat", "Одна строка предпросмотра", "Single-line preview"),
 +            ("disableDeleteSwipe", "Убрать удаление по свайпу", "Hide delete swipe action"),
@@ -15843,6 +16025,8 @@ index 0000000000000000000000000000000000000000..e4d42466cecd4512e1ca8fc761772239
 +        ]),
 +        ("Приватность и камера", "Privacy and Camera", [
 +            ("hidePhoneInSettings", "Скрыть номер в шапке настроек", "Hide phone in Settings header"),
++            ("disableStoryCameraSwipe", "Отключить свайп для записи истории", "Disable swipe to record a story"),
++            ("builtInVoiceMic", "Микрофон iPhone для голосовых в наушниках", "Use iPhone mic for voice messages with headphones"),
 +            ("confirmStories", "Спрашивать перед открытием историй", "Confirm before opening stories"),
 +            ("confirmCalls", "Подтверждать исходящие звонки", "Confirm outgoing calls"),
 +            ("rearVideoCamera", "Начинать запись кружков с задней камеры", "Start video messages with rear camera"),
@@ -15851,6 +16035,7 @@ index 0000000000000000000000000000000000000000..e4d42466cecd4512e1ca8fc761772239
 +            ("hideGalleryCamera", "Убрать камеру из галереи чата", "Hide camera in chat gallery")
 +        ]),
 +        ("Инструменты сообщений", "Message Tools", [
++            ("outgoingDoubleTap", "Двойное касание своего сообщения", "Double-tap your message"),
 +            ("quickTranslate", "Быстрый перевод", "Quick translate"),
 +            ("disablePaperclipTools", "Отключить удержание скрепки", "Disable paperclip shortcut"),
 +            ("hideMessageTools", "Скрыть инструменты XGram в меню", "Hide XGram Tools in menu"),
@@ -15883,7 +16068,30 @@ index 0000000000000000000000000000000000000000..e4d42466cecd4512e1ca8fc761772239
 +    ]
 +    let refresh = ValuePromise<Int>(0)
 +    var revision = 0
++    weak var owner: ItemListController?
 +    let update: (String, Bool) -> Void = { name, enabled in
++        if name == "outgoingDoubleTap" {
++            let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
++            let ru = strings.baseLanguageCode.hasPrefix("ru")
++            let current = XGramOutgoingDoubleTap.current
++            var actions = XGramOutgoingDoubleTap.allCases.map { option in
++                let title = (current == option ? "✓  " : "") + option.title(russian: ru)
++                return TextAlertAction(type: .genericAction, title: title, action: {
++                    XGramOutgoingDoubleTap.current = option
++                    revision += 1
++                    refresh.set(revision)
++                })
++            }
++            actions.append(TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {}))
++            owner?.present(textAlertController(
++                context: context,
++                title: ru ? "Двойное касание своего сообщения" : "Double-tap your message",
++                text: ru ? "Входящие сообщения сохранят обычную реакцию." : "Incoming messages keep their usual reaction.",
++                actions: actions,
++                actionLayout: .vertical
++            ), in: .window(.root))
++            return
++        }
 +        let defaults = UserDefaults.standard
 +        if enabled {
 +            switch name {
@@ -15895,6 +16103,9 @@ index 0000000000000000000000000000000000000000..e4d42466cecd4512e1ca8fc761772239
 +            }
 +        }
 +        defaults.set(enabled, forKey: "XGram." + name)
++        if name == "hideAllChats" || name == "compactFolderNames" {
++            XGramAppearancePreferences.updateFolderLayout()
++        }
 +        revision += 1
 +        refresh.set(revision)
 +    }
@@ -15908,6 +16119,10 @@ index 0000000000000000000000000000000000000000..e4d42466cecd4512e1ca8fc761772239
 +            let section = Int32(index)
 +            entries.append(XGramToolRow(stableId: Int32(entries.count), section: section, title: ru ? group.0 : group.1, key: nil, enabled: false))
 +            for (name, russian, english) in group.2 {
++                if name == "outgoingDoubleTap" {
++                    entries.append(XGramToolRow(stableId: Int32(entries.count), section: section, title: ru ? russian : english, key: name, enabled: false, detail: XGramOutgoingDoubleTap.current.title(russian: ru)))
++                    continue
++                }
 +                let enabled = UserDefaults.standard.bool(forKey: "XGram." + name)
 +                entries.append(XGramToolRow(stableId: Int32(entries.count), section: section, title: ru ? russian : english, key: name, enabled: enabled))
 +            }
@@ -15915,7 +16130,9 @@ index 0000000000000000000000000000000000000000..e4d42466cecd4512e1ca8fc761772239
 +        let navigation = ItemListControllerState(presentationData: data, title: .text(ru ? "Инструменты и жесты" : "Tools and Gestures"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back))
 +        return (navigation, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled), update))
 +    }
-+    return ItemListController(context: context, state: state)
++    let result = ItemListController(context: context, state: state)
++    owner = result
++    return result
 +}
 diff --git a/submodules/TelegramCore/Sources/Account/Account.swift b/submodules/TelegramCore/Sources/Account/Account.swift
 index c3f81b5f19b20ffe6708967d57b2a287e2c988da..0b2f4a68ed23c4f118035922f7d488fa343a2e6d 100644
@@ -20988,7 +21205,7 @@ index d5a4562416ad1677dd700db42c5a752dd2ce2a09..a48b16346984b22576a80f73ba2c96d9
          "//submodules/AccountContext",
          "//submodules/ComponentFlow",
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/Sources/ChatListFilterTabContainerNode.swift b/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/Sources/ChatListFilterTabContainerNode.swift
-index 859cc937b3d927618a26d957c6c1f4fe9ed9ce01..ca8abe897001e63e32e66f6d5770890ec27a3914 100644
+index 859cc937b3d927618a26d957c6c1f4fe9ed9ce01..bcb2ef1650fbd194abe1edaf2418f23f71f2a71b 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/Sources/ChatListFilterTabContainerNode.swift
 +++ b/submodules/TelegramUI/Components/ChatList/ChatListFilterTabContainerNode/Sources/ChatListFilterTabContainerNode.swift
 @@ -4,6 +4,7 @@ import AsyncDisplayKit
@@ -21020,6 +21237,15 @@ index 859cc937b3d927618a26d957c6c1f4fe9ed9ce01..ca8abe897001e63e32e66f6d5770890e
                  unreadHasUnmuted = unread.hasUnmuted
                  
                  if let filtersLimit = filtersLimit {
+@@ -876,7 +878,7 @@ public final class ChatListFilterTabContainerNode: ASDisplayNode {
+             }
+         }
+         
+-        let minSpacing: CGFloat = 26.0
++        let minSpacing: CGFloat = UserDefaults.standard.bool(forKey: "XGram.compactFolderNames") && !isEditing && !isReordering ? 12.0 : 26.0
+         
+         let resolvedSideInset: CGFloat = 14.0
+         var leftOffset: CGFloat = resolvedSideInset
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderHost.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderHost.swift
 index 24871c7b54276edfee4027a2810516867abf379f..0cf2e16bd657f8644cd4f505190a17565e9841d4 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderHost.swift
@@ -21451,6 +21677,39 @@ index cec8740485e654f110aa6478cd9a441d595f1689..934b8c03c978b9110fc5ff55d07c60f7
      )
      
      guard let gradientOutlineImage = generateImage(size, rotatedContext: { size, context in
+diff --git a/submodules/TelegramUI/Components/HorizontalTabsComponent/Sources/HorizontalTabsComponent.swift b/submodules/TelegramUI/Components/HorizontalTabsComponent/Sources/HorizontalTabsComponent.swift
+index befddbbdbf1957f946305c8bd6a49875b13ade25..f123247a0245638f22ec58ccb8ab724515e9cc74 100644
+--- a/submodules/TelegramUI/Components/HorizontalTabsComponent/Sources/HorizontalTabsComponent.swift
++++ b/submodules/TelegramUI/Components/HorizontalTabsComponent/Sources/HorizontalTabsComponent.swift
+@@ -226,11 +226,13 @@ public final class HorizontalTabsComponent: Component {
+             public let text: String
+             public let entities: [MessageTextEntity]
+             public let enableAnimations: Bool
++            public let compact: Bool
+             
+-            public init(text: String, entities: [MessageTextEntity], enableAnimations: Bool) {
++            public init(text: String, entities: [MessageTextEntity], enableAnimations: Bool, compact: Bool = false) {
+                 self.text = text
+                 self.entities = entities
+                 self.enableAnimations = enableAnimations
++                self.compact = compact
+             }
+         }
+         
+@@ -1323,7 +1325,12 @@ private final class ItemComponent: Component {
+             self.containerView.isGestureEnabled = component.editing == nil
+             self.tapRecognizer?.isEnabled = component.editing == nil
+             
+-            let sideInset: CGFloat = 16.0
++            let sideInset: CGFloat
++            if case let .title(title) = component.tab.content, title.compact, component.editing == nil {
++                sideInset = 8.0
++            } else {
++                sideInset = 16.0
++            }
+             let badgeSpacing: CGFloat = 5.0
+             
+             var size = CGSize(width: sideInset, height: availableSize.height)
 diff --git a/submodules/TelegramUI/Components/News/NewsScreen/Sources/NewsFeedAdsModel.swift b/submodules/TelegramUI/Components/News/NewsScreen/Sources/NewsFeedAdsModel.swift
 index 9878bc2415ea9cf0794ab4cbca27fba6133a3fe2..a194f4d229345b9aa5babb27fe2994bc98a01ef8 100644
 --- a/submodules/TelegramUI/Components/News/NewsScreen/Sources/NewsFeedAdsModel.swift
@@ -26243,6 +26502,39 @@ index 417b37afab1702a1a20590084151454f8b1c34aa..0909babbae496ab86d3f98c5c679288d
          }
      }
  }
+diff --git a/submodules/TelegramUI/Components/Stories/StoryPeerListComponent/Sources/StoryPeerListComponent.swift b/submodules/TelegramUI/Components/Stories/StoryPeerListComponent/Sources/StoryPeerListComponent.swift
+index 5a341da7f4344328aa3220ed6eb270e818858d69..70f367d4a2db73347d57684a8532af3e8131f324 100644
+--- a/submodules/TelegramUI/Components/Stories/StoryPeerListComponent/Sources/StoryPeerListComponent.swift
++++ b/submodules/TelegramUI/Components/Stories/StoryPeerListComponent/Sources/StoryPeerListComponent.swift
+@@ -644,6 +644,10 @@ public final class StoryPeerListComponent: Component {
+             if !self.ignoreScrolling {
+                 self.updateScrolling(transition: .immediate)
+                 
++                if UserDefaults.standard.bool(forKey: "XGram.disableStoryCameraSwipe") {
++                    self.willComposeOnRelease = false
++                    return
++                }
+                 let willComposeOnRelease = scrollView.contentOffset.x <= -70.0
+                 if self.willComposeOnRelease != willComposeOnRelease {
+                     self.willComposeOnRelease = willComposeOnRelease
+@@ -676,7 +680,7 @@ public final class StoryPeerListComponent: Component {
+                 
+         public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+             if !self.ignoreScrolling {
+-                if scrollView.isScrollEnabled && scrollView.contentOffset.x <= -70.0 {
++                if !UserDefaults.standard.bool(forKey: "XGram.disableStoryCameraSwipe"), scrollView.isScrollEnabled && scrollView.contentOffset.x <= -70.0 {
+                     scrollView.isScrollEnabled = false
+                     scrollView.panGestureRecognizer.isEnabled = false
+                     scrollView.panGestureRecognizer.isEnabled = true
+@@ -1259,7 +1263,7 @@ public final class StoryPeerListComponent: Component {
+                 unseenCount = itemSet.unseenCount
+                 
+                 var composeContentOffset: CGFloat?
+-                if peer.id == component.context.account.peerId && collapsedState.sideAlphaFraction == 1.0 && self.scrollView.contentOffset.x < 0.0 {
++                if !UserDefaults.standard.bool(forKey: "XGram.disableStoryCameraSwipe"), peer.id == component.context.account.peerId && collapsedState.sideAlphaFraction == 1.0 && self.scrollView.contentOffset.x < 0.0 {
+                     composeContentOffset = self.scrollView.contentOffset.x * -1.0
+                 }
+                 
 diff --git a/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift b/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift
 index e18edc041b7acdceb22d28f5f2ed06a8ce271b3c..c32eb445d30cd398ad4c77eeb6116f5c0cbcde54 100644
 --- a/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift
@@ -26909,10 +27201,10 @@ index 0000000000000000000000000000000000000000..9d1f473e58248aafe0062137bd096f08
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..54a247826623aa7b509aab595ba13dfe845a8ca1
+index 0000000000000000000000000000000000000000..4764dfb6378b6f15e97fde93590323aa7db0b34b
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,334 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -26980,6 +27272,17 @@ index 0000000000000000000000000000000000000000..54a247826623aa7b509aab595ba13dfe
 +
 +        if UserDefaults.standard.bool(forKey: "XGram.hideMessageDetails") {
 +            items.removeAll()
++        }
++        if message.id.peerId != self.context.account.peerId && !message.media.contains(where: { $0 is TelegramMediaPaidContent }) {
++            items.append(.action(ContextMenuActionItem(text: isRussian ? "В Избранное" : "Save to Saved Messages", icon: { theme in
++                xgramMessageActionIcon("Save", theme: theme)
++            }, action: { [weak self] menu, _ in
++                menu?.dismiss(completion: { [weak self] in
++                    self?.withXGramMessage(message.id) { [weak self] current in
++                        self?.xgramForwardToSaved(current)
++                    }
++                })
++            })))
 +        }
 +        if self.xgramCanInspectText(message) {
 +            if !UserDefaults.standard.bool(forKey: "XGram.hideMessageTools") {
@@ -27101,6 +27404,23 @@ index 0000000000000000000000000000000000000000..54a247826623aa7b509aab595ba13dfe
 +                  actions.options.contains(.forward), !actions.isCopyProtected,
 +                  self.canUseXGramMessageActions(current) else { return }
 +            perform(current)
++        })
++    }
++
++    private func xgramForwardToSaved(_ message: EngineRawMessage) {
++        let target = self.context.account.peerId
++        guard message.id.peerId != target, !self.presentAccountFrozenInfoIfNeeded(),
++              !message.media.contains(where: { $0 is TelegramMediaPaidContent }) else { return }
++        let forward: EnqueueMessage = .forward(source: message.id, threadId: nil, grouping: .auto, attributes: [], correlationId: nil)
++        let ru = self.xgramMessageActionsUseRussian
++        let _ = (enqueueMessages(account: self.context.account, peerId: target, messages: [forward])
++        |> deliverOnMainQueue).startStandalone(next: { [weak self] ids in
++            guard let self else { return }
++            if ids.compactMap({ $0 }).isEmpty {
++                self.controllerInteraction?.displayUndo(.copy(text: ru ? "Не удалось переслать сообщение" : "Could not forward message"))
++            } else {
++                self.controllerInteraction?.displayUndo(.forward(savedMessages: true, text: self.presentationData.strings.Conversation_ForwardTooltip_SavedMessages_One))
++            }
 +        })
 +    }
 +
@@ -29116,7 +29436,7 @@ index 0000000000000000000000000000000000000000..fb2fe70283cd15b69a6903c059ea62de
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
-index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a9916e93f511 100644
+index 51ea8df48173b5d055124954a6daafd2b450f026..9899714a3861a9f1d7deba13c3ead9daa18a705f 100644
 --- a/submodules/TelegramUI/Sources/ChatController.swift
 +++ b/submodules/TelegramUI/Sources/ChatController.swift
 @@ -293,6 +293,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
@@ -29135,7 +29455,31 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
      var shareStatusDisposable: MetaDisposable?
      var clearCacheDisposable: MetaDisposable?
      var bankCardDisposable: MetaDisposable?
-@@ -2483,7 +2485,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -2000,6 +2002,23 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+             if Namespaces.Message.allEphemeral.contains(message.id.namespace) {
+                 return
+             }
++            if case .default = reaction, !force, sourceView == nil,
++               !initialMessage.flags.contains(.Incoming), initialMessage.author?.id == strongSelf.context.account.peerId {
++                switch XGramOutgoingDoubleTap.current {
++                case .reaction:
++                    break
++                case .disabled:
++                    return
++                case .edit:
++                    let state = strongSelf.presentationInterfaceState.interfaceState
++                    guard state.editMessage == nil, state.selectionState == nil, state.mediaDraftState == nil,
++                          strongSelf.chatLocation.peerId == initialMessage.id.peerId,
++                          !initialMessage.flags.isSending, !initialMessage.flags.contains(.Failed),
++                          canEditMessage(context: strongSelf.context, limitsConfiguration: strongSelf.context.currentLimitsConfiguration.with { EngineConfiguration.Limits($0) }, message: initialMessage) else { return }
++                    strongSelf.interfaceInteraction?.setupEditMessage(initialMessage.id, { _ in })
++                    return
++                }
++            }
+             if case .default = reaction, strongSelf.chatLocation.peerId == strongSelf.context.account.peerId {
+                 return
+             }
+@@ -2483,7 +2502,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                  }
              }
  
@@ -29144,7 +29488,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
              let pinchController = makePinchController(sourceNode: sourceNode, disableScreenshots: isSecret, getContentAreaInScreenSpace: {
                  guard let strongSelf = self else {
                      return CGRect()
-@@ -2631,7 +2633,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -2631,7 +2650,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                      guard let strongSelf = self else {
                          return
                      }
@@ -29153,7 +29497,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
                          if let sourceNode = sourceView?.asyncdisplaykit_node as? ChatMediaInputStickerGridItemNode {
                              strongSelf.chatDisplayNode.messageTransitionNode.add(correlationId: correlationId, source: .stickerMediaInput(input: .inputPanel(itemNode: sourceNode), replyPanel: replyPanel), initiated: {
                                  guard let strongSelf = self else {
-@@ -6049,6 +6051,24 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6049,6 +6068,24 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          controllerInteraction.enableFullTranslucency = context.sharedContext.energyUsageSettings.fullTranslucency
          
          self.controllerInteraction = controllerInteraction
@@ -29178,7 +29522,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
          controllerInteraction.feedMentionTapped = { [weak self] messageId in
              self?.chatDisplayNode.historyNode.beginFeedVisitAction(.openLink(.inApp), messageId: messageId)
          }
-@@ -6417,7 +6437,25 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6417,7 +6454,25 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                      source = .reference(ChatControllerContextReferenceContentSource(controller: strongSelf, sourceView: node.view, insets: .zero))
                  }
                  
@@ -29205,7 +29549,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
                  contextController.dismissed = { [weak self] in
                      self?.canReadHistory.set(true)
                  }
-@@ -6900,6 +6938,12 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6900,6 +6955,12 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          })
          
          self.networkStateDisposable = (context.account.networkState |> deliverOnMainQueue).startStrict(next: { [weak self] state in
@@ -29218,7 +29562,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
              if let strongSelf = self, case .standard(.default) = strongSelf.presentationInterfaceState.mode {
                  strongSelf.chatTitleView?.updateNetworkState(networkState: state, transition: .spring(duration: 0.4))
              }
-@@ -6993,6 +7037,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -6993,6 +7054,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          self.editMessageErrorsDisposable.dispose()
          self.enqueueMediaMessageDisposable.dispose()
          self.resolvePeerByNameDisposable?.dispose()
@@ -29226,7 +29570,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
          self.shareStatusDisposable?.dispose()
          self.clearCacheDisposable?.dispose()
          self.bankCardDisposable?.dispose()
-@@ -8965,9 +9010,64 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -8965,9 +9027,64 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          self.present(tooltipScreen, in: .current)
      }
              
@@ -29293,7 +29637,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
      }
      
      @discardableResult func dismissAllUndoControllers() -> UndoOverlayController? {
-@@ -9241,7 +9341,17 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9241,7 +9358,17 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
              if commit || !isScheduledMessages {
                  self.commitPurposefulAction()
                  
@@ -29312,7 +29656,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
                  |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
                      if let strongSelf = self, strongSelf.presentationInterfaceState.subject != .scheduledMessages {
                          strongSelf.chatDisplayNode.historyNode.scrollToEndOfHistory()
-@@ -9252,6 +9362,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9252,6 +9379,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                  
                  self.updateChatPresentationInterfaceState(interactive: true, { $0.updatedShowCommands(false) })
                  
@@ -29322,7 +29666,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
                  if !isScheduledMessages && shouldOpenScheduledMessages {
                      if let layoutActionOnViewTransitionAction = self.layoutActionOnViewTransitionAction {
                          self.layoutActionOnViewTransitionAction = nil
-@@ -9355,7 +9468,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9355,7 +9485,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                  
                  var skipAddingTransitions = false
                  
@@ -29331,7 +29675,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
                      skipAddingTransitions = true
                  }
                  if !animateTransition {
-@@ -9422,7 +9535,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9422,7 +9552,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                      mappedMessages.append(message)
                  }
                  
@@ -29342,7 +29686,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
                  let replyMessageSubject = replyToSubject ?? strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject
                  
                  var targetThreadId: Int64?
-@@ -9557,7 +9672,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9557,7 +9689,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }))
      }
  
@@ -29351,7 +29695,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..7f99ded500eaa9deb85e0a3bdb98a991
          if !canSendMessagesToChat(self.presentationInterfaceState) {
              return
          }
-@@ -9608,13 +9723,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9608,13 +9740,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }
          
          if let scheduleTime {
@@ -29801,6 +30145,64 @@ index 697bc72501b1758b17044050e54ae8e8ef79727a..081f884b71dca9f8964d7c88edd18b4d
          
          self.contextContainer.isGestureEnabled = !isReplyThread && !isSkeleton
          
+diff --git a/submodules/TelegramUI/Sources/ManagedAudioRecorder.swift b/submodules/TelegramUI/Sources/ManagedAudioRecorder.swift
+index 848961dda6317529e36e62582c068c1f4f568a78..75b2eff1c5a54e3dbed307bff545eae7677e2b5a 100644
+--- a/submodules/TelegramUI/Sources/ManagedAudioRecorder.swift
++++ b/submodules/TelegramUI/Sources/ManagedAudioRecorder.swift
+@@ -179,6 +179,37 @@ final class ManagedAudioRecorderContext {
+     
+     private var hasAudioSession = false
+     private var audioSessionDisposable: Disposable?
++    private var xgramInputOverride: (selected: String, previous: String?)?
++
++    private func xgramPreferVoiceMic(headset: Bool) {
++        guard self.xgramInputOverride == nil, UserDefaults.standard.bool(forKey: "XGram.builtInVoiceMic") else { return }
++        let session = AVAudioSession.sharedInstance()
++        let headsetPorts: Set<AVAudioSession.Port> = [.headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP, .usbAudio]
++        let externalOutput = session.currentRoute.outputs.contains { headsetPorts.contains($0.portType) }
++        guard headset || externalOutput,
++              let microphone = session.availableInputs?.first(where: { $0.portType == .builtInMic }),
++              session.preferredInput?.uid != microphone.uid else { return }
++        let previous = session.preferredInput?.uid
++        do {
++            try session.setPreferredInput(microphone)
++            self.xgramInputOverride = (microphone.uid, previous)
++            // Some headsets cannot keep playback connected when the input changes.
++            if externalOutput && !session.currentRoute.outputs.contains(where: { headsetPorts.contains($0.portType) }) {
++                self.xgramRestoreVoiceMic()
++            }
++        } catch {
++            // Keep the system route and allow the recording to proceed.
++        }
++    }
++
++    private func xgramRestoreVoiceMic() {
++        guard let change = self.xgramInputOverride else { return }
++        self.xgramInputOverride = nil
++        let session = AVAudioSession.sharedInstance()
++        guard session.preferredInput?.uid == change.selected else { return }
++        let previous = session.availableInputs?.first(where: { $0.uid == change.previous })
++        try? session.setPreferredInput(previous)
++    }
+     
+     //private var tonePlayer: TonePlayer?
+     private var toneRenderer: MediaPlayerAudioRenderer?
+@@ -450,6 +481,7 @@ final class ManagedAudioRecorderContext {
+                 queue.async {
+                     if let strongSelf = self, !strongSelf.paused {
+                         strongSelf.hasAudioSession = true
++                        strongSelf.xgramPreferVoiceMic(headset: state.isHeadsetConnected)
+                         strongSelf.setupAudioUnit()
+                         strongSelf.audioSessionAcquired(headset: state.isHeadsetConnected)
+                     }
+@@ -559,6 +591,7 @@ final class ManagedAudioRecorderContext {
+             toneRenderer.stop()
+         }
+         
++        self.xgramRestoreVoiceMic()
+         let audioSessionDisposable = self.audioSessionDisposable
+         self.audioSessionDisposable = nil
+         audioSessionDisposable?.dispose()
 diff --git a/submodules/TelegramUI/Sources/NavigateToChatController.swift b/submodules/TelegramUI/Sources/NavigateToChatController.swift
 index 3d98946a4c557d9a569439d6fe9310a7e7159194..0aaf712a9bf645366fe1c3121e3b96c95cacf3d5 100644
 --- a/submodules/TelegramUI/Sources/NavigateToChatController.swift
@@ -30219,10 +30621,10 @@ index 0000000000000000000000000000000000000000..84d6f150f9c1d44b7e162496317f2a43
 +}
 diff --git a/submodules/TelegramUIPreferences/Sources/XGramAppearancePreferences.swift b/submodules/TelegramUIPreferences/Sources/XGramAppearancePreferences.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b0edb91e717943845ad47000ec6e34da182c2b11
+index 0000000000000000000000000000000000000000..efd6f095bcca3e63819d62ba0599717b36905312
 --- /dev/null
 +++ b/submodules/TelegramUIPreferences/Sources/XGramAppearancePreferences.swift
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,110 @@
 +import Foundation
 +import SwiftSignalKit
 +
@@ -30237,6 +30639,22 @@ index 0000000000000000000000000000000000000000..b0edb91e717943845ad47000ec6e34da
 +    private static let chatFolderBadges = ValuePromise<Bool>(
 +        UserDefaults.standard.bool(forKey: "XGram.hideChatFolderBadges"), ignoreRepeated: true
 +    )
++
++    private static let folderLayout = ValuePromise<Int>(folderLayoutFlags, ignoreRepeated: true)
++
++    private static var folderLayoutFlags: Int {
++        let defaults = UserDefaults.standard
++        return (defaults.bool(forKey: "XGram.hideAllChats") ? 1 : 0)
++            | (defaults.bool(forKey: "XGram.compactFolderNames") ? 2 : 0)
++    }
++
++    public static func updateFolderLayout() {
++        self.folderLayout.set(self.folderLayoutFlags)
++    }
++
++    public static var folderLayoutSignal: Signal<Int, NoError> {
++        return self.folderLayout.get()
++    }
 +
 +    public static var hideStoryStrip: Bool {
 +        get { UserDefaults.standard.bool(forKey: "XGram.hideStoryStrip") }
@@ -30315,5 +30733,37 @@ index 0000000000000000000000000000000000000000..b0edb91e717943845ad47000ec6e34da
 +
 +    public static var hideSimilarChannelsTabSignal: Signal<Bool, NoError> {
 +        return self.similarChannelsTab.get()
++    }
++}
+diff --git a/submodules/TelegramUIPreferences/Sources/XGramOutgoingDoubleTap.swift b/submodules/TelegramUIPreferences/Sources/XGramOutgoingDoubleTap.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..33ca9b0a69869c94362ea22afb919c14c7d2550b
+--- /dev/null
++++ b/submodules/TelegramUIPreferences/Sources/XGramOutgoingDoubleTap.swift
+@@ -0,0 +1,26 @@
++import Foundation
++
++public enum XGramOutgoingDoubleTap: String, CaseIterable {
++    case reaction
++    case edit
++    case disabled
++
++    public static let key = "XGram.outgoingDoubleTap"
++
++    public static var current: Self {
++        get { self.resolve(UserDefaults.standard.string(forKey: self.key)) }
++        set { UserDefaults.standard.set(newValue.rawValue, forKey: self.key) }
++    }
++
++    static func resolve(_ value: String?) -> Self {
++        return value.flatMap(Self.init(rawValue:)) ?? .reaction
++    }
++
++    public func title(russian: Bool) -> String {
++        switch self {
++        case .reaction: return russian ? "Реакция" : "Reaction"
++        case .edit: return russian ? "Изменить" : "Edit"
++        case .disabled: return russian ? "Ничего" : "Nothing"
++        }
 +    }
 +}
