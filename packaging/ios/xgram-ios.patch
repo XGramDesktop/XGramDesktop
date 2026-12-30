@@ -7230,6 +7230,223 @@ index 0000000000000000000000000000000000000000..776f9736a8ffdc76504ba314839dfc77
 +        #endif
 +    }
 +}
+diff --git a/build-system/xgram/GiftSimulator.swift b/build-system/xgram/GiftSimulator.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..03610532d86b2301c649f8c156dbe94dc4943c86
+--- /dev/null
++++ b/build-system/xgram/GiftSimulator.swift
+@@ -0,0 +1,211 @@
++import UIKit
++import Darwin
++import TelegramPresentationData
++
++@main
++final class AppDelegate: UIResponder, UIApplicationDelegate {
++    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
++        let config = UISceneConfiguration(name: nil, sessionRole: session.role)
++        config.sceneClass = UIWindowScene.self
++        config.delegateClass = GiftScene.self
++        return config
++    }
++}
++
++final class GiftScene: UIResponder, UIWindowSceneDelegate {
++    var window: UIWindow?
++    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
++        guard let scene = scene as? UIWindowScene else { return }
++        let window = UIWindow(windowScene: scene)
++        self.window = window
++        window.rootViewController = GiftProbe()
++        window.makeKeyAndVisible()
++    }
++}
++
++private final class GiftProbe: UIViewController {
++    private let anchor = UIButton(type: .system)
++    private let names = ["Север · North Star", "Север · North Wind"] + (2 ..< 20000).map { "Gift \($0)" }
++    private let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
++    private var cycle = 0
++    private var applied: Set<String>?
++    private var loads = 0
++    private var closes = 0
++    private weak var activePanel: XGramGiftChoices?
++    private var timings: [Double] = []
++    private var start: CFTimeInterval = 0
++    private var warm = 0
++    private var began = false
++
++    private func report(_ value: String) {
++        try! value.write(to: self.docs.appendingPathComponent("status.txt"), atomically: true, encoding: .utf8)
++    }
++
++    private func memory() -> Int {
++        var info = task_vm_info_data_t()
++        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
++        let result = withUnsafeMutablePointer(to: &info) { ptr in
++            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
++                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
++            }
++        }
++        return result == KERN_SUCCESS ? Int(info.resident_size) : -1
++    }
++
++    override func viewDidAppear(_ animated: Bool) {
++        super.viewDidAppear(animated)
++        guard !self.began else { return }
++        self.began = true
++        self.view.backgroundColor = .systemBackground
++        self.anchor.frame = CGRect(x: 16, y: self.view.safeAreaInsets.top + 16, width: 145, height: 44)
++        self.view.addSubview(self.anchor)
++        self.open()
++    }
++
++    private func open() {
++        let dark = self.cycle % 2 == 1
++        self.view.window?.overrideUserInterfaceStyle = dark ? .dark : .light
++        let title = dark ? "Model" : "Модель"
++        self.anchor.setTitle(title, for: .normal)
++        self.applied = nil
++        self.loads = 0
++        self.closes = 0
++        self.start = CACurrentMediaTime()
++        let panel = XGramGiftChoices(anchor: self.anchor, title: title, selected: [], theme: PresentationTheme(dark: dark), ru: !dark, reduceMotion: self.cycle >= 2)
++        self.activePanel = panel
++        panel.apply = { [weak self] value in self?.applied = value }
++        panel.load = { [weak self] in self?.loads += 1 }
++        panel.closed = { [weak self] in self?.closes += 1 }
++        panel.show()
++        panel.refresh(self.names, revision: 1, more: true, paused: false, error: false)
++        guard let search = find(UISearchBar.self, in: panel), search.accessibilityLabel == title else {
++            self.report("FAIL search accessibility")
++            return
++        }
++        for text in ["Gift", "999", "", "сев", "Gift", dark ? "ORTH" : "ЕВЕР"] {
++            search.text = text
++            search.delegate?.searchBar?(search, textDidChange: text)
++        }
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { self.waitForRows() }
++    }
++
++    private func find<T: UIView>(_ type: T.Type, in root: UIView) -> T? {
++        if let match = root as? T { return match }
++        for child in root.subviews {
++            if let match = find(type, in: child) { return match }
++        }
++        return nil
++    }
++
++    private func reachable(_ target: UIView) -> Bool {
++        guard let window = target.window, !target.isHidden, target.alpha > 0 else { return false }
++        let frame = window.convert(target.bounds, from: target)
++        guard window.bounds.contains(frame), let hit = window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil) else { return false }
++        return hit === target || hit.isDescendant(of: target)
++    }
++
++    private func waitForRows() {
++        guard let panel = self.activePanel, let table = find(UITableView.self, in: panel) else {
++            self.report("FAIL missing panel")
++            return
++        }
++        table.layoutIfNeeded()
++        let path = IndexPath(row: 0, section: 0)
++        if table.numberOfRows(inSection: 0) != 2 || table.cellForRow(at: path)?.textLabel?.text != self.names[0] {
++            if CACurrentMediaTime() - self.start > 5 {
++                self.report("FAIL query cycle=\(self.cycle)")
++            } else {
++                DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) { self.waitForRows() }
++            }
++            return
++        }
++        self.timings.append((CACurrentMediaTime() - self.start) * 1000)
++        DispatchQueue.main.asyncAfter(deadline: .now() + (self.cycle < 2 ? 0.3 : 0.02)) { self.inspect() }
++    }
++
++    private func inspect() {
++        guard let panel = self.activePanel, let table = find(UITableView.self, in: panel),
++              let search = find(UISearchBar.self, in: panel), self.reachable(search.searchTextField),
++              let footer = panel.accessibilityElements?.compactMap({ $0 as? UIStackView }).first else {
++            self.report("FAIL search hit test or toolbar")
++            return
++        }
++        let buttons = footer.arrangedSubviews.compactMap { $0 as? UIButton }
++        guard buttons.count == 3, buttons.allSatisfy({ self.reachable($0) && $0.bounds.width >= 44 && $0.bounds.height >= 44 }) else {
++            self.report("FAIL toolbar hit areas \(buttons.map { $0.frame })")
++            return
++        }
++        for row in 0 ..< 2 {
++            let path = IndexPath(row: row, section: 0)
++            guard let cell = table.cellForRow(at: path), self.reachable(cell) else {
++                self.report("FAIL row hit test")
++                return
++            }
++            table.delegate?.tableView?(table, didSelectRowAt: path)
++            guard cell.accessoryType == .checkmark && cell.accessibilityTraits.contains(.selected) else {
++                self.report("FAIL row selection")
++                return
++            }
++        }
++        buttons[0].sendActions(for: .touchUpInside)
++        guard table.visibleCells.allSatisfy({ $0.accessoryType == .none }), self.applied == nil else {
++            self.report("FAIL draft reset")
++            return
++        }
++        table.delegate?.tableView?(table, didSelectRowAt: IndexPath(row: 1, section: 0))
++        for (paused, failed) in [(false, false), (true, false), (false, true)] {
++            panel.refresh(self.names, revision: 1, more: true, paused: paused, error: failed)
++            buttons[1].sendActions(for: .touchUpInside)
++        }
++        guard self.loads == 3 else { self.report("FAIL pause, resume or retry"); return }
++        panel.refresh(self.names, revision: 1, more: true, paused: false, error: false)
++        if self.cycle < 2 {
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
++                self.report("SHOT \(self.cycle == 0 ? "light" : "dark") width=\(self.view.bounds.width) height=\(self.view.bounds.height)")
++                self.awaitCapture()
++            }
++        } else {
++            self.close()
++        }
++    }
++
++    private func awaitCapture() {
++        if FileManager.default.fileExists(atPath: self.docs.appendingPathComponent("next-\(self.cycle)").path) {
++            self.close()
++        } else {
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { self.awaitCapture() }
++        }
++    }
++
++    private func close() {
++        guard let panel = self.activePanel, let footer = panel.accessibilityElements?.compactMap({ $0 as? UIStackView }).first,
++              let done = footer.arrangedSubviews.last as? UIButton else { self.report("FAIL toolbar"); return }
++        let cancel = self.cycle % 4 == 3
++        if cancel {
++            _ = panel.accessibilityPerformEscape()
++        } else {
++            done.sendActions(for: .touchUpInside)
++        }
++        guard self.closes == 1, panel.window == nil, (cancel ? self.applied == nil : self.applied == Set([self.names[1]])) else {
++            self.report("FAIL apply or escape cycle=\(self.cycle)")
++            return
++        }
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { self.waitForRelease(0) }
++    }
++
++    private func waitForRelease(_ attempts: Int) {
++        if self.activePanel != nil {
++            if attempts >= 60 { self.report("FAIL panel retained cycle=\(self.cycle)"); return }
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.waitForRelease(attempts + 1) }
++            return
++        }
++        self.cycle += 1
++        if self.cycle == 2 { self.warm = self.memory() }
++        if self.cycle < 20 {
++            self.open()
++        } else {
++            let times = self.timings.sorted()
++            self.report("PASS cycles=20 rows=20000 released=20 hit_tests=UIKit selection=delegate actions=UIControl rss_warm=\(self.warm) rss_end=\(self.memory()) open_to_query_median_ms=\(times[10]) max_ms=\(times[19])")
++        }
++    }
++}
 diff --git a/build-system/xgram/History48.swift b/build-system/xgram/History48.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..8eabf0d0d32d787eb5dfcadf414e876f0de5356e
@@ -8394,6 +8611,196 @@ index 0000000000000000000000000000000000000000..edbb974166905f6cef005f5b22cbdda8
 +
 +if __name__ == "__main__":
 +    main()
+diff --git a/build-system/xgram/check_gift_simulator.py b/build-system/xgram/check_gift_simulator.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ed20b6a3a98957fb5d388bb76203a23dd0d544b3
+--- /dev/null
++++ b/build-system/xgram/check_gift_simulator.py
+@@ -0,0 +1,184 @@
++"""Run the production gift sheet against public UIKit APIs and synthetic data.
++
++Before capture the expected 180 ms entry is an 8 pt downward translation
++and fade of the entire card, without clipping or overshoot. Screenshots here
++document settled states only. Hit testing and programmatic control activation
++are not physical gestures, animation measurements, or a full client test.
++"""
++import hashlib
++import json
++import os
++from pathlib import Path
++import platform
++import plistlib
++import shutil
++import subprocess
++import sys
++import tempfile
++import time
++import uuid
++
++HERE = Path(__file__).resolve().parent
++PANE = HERE.parents[1] / "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources"
++BUNDLE = "local.xgram.GiftSimulator"
++THEME = """
++import UIKit
++public struct PresentationTheme {
++    public struct List {
++        public let itemAccentColor = UIColor.systemBlue
++        public let itemPrimaryTextColor = UIColor.label
++        public let itemSecondaryTextColor = UIColor.secondaryLabel
++        public let itemBlocksBackgroundColor = UIColor.secondarySystemGroupedBackground
++        public let itemBlocksSeparatorColor = UIColor.separator
++    }
++    public let list = List()
++    public let overallDarkAppearance: Bool
++    public init(dark: Bool) { self.overallDarkAppearance = dark }
++}
++"""
++
++
++def log(*args):
++    print("XGRAM_SIM", *args, flush=True)
++
++
++def run(*args, timeout=30):
++    proc = subprocess.run(args, stdout=subprocess.PIPE, text=True, timeout=timeout, check=True)
++    return proc.stdout.strip()
++
++
++def sim(*args, timeout=30):
++    return run("xcrun", "simctl", *args, timeout=timeout)
++
++
++def device_types(runtime, inventory):
++    devices = runtime.get("supportedDeviceTypes") or inventory["devicetypes"]
++    if devices and isinstance(devices[0], str):
++        devices = [d for d in inventory["devicetypes"] if d["identifier"] in devices]
++    phones = [d for d in devices if d["name"].startswith("iPhone")]
++    if not phones:
++        return []
++
++    def preference(d, small):
++        name = d["name"]
++        if small:
++            choices = ("SE (3rd", "13 mini", "12 mini", "16e", "15 Pro", "16 Pro", "17 Pro")
++        else:
++            choices = ("Pro Max", "Plus", "Air")
++        return next((i for i, marker in enumerate(choices) if marker in name), len(choices))
++
++    small = min(phones, key=lambda d: preference(d, True))
++    others = [d for d in phones if d != small]
++    if not others:
++        return [small]
++    return [small, min(others, key=lambda d: preference(d, False))]
++
++
++def build(path, sdk):
++    app = path / "GiftSimulator.app"
++    app.mkdir()
++    target = f"{platform.machine()}-apple-ios16.0-simulator"
++    swift = ("xcrun", "--sdk", "iphonesimulator", "swiftc", "-swift-version", "5",
++             "-sdk", sdk, "-target", target, "-parse-as-library", "-Osize")
++    stub = path / "Theme.swift"
++    stub.write_text(THEME, encoding="utf-8")
++    obj = path / "Theme.o"
++    run(*swift, "-emit-module", "-module-name", "TelegramPresentationData",
++        "-emit-module-path", path / "TelegramPresentationData.swiftmodule",
++        "-emit-object", stub, "-o", obj, timeout=100)
++    sources = [PANE / "XGramGiftChoices.swift", PANE / "XGramGiftFilter.swift"]
++    for source in sources:
++        log(source.name, "sha256=" + hashlib.sha256(source.read_bytes()).hexdigest())
++    run(*swift, "-module-name", "GiftSimulator", "-I", path, *sources, HERE / "GiftSimulator.swift",
++        obj, "-o", app / "GiftSimulator", timeout=120)
++    manifest = {
++        "CFBundleIdentifier": BUNDLE, "CFBundleName": "GiftSimulator",
++        "CFBundleExecutable": "GiftSimulator", "CFBundlePackageType": "APPL",
++        "CFBundleVersion": "1", "CFBundleShortVersionString": "1.0", "MinimumOSVersion": "16.0",
++        "CFBundleSupportedPlatforms": ["iPhoneSimulator"], "UIDeviceFamily": [1],
++        "UILaunchScreen": {}, "UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": False},
++    }
++    (app / "Info.plist").write_bytes(plistlib.dumps(manifest))
++    run("codesign", "--force", "--sign", "-", app)
++    return app
++
++
++def probe(app, device, runtime, output):
++    label = "XGramGift-" + uuid.uuid4().hex
++    created = sim("create", label, device["identifier"], runtime["identifier"])
++    udid = str(uuid.UUID(created)).upper()
++    try:
++        log("boot", device["name"], "iOS", runtime["version"], udid)
++        sim("bootstatus", udid, "-b", timeout=120)
++        sim("install", udid, app, timeout=60)
++        sim("launch", udid, BUNDLE)
++        docs = Path(sim("get_app_container", udid, BUNDLE, "data")) / "Documents"
++        deadline = time.monotonic() + 85
++        previous = ""
++        while time.monotonic() < deadline:
++            status = docs / "status.txt"
++            line = status.read_text(encoding="utf-8") if status.is_file() else ""
++            if line and previous != line:
++                log(device["name"], line)
++                previous = line
++                if line.startswith("SHOT "):
++                    style = line.split()[1]
++                    number = ("light", "dark").index(style)
++                    target = output / f"gifts-{device['identifier'].split('.')[-1]}-{style}.png"
++                    sim("io", udid, "screenshot", target)
++                    if target.stat().st_size == 0:
++                        raise RuntimeError("empty simulator screenshot")
++                    (docs / f"next-{number}").touch()
++                elif line.startswith("PASS "):
++                    return
++                elif line.startswith("FAIL "):
++                    sim("io", udid, "screenshot", output / f"gifts-{udid}-failure.png")
++                    raise RuntimeError(line)
++            time.sleep(0.1)
++        raise TimeoutError("probe did not complete, last status: " + (previous or "no report"))
++    finally:
++        # Never use booted/all, a simulator name, or an ID from pre-existing devices.
++        try:
++            sim("shutdown", udid, timeout=30)
++        except subprocess.SubprocessError as error:
++            log("shutdown", error)
++        sim("delete", udid, timeout=45)
++
++
++def main():
++    if sys.platform != "darwin" or not shutil.which("xcrun"):
++        log("SKIP iOS Simulator requires macOS and xcrun, host=" + sys.platform)
++        return 0
++    try:
++        sdk = run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path")
++        inventory = json.loads(sim("list", "--json", timeout=45))
++    except (subprocess.SubprocessError, json.JSONDecodeError) as error:
++        log("SKIP SDK or simulator inventory unavailable", error)
++        return 0
++    runtimes = [r for r in inventory["runtimes"] if r.get("isAvailable") and ".iOS-" in r["identifier"]
++                and int(r["version"].split(".")[0]) >= 16]
++    if not runtimes:
++        log("SKIP no available iOS 16+ simulator runtime")
++        return 0
++    runtime = max(runtimes, key=lambda r: tuple(map(int, r["version"].split("."))))
++    devices = device_types(runtime, inventory)
++    if not devices:
++        log("SKIP no supported iPhone simulator type")
++        return 0
++    temp = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir())
++    output = temp / "xgram-ui"
++    output.mkdir(parents=True, exist_ok=True)
++    with tempfile.TemporaryDirectory(prefix="xgram-gifts-", dir=temp) as path:
++        app = build(Path(path), sdk)
++        failures = 0
++        for device in devices:
++            try:
++                probe(app, device, runtime, output)
++            except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
++                log("FAIL", device["name"], error)
++                failures += 1
++        return int(failures != 0)
++
++
++if __name__ == "__main__":
++    sys.exit(main())
 diff --git a/build-system/xgram/fixtures/GiftIndexBuild48.swift.snapshot b/build-system/xgram/fixtures/GiftIndexBuild48.swift.snapshot
 new file mode 100644
 index 0000000000000000000000000000000000000000..bc9c8e887aa176ab623d7c402a73170e228dfb7f
