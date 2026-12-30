@@ -8518,10 +8518,10 @@ index 0000000000000000000000000000000000000000..8e26e5c6f0170a82b620d52a9899cae0
 +        self.assertIn("XGramNumericSearch", content)
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..202c9834fa34288810c0df09abfc65cf510b51b7
+index 0000000000000000000000000000000000000000..b8094ba4558c9675b17327f2e4fb9c70bda747a3
 --- /dev/null
 +++ b/build-system/xgram/test_lab_privacy.py
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,46 @@
 +from pathlib import Path
 +import unittest
 +
@@ -8548,6 +8548,26 @@ index 0000000000000000000000000000000000000000..202c9834fa34288810c0df09abfc65cf
 +        self.assertIn("transaction.getMessage(id)", engine)
 +        self.assertIn("index: message.index", engine)
 +        self.assertIn("!peer.isForumOrMonoForum", engine)
++
++
++class GhostActions(unittest.TestCase):
++    def test_isolated_profile(self):
++        ghost = source(CORE / "Settings/XGramGhostModeSettings.swift")
++        self.assertIn('XGramExperiments.enabled("B09")', ghost)
++        self.assertIn("profile.chatOverrides = [:]", ghost)
++        self.assertIn("result.chatOverrides = self.chatOverrides", ghost)
++        self.assertIn("XGramExperiments.changed", ghost)
++        self.assertIn("usesSharedProfile", source(SETTINGS / "XGramPrivacySettingsController.swift"))
++
++    def test_success_only(self):
++        for path, request in [("State/MessageReactions.swift", "sendReaction("),
++                              ("TelegramEngine/Messages/Polls.swift", "sendVote(")]:
++            code = source(CORE / path).split("Api.functions.messages." + request, 1)[1]
++            self.assertLess(code.index("mapToSignal { result"), code.index("xgramReadAfterAction("))
++            self.assertEqual(code.count("xgramReadAfterAction("), 1)
++        ghost = source(CORE / "Settings/XGramGhostModeSettings.swift")
++        self.assertIn("settings.shouldReadAfterAction", ghost)
++        self.assertIn("index: message.index", ghost)
 diff --git a/build-system/xgram/test_profile_metadata.py b/build-system/xgram/test_profile_metadata.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..9c37a586f65fee6108f2fda8d98fb6b9d6804a82
@@ -15543,10 +15563,10 @@ index 0000000000000000000000000000000000000000..52d03889a33ddd060b9c6900932ac9f6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d019ac9fb70540c81026e970b74b05940b2989b8
+index 0000000000000000000000000000000000000000..43ee3510e84d9d8cf29abfb750be3bf90a9cfeaf
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,62 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -15601,6 +15621,7 @@ index 0000000000000000000000000000000000000000..d019ac9fb70540c81026e970b74b0594
 +            .init("A18", "Удалить свои сообщения в супергруппе", "Delete my messages in supergroups"),
 +            .init("A26", "Отметка просмотра одноразового медиа", "Mark view-once media as viewed"),
 +            .init("A13", "Прочитать до сообщения в режиме призрака", "Read through message in Ghost Mode"),
++            .init("B09", "Дополнительные настройки режима призрака", "Additional Ghost Mode settings"),
 +        ]),
 +        ("Внешний вид", "Appearance", [
 +        ]),
@@ -16015,10 +16036,10 @@ index 0000000000000000000000000000000000000000..0bc49278534b03549159d292b5ddb5a5
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift b/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6c4bf8c69
+index 0000000000000000000000000000000000000000..20a63c349ef314fa70c0d6a74f0e5a340b953cf9
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,269 @@
 +import AccountContext
 +import AlertUI
 +import Display
@@ -16037,6 +16058,7 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +    case automaticOffline
 +    case uploadProgress
 +    case readAfterSending
++    case readAfterAction
 +
 +    static let ghostOptions: [Self] = [.readReceipts, .storyViews, .onlineAnnouncements, .chatActivity, .automaticOffline]
 +
@@ -16056,6 +16078,8 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +            return \.suppressUploadProgress
 +        case .readAfterSending:
 +            return \.markReadAfterSending
++        case .readAfterAction:
++            return \.markReadAfterAction
 +        }
 +    }
 +
@@ -16069,6 +16093,8 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +            return \.suppressUploadProgress
 +        case .readAfterSending:
 +            return \.markReadAfterSending
++        case .readAfterAction:
++            return \.markReadAfterAction
 +        case .onlineAnnouncements, .storyViews, .automaticOffline:
 +            return nil
 +        }
@@ -16104,6 +16130,10 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +            return isRussian
 +                ? ("Отмечать прочитанным после отправки", "Отмечает обычный чат прочитанным до отправленного сообщения после подтверждения отправки.")
 +                : ("Mark Read After Sending", "Mark a regular chat as read up to the sent message after delivery is confirmed.")
++        case .readAfterAction:
++            return isRussian
++                ? ("После реакции или голоса", "Если автоматическое прочтение отключено в режиме призрака, подтверждённая реакция или голос отправит отметку до этого сообщения в обычном чате.")
++                : ("After a Reaction or Vote", "When Ghost Mode blocks automatic reads, a confirmed reaction or vote sends a read receipt through that message in a regular chat.")
 +        }
 +    }
 +}
@@ -16147,6 +16177,7 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +        case toggle(XGramPrivacyOption, Bool)
 +        case exception(XGramPrivacyOption, String)
 +        case chatExceptions
++        case sharedProfile(Bool)
 +    }
 +
 +    var presentation: ItemListPresentationData
@@ -16162,8 +16193,13 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +    func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
 +        let actions = arguments as! XGramPrivacyActions
 +        switch self.content {
++        case let .sharedProfile(value):
++            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: self.text, value: value, maximumNumberOfLines: 0, sectionId: self.section, style: .blocks, updated: { updatedValue in
++                let _ = actions.account.xgramUseSharedGhostProfile(updatedValue).startStandalone()
++            })
 +        case let .toggle(option, value):
 +            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: self.text, value: value, maximumNumberOfLines: 0, sectionId: self.section, style: .blocks, updated: { updatedValue in
++                if option == .readAfterAction && !XGramExperiments.enabled("B09") { return }
 +                let _ = actions.account.updateXGramGhostMode { $0[keyPath: option.setting] = updatedValue }.start()
 +            })
 +        case let .exception(option, label):
@@ -16212,6 +16248,7 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +        let strings = context.sharedContext.currentPresentationData.with { $0.strings }
 +        let isRussian = strings.baseLanguageCode == "ru" || strings.baseLanguageCode.hasPrefix("ru-")
 +        let choose: (Bool?) -> Void = { value in
++            if option == .readAfterAction && !XGramExperiments.enabled("B09") { return }
 +            let _ = context.account.updateXGramGhostMode { settings in
 +                settings.updateOverrides(for: peer.id) { $0[keyPath: keyPath] = value }
 +            }.start()
@@ -16223,13 +16260,15 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +            TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {})
 +        ], actionLayout: .vertical))
 +    })
-+    let signal = combineLatest(context.sharedContext.presentationData, context.account.xgramGhostMode)
++    let signal = combineLatest(context.sharedContext.presentationData, context.account.xgramGhostMode, xgramPrivacyChanges())
 +    |> deliverOnMainQueue
-+    |> map { presentationData, settings -> (ItemListControllerState, (ItemListNodeState, Any)) in
++    |> map { presentationData, settings, _ -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let presentation = ItemListPresentationData(presentationData)
 +        let language = presentationData.strings.baseLanguageCode
 +        let isRussian = language == "ru" || language.hasPrefix("ru-")
-+        let options: [XGramPrivacyOption] = peer == nil ? [.uploadProgress, .readAfterSending] : XGramPrivacyOption.allCases
++        let sharedOptions = XGramExperiments.enabled("B09")
++        var options: [XGramPrivacyOption] = peer == nil ? [.uploadProgress, .readAfterSending, .readAfterAction] : XGramPrivacyOption.allCases
++        if !sharedOptions { options.removeAll(where: { $0 == .readAfterAction }) }
 +        var entries = options.flatMap { option -> [XGramPrivacyEntry] in
 +            let labels = option.labels(isRussian: isRussian)
 +            let section = option.rawValue
@@ -16252,6 +16291,13 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +        if peer == nil {
 +            let section = Int32(XGramPrivacyOption.allCases.count)
 +            entries.append(XGramPrivacyEntry(presentation: presentation, section: section, stableId: section * 2, text: isRussian ? "Исключения для чатов" : "Chat Exceptions", content: .chatExceptions))
++            if sharedOptions {
++                entries.append(XGramPrivacyEntry(presentation: presentation, section: section + 1, stableId: 20, text: isRussian ? "Общий профиль для этого аккаунта" : "Use Shared Profile for This Account", content: .sharedProfile(settings.usesSharedProfile)))
++                let note = isRussian
++                    ? "Включите на каждом нужном аккаунте. Первый создаст профиль. Все изменения режима призрака будут общими, кроме исключений чатов. Выключите, чтобы вернуть личные настройки."
++                    : "Enable on each account you choose. The first creates the profile. Changes to Ghost Mode will apply to all of them, except chat overrides. Turn off to restore individual settings."
++                entries.append(XGramPrivacyEntry(presentation: presentation, section: section + 1, stableId: 21, text: note, content: .text))
++            }
 +        }
 +        let title = peer?.debugDisplayTitle ?? (isRussian ? "Дополнительно" : "Advanced Ghost Mode")
 +        let state = ItemListControllerState(presentationData: presentation, title: .text(title), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
@@ -16265,7 +16311,7 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..0065273f226c9aaf6b4cd7373ab491cc92908669
+index 0000000000000000000000000000000000000000..ce09db46b9fab598321f5348ccf4493dccd7b0d8
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 @@ -0,0 +1,782 @@
@@ -16481,7 +16527,7 @@ index 0000000000000000000000000000000000000000..0065273f226c9aaf6b4cd7373ab491cc
 +            XGramSettingsEntry(section: 0, stableId: 6, title: russian ? "В режиме призрака текст отправляется через 12 секунд, вложения — позже, в зависимости от размера. Время, выбранное вручную, сохраняется." : "In Ghost Mode, text is scheduled 12 seconds ahead. Attachments get extra time based on size. Manually scheduled times stay unchanged.", content: .explanation, command: nil),
 +            XGramSettingsEntry(section: 1, stableId: 10, title: russian ? "Режим шпиона" : "Spy essentials", content: .header, command: nil)
 +        ]
-+        if ghostExpanded || focus == 2 {
++        if ghostExpanded || focus == 2 || XGramExperiments.enabled("A11") || XGramExperiments.enabled("A12") || XGramExperiments.enabled("B09") {
 +            entries.insert(XGramSettingsEntry(section: 0, stableId: 2, title: russian ? "Настройки режима призрака" : "Ghost Mode Settings", content: .disclosure(label: nil), command: .privacy), at: 2)
 +        }
 +        for option in XGramSpyOption.allCases {
@@ -17732,10 +17778,11 @@ index 0000000000000000000000000000000000000000..be7bf763ee31d6955324cc6cef6431cd
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift b/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8e9729269
+index 0000000000000000000000000000000000000000..9f34efe288a69f5934c738078e0a37b8c5ec370d
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,298 @@
++import Foundation
 +import Postbox
 +import SwiftSignalKit
 +
@@ -17747,9 +17794,10 @@ index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8
 +    public var suppressChatActivity: Bool?
 +    public var suppressUploadProgress: Bool?
 +    public var markReadAfterSending: Bool?
++    public var markReadAfterAction: Bool?
 +
 +    fileprivate var isEmpty: Bool {
-+        return self.suppressAutomaticReadReceipts == nil && self.suppressChatActivity == nil && self.suppressUploadProgress == nil && self.markReadAfterSending == nil
++        return self.suppressAutomaticReadReceipts == nil && self.suppressChatActivity == nil && self.suppressUploadProgress == nil && self.markReadAfterSending == nil && self.markReadAfterAction == nil
 +    }
 +
 +    public init() {
@@ -17763,6 +17811,7 @@ index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8
 +        case isEnabled, suppressAutomaticReadReceipts, suppressChatActivity, suppressOnlineAnnouncements
 +        case suppressStoryViewReceipts, automaticallyReturnOffline, suppressUploadProgress, markReadAfterSending
 +        case quietSendMode, chatOverrides, useScheduledMessages
++        case markReadAfterAction, usesSharedProfile
 +    }
 +
 +    public var isEnabled = false
@@ -17773,6 +17822,8 @@ index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8
 +    public var automaticallyReturnOffline = true
 +    public var suppressUploadProgress = true
 +    public var markReadAfterSending = false
++    public var markReadAfterAction = false
++    public internal(set) var usesSharedProfile = false
 +    public var useScheduledMessages = false
 +    public var quietSendMode: XGramSendPreferences.QuietMode?
 +    private var chatOverrides: [String: XGramChatGhostModeOverrides] = [:]
@@ -17788,6 +17839,8 @@ index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8
 +        self.suppressStoryViewReceipts = try container.decodeIfPresent(Bool.self, forKey: .suppressStoryViewReceipts) ?? false
 +        self.suppressUploadProgress = try container.decodeIfPresent(Bool.self, forKey: .suppressUploadProgress) ?? self.suppressChatActivity
 +        self.markReadAfterSending = try container.decodeIfPresent(Bool.self, forKey: .markReadAfterSending) ?? false
++        self.markReadAfterAction = try container.decodeIfPresent(Bool.self, forKey: .markReadAfterAction) ?? false
++        self.usesSharedProfile = try container.decodeIfPresent(Bool.self, forKey: .usesSharedProfile) ?? false
 +        self.chatOverrides = try container.decodeIfPresent([String: XGramChatGhostModeOverrides].self, forKey: .chatOverrides) ?? [:]
 +        self.useScheduledMessages = try container.decodeIfPresent(Bool.self, forKey: .useScheduledMessages) ?? false
 +        self.quietSendMode = try container.decodeIfPresent(Int32.self, forKey: .quietSendMode).flatMap(XGramSendPreferences.QuietMode.init(rawValue:))
@@ -17821,6 +17874,8 @@ index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8
 +        try container.encode(self.automaticallyReturnOffline, forKey: .automaticallyReturnOffline)
 +        try container.encode(self.suppressUploadProgress, forKey: .suppressUploadProgress)
 +        try container.encode(self.markReadAfterSending, forKey: .markReadAfterSending)
++        try container.encode(self.markReadAfterAction, forKey: .markReadAfterAction)
++        try container.encode(self.usesSharedProfile, forKey: .usesSharedProfile)
 +        // Postbox stores keyed primitives and has no single-value container for raw enums.
 +        try container.encode(self.useScheduledMessages, forKey: .useScheduledMessages)
 +        try container.encodeIfPresent(self.quietSendMode?.rawValue, forKey: .quietSendMode)
@@ -17863,6 +17918,28 @@ index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8
 +        return isXGramCloudChat(peerId) && (self.overrides(for: peerId).markReadAfterSending ?? self.markReadAfterSending)
 +    }
 +
++    func shouldReadAfterAction(_ id: EngineMessage.Id) -> Bool {
++        return self.suppressesAutomaticRead(for: id) && (self.overrides(for: id.peerId).markReadAfterAction ?? self.markReadAfterAction)
++    }
++
++    var sharedOptions: Self {
++        var profile = self
++        profile.chatOverrides = [:]
++        profile.usesSharedProfile = false
++        return profile
++    }
++
++    func mergingSharedOptions(_ profile: Self) -> Self {
++        var result = profile
++        result.chatOverrides = self.chatOverrides
++        result.usesSharedProfile = self.usesSharedProfile
++        return result
++    }
++
++    fileprivate mutating func copyExceptions(from other: Self) {
++        self.chatOverrides = other.chatOverrides
++    }
++
 +    var hasChatActivityRules: Bool {
 +        return self.isEnabled && (self.suppressChatActivity || self.suppressUploadProgress || !self.chatOverrides.isEmpty)
 +    }
@@ -17891,27 +17968,106 @@ index 0000000000000000000000000000000000000000..2208418ebe7b9caaee26b1de7b66a4b8
 +    }
 +}
 +
++/// Only non-identifying options cross account databases. Joining is independent for
++/// every account. Leaving (or turning B09 off) exposes its previous individual values.
++private enum XGramSharedGhostProfile {
++    static let lock = NSLock()
++    static let key = "XGram.test.ghost.options"
++
++    static func read() -> XGramGhostModeSettings? {
++        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
++        return try? JSONDecoder().decode(XGramGhostModeSettings.self, from: data)
++    }
++
++    static func resolve(_ individual: XGramGhostModeSettings) -> XGramGhostModeSettings {
++        guard individual.usesSharedProfile, XGramExperiments.enabled("B09"), let profile = read() else { return individual }
++        return individual.mergingSharedOptions(profile)
++    }
++
++    static func store(_ settings: XGramGhostModeSettings) -> Bool {
++        guard let data = try? JSONEncoder().encode(settings.sharedOptions) else { return false }
++        UserDefaults.standard.set(data, forKey: key)
++        return true
++    }
++}
++
++public func xgramPrivacyChanges() -> Signal<Void, NoError> {
++    return Signal { subscriber in
++        let token = NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: nil) { _ in
++            subscriber.putNext(Void())
++        }
++        subscriber.putNext(Void())
++        return ActionDisposable { NotificationCenter.default.removeObserver(token) }
++    }
++}
++
 +func xgramGhostModeSettings(transaction: Transaction) -> XGramGhostModeSettings {
-+    return transaction.getPreferencesEntry(key: xgramGhostModeSettingsKey)?.get(XGramGhostModeSettings.self) ?? XGramGhostModeSettings()
++    let settings = transaction.getPreferencesEntry(key: xgramGhostModeSettingsKey)?.get(XGramGhostModeSettings.self) ?? XGramGhostModeSettings()
++    return XGramSharedGhostProfile.resolve(settings)
 +}
 +
 +func xgramGhostModeSettings(postbox: Postbox) -> Signal<XGramGhostModeSettings, NoError> {
-+    return postbox.preferencesView(keys: [xgramGhostModeSettingsKey])
-+    |> map { view in
-+        return view.values[xgramGhostModeSettingsKey]?.get(XGramGhostModeSettings.self) ?? XGramGhostModeSettings()
++    return combineLatest(postbox.preferencesView(keys: [xgramGhostModeSettingsKey]), xgramPrivacyChanges())
++    |> map { view, _ in
++        let settings = view.values[xgramGhostModeSettingsKey]?.get(XGramGhostModeSettings.self) ?? XGramGhostModeSettings()
++        return XGramSharedGhostProfile.resolve(settings)
 +    }
 +    |> distinctUntilChanged
 +}
 +
 +func updateXGramGhostModeSettings(transaction: Transaction, _ update: (inout XGramGhostModeSettings) -> Void) {
++    var notify = false
 +    transaction.updatePreferencesEntry(key: xgramGhostModeSettingsKey, { current in
 +        var settings = current?.get(XGramGhostModeSettings.self) ?? XGramGhostModeSettings()
-+        update(&settings)
++        if settings.usesSharedProfile && XGramExperiments.enabled("B09") {
++            XGramSharedGhostProfile.lock.lock()
++            defer { XGramSharedGhostProfile.lock.unlock() }
++            var effective = XGramSharedGhostProfile.resolve(settings)
++            let previous = effective.sharedOptions
++            update(&effective)
++            settings.copyExceptions(from: effective)
++            if effective.sharedOptions != previous {
++                notify = XGramSharedGhostProfile.store(effective)
++            }
++        } else {
++            update(&settings)
++        }
 +        return PreferencesEntry(settings)
 +    })
++    if notify {
++        NotificationCenter.default.post(name: XGramExperiments.changed, object: "B09")
++    }
++}
++
++func xgramReadAfterAction(transaction: Transaction, stateManager: AccountStateManager, id: EngineMessage.Id) {
++    guard XGramExperiments.enabled("B09"), id.peerId != stateManager.accountPeerId else { return }
++    let settings = xgramGhostModeSettings(transaction: transaction)
++    guard settings.shouldReadAfterAction(id), let message = transaction.getMessage(id),
++          message.threadId == nil, let peer = transaction.getPeer(id.peerId), !peer.isForumOrMonoForum else { return }
++    _internal_applyMaxReadIndexInteractively(transaction: transaction, stateManager: stateManager, index: message.index)
 +}
 +
 +public extension Account {
++    func xgramUseSharedGhostProfile(_ useShared: Bool) -> Signal<Void, NoError> {
++        return self.postbox.transaction { transaction in
++            guard XGramExperiments.enabled("B09") else { return }
++            transaction.updatePreferencesEntry(key: xgramGhostModeSettingsKey, { current in
++                var settings = current?.get(XGramGhostModeSettings.self) ?? XGramGhostModeSettings()
++                if useShared {
++                    XGramSharedGhostProfile.lock.lock()
++                    defer { XGramSharedGhostProfile.lock.unlock() }
++                    if XGramSharedGhostProfile.read() == nil {
++                        var seed = settings
++                        seed.quietSendMode = XGramSendPreferences.quietMode(settings: settings, accountId: self.id)
++                        guard XGramSharedGhostProfile.store(seed) else { return current }
++                    }
++                }
++                settings.usesSharedProfile = useShared
++                return PreferencesEntry(settings)
++            })
++        }
++    }
++
 +    /// Observes Ghost Mode preferences stored in this account's local database.
 +    var xgramGhostMode: Signal<XGramGhostModeSettings, NoError> {
 +        return xgramGhostModeSettings(postbox: self.postbox)
@@ -19558,6 +19714,20 @@ index e8e08874bb16f409fa0ab474b127f76726745a98..e535c43cc90d8f2e0e64f3ed4002fc81
          if let peer = transaction.getPeer(peerId) {
              if peerId == accountPeerId {
                  return .complete()
+diff --git a/submodules/TelegramCore/Sources/State/MessageReactions.swift b/submodules/TelegramCore/Sources/State/MessageReactions.swift
+index b1a5ae4e3353459d62a09f78ee54b4d8bbe00220..40d8519b2df53434fcf2d09c7eea6cb6637a4e01 100644
+--- a/submodules/TelegramCore/Sources/State/MessageReactions.swift
++++ b/submodules/TelegramCore/Sources/State/MessageReactions.swift
+@@ -395,6 +395,9 @@ private func requestUpdateMessageReaction(postbox: Postbox, network: Network, st
+                     return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
+                 })
+                 stateManager.addUpdates(result)
++                if reactions != nil {
++                    xgramReadAfterAction(transaction: transaction, stateManager: stateManager, id: messageId)
++                }
+             }
+             |> castError(RequestUpdateMessageReactionError.self)
+             |> ignoreValues
 diff --git a/submodules/TelegramCore/Sources/State/PendingMessageManager.swift b/submodules/TelegramCore/Sources/State/PendingMessageManager.swift
 index a3ff5108901a495d75314db61d63960d94e3d4d1..bf96e1c0e2a0aa823b73e3e865bd0c98a3b507cb 100644
 --- a/submodules/TelegramCore/Sources/State/PendingMessageManager.swift
@@ -19991,6 +20161,20 @@ index 5180a009d786fe348801e2bb39852b0fc9b79b7c..78cc3b89f98828a3311c3fe4654d7ccc
              transaction.updateMessage(message.id, update: { currentMessage in
                  var storeForwardInfo: StoreMessageForwardInfo?
                  if let forwardInfo = currentMessage.forwardInfo {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/Polls.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/Polls.swift
+index 18ce55eee649c40fdf5555bd83faf67118acba5c..5465b23b7b7b7c393427225dadb49330a47b6ff6 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/Polls.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/Polls.swift
+@@ -115,6 +115,9 @@ func _internal_requestMessageSelectPollOption(account: Account, messageId: Messa
+                         break
+                     }
+                     account.stateManager.addUpdates(result)
++                    if !opaqueIdentifiers.isEmpty {
++                        xgramReadAfterAction(transaction: transaction, stateManager: account.stateManager, id: messageId)
++                    }
+                     return resultPoll
+                 }
+                 |> castError(RequestMessageSelectPollOptionError.self)
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ReplyThreadHistory.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ReplyThreadHistory.swift
 index c4251b94faf872d37f111c0c0e12d908a55dbd6b..a971efe1c87a4f492abd2195803ae1510955ac2c 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ReplyThreadHistory.swift
@@ -21349,6 +21533,41 @@ index 0000000000000000000000000000000000000000..d82da3452adb694cffb9886ba17c49c3
 +            XCTAssertTrue(xgramApplyReadThrough(transaction: transaction, stateManager: self.stateManager, id: id, enabled: true))
 +        }
 +        XCTAssertEqual(self.fixture.combinedReadState(peer)?.count, 1)
++    }
++}
+diff --git a/submodules/TelegramCore/Tests/StateSync/XGramSharedProfileTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramSharedProfileTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..74b47eaa2d47039cff757acf79f23efb2f8fd5bb
+--- /dev/null
++++ b/submodules/TelegramCore/Tests/StateSync/XGramSharedProfileTests.swift
+@@ -0,0 +1,29 @@
++import Foundation
++import Postbox
++import XCTest
++@testable import TelegramCore
++
++final class XGramSharedProfileTests: XCTestCase {
++    func testSharedOptionsKeepEachAccountsOwnExceptionsAndIndividualProfile() throws {
++        let peer = StateSyncFixture.userPeerId(400)
++        let id = EngineMessage.Id(peerId: peer, namespace: Namespaces.Message.Cloud, id: 4)
++        var a = XGramGhostModeSettings()
++        a.isEnabled = true
++        a.markReadAfterAction = true
++        a.updateOverrides(for: peer) { $0.suppressAutomaticReadReceipts = false }
++        let profile = try JSONDecoder().decode(XGramGhostModeSettings.self, from: JSONEncoder().encode(a.sharedOptions))
++        XCTAssertEqual(profile.overrides(for: peer), XGramChatGhostModeOverrides())
++        var b = XGramGhostModeSettings()
++        b.usesSharedProfile = true
++        XCTAssertTrue(b.mergingSharedOptions(profile).shouldReadAfterAction(id))
++        XCTAssertFalse(b.shouldReadAfterAction(id))
++        b.updateOverrides(for: peer) { $0.markReadAfterAction = false }
++        let entry = try XCTUnwrap(PreferencesEntry(b))
++        let restored = try XCTUnwrap(entry.get(XGramGhostModeSettings.self))
++        XCTAssertEqual(restored, b)
++        XCTAssertFalse(restored.mergingSharedOptions(profile).shouldReadAfterAction(id))
++        XCTAssertFalse(a.shouldReadAfterAction(id))
++        XCTAssertFalse(b.isEnabled)
++        XCTAssertFalse(profile.shouldReadAfterAction(EngineMessage.Id(peerId: peer, namespace: Namespaces.Message.Local, id: 1)))
 +    }
 +}
 diff --git a/submodules/TelegramPresentationData/Sources/ChatLook.swift b/submodules/TelegramPresentationData/Sources/ChatLook.swift
