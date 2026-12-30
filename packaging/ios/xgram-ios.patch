@@ -8079,7 +8079,7 @@ index 0000000000000000000000000000000000000000..7c7b76a4dad810cfc9667c9034e5e155
 +        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
 diff --git a/build-system/xgram/test_hub_archive.py b/build-system/xgram/test_hub_archive.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..611b3eb6b1c51f6290e4e1c1f11cb736187ff4fb
+index 0000000000000000000000000000000000000000..e2cbb2c3884a0beb78deb03d3f36dcca61cf7ff7
 --- /dev/null
 +++ b/build-system/xgram/test_hub_archive.py
 @@ -0,0 +1,116 @@
@@ -8192,7 +8192,7 @@ index 0000000000000000000000000000000000000000..611b3eb6b1c51f6290e4e1c1f11cb736
 +                "-warnings-as-errors",
 +                "submodules/ChatListUI/Sources/XGramHubAccountUsage.swift",
 +                "submodules/ChatListUI/Sources/XGramCryptoMarket.swift",
-+                "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramContactIndicator.swift",
++                "submodules/TelegramCore/Sources/Settings/XGramContactIndicator.swift",
 +                "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift",
 +                "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftScrollLayout.swift",
 +                "submodules/TelegramCore/Sources/Settings/XGramArchiveStorage.swift",
@@ -8272,6 +8272,28 @@ index 0000000000000000000000000000000000000000..0ba26657a597591c72fa98c8c4ee1fef
 +        content = (ROOT / "submodules/ChatListUI/Sources/Node/ChatListItem.swift").read_text(encoding='utf-8')
 +        self.assertIn("avatarContainerNode.view.convert(location", content)
 +        self.assertIn("XGramExperiments.enabled(\"B02\")", content)
+diff --git a/build-system/xgram/test_lab_b11.py b/build-system/xgram/test_lab_b11.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8e26e5c6f0170a82b620d52a9899cae0cc93f54b
+--- /dev/null
++++ b/build-system/xgram/test_lab_b11.py
+@@ -0,0 +1,16 @@
++from pathlib import Path
++import unittest
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++class Wiring(unittest.TestCase):
++    def test_b11_entry_points(self):
++        content = (ROOT / "submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift").read_text(encoding='utf-8')
++        self.assertIn("XGramContactIndicator.resolve", content)
++        self.assertIn("PeerSettings(id:", content)
++        content = (ROOT / "submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift").read_text(encoding='utf-8')
++        self.assertIn("B12.bot", content)
++        self.assertIn("creationDate", content)
++        content = (ROOT / "submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift").read_text(encoding='utf-8')
++        self.assertIn("XGramNumericSearch", content)
 diff --git a/build-system/xgram/test_profile_metadata.py b/build-system/xgram/test_profile_metadata.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..9c37a586f65fee6108f2fda8d98fb6b9d6804a82
@@ -12132,7 +12154,7 @@ index c55c52ec772b77250fce14029f3f06431fe1e3ef..aec519f9ab148daa04282a5d7729c3e0
      }
  }
 diff --git a/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift b/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift
-index 4f26ac620c842704e97fb128b57a9ed734e17c47..20346e5dcead3e741fd1193d84aa8db64ff2c02d 100644
+index 4f26ac620c842704e97fb128b57a9ed734e17c47..b6ee60e265302f6d0d0caa74c5d0b7416d169266 100644
 --- a/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift
 +++ b/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift
 @@ -256,6 +256,7 @@ public class ContactsPeerItem: ItemListItem, ListViewItemWithHeader {
@@ -12163,27 +12185,77 @@ index 4f26ac620c842704e97fb128b57a9ed734e17c47..20346e5dcead3e741fd1193d84aa8db6
          self.badge = badge
          self.rightLabelText = rightLabelText
          self.requiresPremiumForMessaging = requiresPremiumForMessaging
-@@ -1297,6 +1304,32 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
+@@ -587,6 +594,39 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
+     private var isHighlighted: Bool = false
+ 
+     private var peerPresenceManager: PeerPresenceStatusManager?
++    private var xgramPeerKey: String?
++    private var xgramIndicator: XGramContactIndicator?
++    private let xgramContactDisposable = MetaDisposable()
++    deinit { self.xgramContactDisposable.dispose() }
++
++    private func xgramObserve(_ item: ContactsPeerItem) {
++        guard item.showMutualContact, XGramExperiments.enabled("B11"),
++              case let .peer(peer?, _) = item.peer, case let .user(user) = peer,
++              peer.id != item.context.account.peerId, user.botInfo == nil, !user.isDeleted,
++              !user.flags.contains(.isSupport), !peer.isService, !peer.xgramIsMutualContact else {
++            self.xgramContactDisposable.set(nil)
++            self.xgramPeerKey = nil
++            self.xgramIndicator = nil
++            return
++        }
++        let key = "\(item.context.account.id):\(peer.id)"
++        guard self.xgramPeerKey != key else { return }
++        self.xgramPeerKey = key
++        self.xgramIndicator = nil
++        self.xgramContactDisposable.set((item.context.engine.data.subscribe(
++            TelegramEngine.EngineData.Item.Peer.IsContact(id: peer.id),
++            TelegramEngine.EngineData.Item.Peer.PeerSettings(id: peer.id))
++        |> deliverOnMainQueue).start(next: { [weak self] isContact, settings in
++            guard let self, self.xgramPeerKey == key, let p = self.layoutParams else { return }
++            let flags = settings?.flags ?? []
++            let status = XGramContactIndicator.resolve(mutual: false, isContact: isContact, canShare: flags.contains(.canShareContact), conflict: !flags.intersection([.canAddContact, .canReport, .canBlock, .spam]).isEmpty)
++            if self.xgramIndicator != status {
++                self.xgramIndicator = status
++                let (_, apply) = self.asyncLayout()(p.0, p.1, p.2, p.3, p.4, p.5)
++                let _ = apply()
++            }
++        }))
++    }
+     private var layoutParams: (ContactsPeerItem, ListViewItemLayoutParams, Bool, Bool, Bool, ItemListNeighbors)?
+     public var chatPeer: EnginePeer? {
+         if let peer = self.layoutParams?.0.peer {
+@@ -871,6 +911,8 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
+         let makeActionButtonTitleLayuout = TextNode.asyncLayout(self.actionButtonTitleNode)
+         
+         let currentItem = self.layoutParams?.0
++        let observedContactKey = self.xgramPeerKey
++        let inTheirContacts = self.xgramIndicator == .incoming
+         
+         let currentHasBadge = self.labelBadgeNode.image != nil
+         
+@@ -1297,6 +1339,33 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
                  maxStatusWidth -= 10.0
              }
              
 +            var spokenStatus = statusAttributedString?.string ?? ""
 +            if item.showMutualContact, case let .peer(peer?, _) = item.peer,
-+               peer.id != item.context.account.peerId, peer.xgramIsMutualContact {
++               peer.id != item.context.account.peerId, peer.xgramIsMutualContact || (inTheirContacts && observedContactKey == "\(item.context.account.id):\(peer.id)" && XGramExperiments.enabled("B11")) {
++                let mutual = peer.xgramIsMutualContact
 +                let russian = item.presentationData.strings.baseLanguageCode.hasPrefix("ru")
-+                let label = russian ? "Взаимный контакт" : "Mutual contact"
++                let label = mutual ? (russian ? "Взаимный контакт" : "Mutual contact") : (russian ? "Вы в контактах" : "In their contacts")
 +                let accent = item.presentationData.theme.list.itemAccentColor
 +                let value = NSMutableAttributedString()
 +                if let presence = statusAttributedString, !spokenStatus.isEmpty {
 +                    let available = maxStatusWidth - presence.size().width - 3.0
 +                    let full = NSAttributedString(string: label + " · ", font: statusFont, textColor: accent)
-+                    let short = NSAttributedString(string: russian ? "Взаимный · " : "Mutual · ", font: statusFont, textColor: accent)
++                    let short = NSAttributedString(string: mutual ? (russian ? "Взаимный · " : "Mutual · ") : (russian ? "У них · " : "Saved · "), font: statusFont, textColor: accent)
 +                    if full.size().width <= available {
 +                        value.append(full)
 +                    } else if short.size().width <= available {
 +                        value.append(short)
 +                    } else {
-+                        value.append(NSAttributedString(string: "↔ ", font: Font.semibold(statusFont.pointSize), textColor: accent))
++                        value.append(NSAttributedString(string: mutual ? "↔ " : "→ ", font: Font.semibold(statusFont.pointSize), textColor: accent))
 +                    }
 +                    value.append(presence)
 +                } else {
@@ -12196,8 +12268,11 @@ index 4f26ac620c842704e97fb128b57a9ed734e17c47..20346e5dcead3e741fd1193d84aa8db6
              let tintedStatus = TextNodeTint.white(statusAttributedString, enabled: item.tintsText)
              let statusArguments = TextNodeLayoutArguments(attributedString: tintedStatus.text, backgroundColor: nil, maximumNumberOfLines: multilineStatus ? 3 : 1, truncationType: .end, constrainedSize: CGSize(width: max(0.0, maxStatusWidth), height: CGFloat.infinity), alignment: .natural, cutout: nil, insets: UIEdgeInsets())
              let (statusLayout, statusApply) = makeStatusLayout(statusArguments)
-@@ -1389,7 +1422,7 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
+@@ -1387,9 +1456,10 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
+                             let tintTransition = strongSelf.pendingTintTransition ?? .immediate
+                             strongSelf.pendingTintTransition = nil
                              strongSelf.layoutParams = (item, params, first, last, firstWithHeader, neighbors)
++                            strongSelf.xgramObserve(item)
                              
                              strongSelf.accessibilityLabel = titleAttributedString?.string
 -                            var accessibilityValue = statusAttributedString?.string ?? ""
@@ -15002,10 +15077,10 @@ index 0000000000000000000000000000000000000000..52d03889a33ddd060b9c6900932ac9f6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..afcf7dcc40a622db5db802c14bbb75b212a1df23
+index 0000000000000000000000000000000000000000..9677d1eccad70a0d7e1058dd3269fbd456a356fc
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,38 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -15026,6 +15101,9 @@ index 0000000000000000000000000000000000000000..afcf7dcc40a622db5db802c14bbb75b2
 +        ("Профили и чаты", "Profiles and chats", [
 +            .init("B01", "Расширенные фильтры подарков", "Advanced gift filters", "коллекция модель фон символ nft collection model backdrop symbol"),
 +            .init("B02", "Предпросмотр по аватару при выделении", "Hold avatar to preview during selection", "чаты хаб выбор hub chats"),
++            .init("B11", "Показывать «Вы в контактах» в списке и поиске", "Show when someone has you in contacts", "взаимный mutual"),
++            .init("B12", "Формат ID и даты групп", "ID format and group dates", "бот регистрация профиль API Bot"),
++            .init("A15", "Поиск по числовому ID", "Search by numeric ID", "id: поиск чатов"),
 +        ]),
 +        ("Сообщения", "Messages", [
 +        ]),
@@ -15698,10 +15776,10 @@ index 0000000000000000000000000000000000000000..833fd184ccfe37a2432373c5f05a0ba6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..f3da96bb8071b4c484ac94f80b2c4598efe77189
+index 0000000000000000000000000000000000000000..6a69a14bc1cbd64f466e912fe17c7cf01ba1729a
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,735 @@
+@@ -0,0 +1,748 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -15943,7 +16021,7 @@ index 0000000000000000000000000000000000000000..f3da96bb8071b4c484ac94f80b2c4598
 +        ])
 +        entries.append(contentsOf: [
 +            XGramSettingsEntry(section: 5, stableId: 50, title: russian ? "Основные" : "General", content: .header, command: nil),
-+            XGramSettingsEntry(section: 5, stableId: 51, title: russian ? "Показывать ID диалога" : "Show Peer ID", content: .toggle(UserDefaults.standard.bool(forKey: peerIdsKey)), command: .peerIds),
++            XGramSettingsEntry(section: 5, stableId: 51, title: russian ? "Показывать ID диалога" : "Show Peer ID", content: XGramExperiments.enabled("B12") ? .disclosure(label: !UserDefaults.standard.bool(forKey: peerIdsKey) ? (russian ? "Скрыт" : "Hidden") : (XGramExperiments.enabled("B12.bot") ? "Bot API" : "Telegram API")) : .toggle(UserDefaults.standard.bool(forKey: peerIdsKey)), command: .peerIds),
 +            XGramSettingsEntry(section: 5, stableId: 52, title: russian ? "Скрыть сторис" : "Disable Stories", content: .toggle(XGramAppearancePreferences.hideStoryStrip), command: .hideStories),
 +            XGramSettingsEntry(section: 5, stableId: 53, title: russian ? "Показывать секунды у сообщений" : "Show Message Seconds", content: .toggle(XGramAppearancePreferences.showMessageSeconds), command: .messageSeconds),
 +            XGramSettingsEntry(section: 5, stableId: 54, title: russian ? "Режим стримера" : "Streamer Mode", content: .toggle(XGramAppearancePreferences.streamerMode), command: .streamerMode),
@@ -16128,7 +16206,20 @@ index 0000000000000000000000000000000000000000..f3da96bb8071b4c484ac94f80b2c4598
 +                let _ = context.account.updateXGramMessageArchive { $0[keyPath: option.setting] = value }.startStandalone()
 +            }
 +        case .peerIds:
-+            if let value {
++            if value == nil && XGramExperiments.enabled("B12") {
++                let strings = context.sharedContext.currentPresentationData.with { $0.strings }
++                let ru = strings.baseLanguageCode.hasPrefix("ru")
++                var options = [TextAlertAction]()
++                for (i, label) in [ru ? "Скрыть" : "Hide", "Telegram API", "Bot API"].enumerated() {
++                    options.append(TextAlertAction(type: .genericAction, title: label, action: {
++                        UserDefaults.standard.set(i != 0, forKey: peerIdsKey)
++                        XGramExperiments.set("B12.bot", i == 2)
++                        refresh()
++                    }))
++                }
++                options.append(TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {}))
++                controller.present(textAlertController(context: context, title: ru ? "Формат ID" : "ID format", text: "", actions: options, actionLayout: .vertical), in: .window(.root))
++            } else if let value {
 +                UserDefaults.standard.set(value, forKey: peerIdsKey)
 +                refresh()
 +            }
@@ -17069,6 +17160,24 @@ index 0000000000000000000000000000000000000000..7775d106b94f86c18d4d3f07ae9d6d68
 +            throw XGramArchiveIssue.write
 +        }
 +        return ciphertext
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramContactIndicator.swift b/submodules/TelegramCore/Sources/Settings/XGramContactIndicator.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..bcf360fb32f06018f4241d4cfc25584ae0bf2df8
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramContactIndicator.swift
+@@ -0,0 +1,12 @@
++/// peerSettings.share_contact is a positive hint only on Telegram's
++/// share-number bar. Missing settings do not tell us who saved whom.
++public enum XGramContactIndicator {
++    case mutual
++    case incoming
++
++    public static func resolve(mutual: Bool, isContact: Bool, canShare: Bool, conflict: Bool) -> Self? {
++        if mutual { return .mutual }
++        if !isContact && canShare && !conflict { return .incoming }
++        return nil
 +    }
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramExperiments.swift b/submodules/TelegramCore/Sources/Settings/XGramExperiments.swift
@@ -18988,6 +19097,59 @@ index 41e23ccdcfda984f01ff30722b6fab84e4d44a9e..409c3ee7aed84debd61971aa68c9934d
          encoder.encodeInt32(self.deleteGloballyIfPossible ? 1 : 0, forKey: "deleteGloballyIfPossible")
          if let topMessageId = self.topMessageId {
              encoder.encodeInt64(topMessageId.peerId.toInt64(), forKey: "m.p")
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
+index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..e4160682479b4e4a5022a604afa5cc0f0558499e 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
+@@ -2,6 +2,25 @@ import Foundation
+ import SwiftSignalKit
+ import Postbox
+ 
++private enum XGramNumericSearch {
++    static func ids(_ raw: String) -> [PeerId] {
++        var query = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
++        if query.hasPrefix("id:") || query.hasPrefix("id ") { query = String(query.dropFirst(3)).trimmingCharacters(in: .whitespaces) }
++        let digits = query.hasPrefix("-") ? query.dropFirst() : query[...]
++        guard digits.count >= 5, digits.count <= 16, digits.utf8.allSatisfy({ (48 ... 57).contains($0) }),
++              let n = Int64(digits), n > 0 && n < 4_503_599_627_370_496 else { return [] }
++        func peer(_ ns: PeerId.Namespace, _ number: Int64) -> PeerId {
++            return PeerId(namespace: ns, id: ._internalFromInt64Value(number))
++        }
++        if query.hasPrefix("-") {
++            if n > 1_000_000_000_000 { return [peer(Namespaces.Peer.CloudChannel, n - 1_000_000_000_000)] }
++            if query.hasPrefix("-100"), let short = Int64(query.dropFirst(4)), short > 0 { return [peer(Namespaces.Peer.CloudChannel, short)] }
++            return [peer(Namespaces.Peer.CloudGroup, n)]
++        }
++        return [peer(Namespaces.Peer.CloudUser, n), peer(Namespaces.Peer.CloudGroup, n), peer(Namespaces.Peer.CloudChannel, n)]
++    }
++}
++
+ public extension TelegramEngine {
+     final class Contacts {
+         private let account: Account
+@@ -61,6 +80,22 @@ public extension TelegramEngine {
+         }
+ 
+         public func searchLocalPeers(query: String, scope: TelegramSearchPeersScope = .everywhere, predicate: ChatListFilterPredicate? = nil) -> Signal<[EngineRenderedPeer], NoError> {
++            if XGramExperiments.enabled("A15"), case .everywhere = scope, predicate == nil {
++                let ids = XGramNumericSearch.ids(query)
++                if !ids.isEmpty {
++                    let numeric = self.account.postbox.transaction { transaction -> [EngineRenderedPeer] in
++                        return ids.compactMap { id -> EngineRenderedPeer? in
++                            guard let stored = transaction.getPeer(id) else { return nil }
++                            return EngineRenderedPeer(peer: EnginePeer(stored))
++                        }
++                    }
++                    return combineLatest(numeric, self.account.postbox.searchPeers(query: query, predicate: predicate))
++                    |> map { exact, normal in
++                        let found = Set(exact.map { $0.peerId })
++                        return exact + normal.filter { !found.contains($0.peerId) }.map(EngineRenderedPeer.init)
++                    }
++                }
++            }
+             return self.account.postbox.searchPeers(query: query, predicate: predicate)
+             |> map { peers in
+                 switch scope {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
 index 9a03eaba5a64f286c3a8d756485ff153b16c22fd..85917edf96742588094cd6f3b083131c5373bafd 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
@@ -22773,30 +22935,12 @@ index 31b6b81cf3b38d872701af5615833103bfb24715..7df9ff31f750e79386f7b774a64cf656
                  hasSavedMessages,
                  hasSavedMessagesChats,
                  hasSavedMessageTags,
-diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramContactIndicator.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramContactIndicator.swift
-new file mode 100644
-index 0000000000000000000000000000000000000000..fb26f0f06e4bb47d1b8921fdf62ed6505818332f
---- /dev/null
-+++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramContactIndicator.swift
-@@ -0,0 +1,12 @@
-+/// peerSettings.share_contact is a positive hint only on Telegram's
-+/// share-number bar. Missing settings do not tell us who saved whom.
-+enum XGramContactIndicator {
-+    case mutual
-+    case incoming
-+
-+    static func resolve(mutual: Bool, isContact: Bool, canShare: Bool, conflict: Bool) -> Self? {
-+        if mutual { return .mutual }
-+        if !isContact && canShare && !conflict { return .incoming }
-+        return nil
-+    }
-+}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..670d4bf3ff14787315587ec1378aa00b6c42bc13
+index 0000000000000000000000000000000000000000..c809678107b57a01a3bb777d16b64becefeea0a0
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,109 @@
 +import Foundation
 +import TelegramCore
 +import TelegramPresentationData
@@ -22850,8 +22994,16 @@ index 0000000000000000000000000000000000000000..670d4bf3ff14787315587ec1378aa00b
 +        } else {
 +            self.contactStatus = nil
 +        }
++        var displayedId = peerId
++        if XGramExperiments.enabled("B12") && XGramExperiments.enabled("B12.bot") {
++            switch peer {
++            case .legacyGroup: displayedId = -peerId
++            case .channel: displayedId = -1_000_000_000_000 - peerId
++            default: break
++            }
++        }
 +        self.peerId = UserDefaults.standard.bool(forKey: "XGram.showPeerIdsInProfiles")
-+            ? Field(label: isRussian ? "ID профиля" : "Peer ID", value: String(peerId))
++            ? Field(label: isRussian ? "ID профиля" : "Peer ID", value: String(displayedId))
 +            : nil
 +
 +        if case let .user(user) = peer, user.id.namespace == Namespaces.Peer.CloudUser {
@@ -22869,6 +23021,29 @@ index 0000000000000000000000000000000000000000..670d4bf3ff14787315587ec1378aa00b
 +                    date = (year, month)
 +                }
 +                self.registration = Field(label: label, value: stringForMonth(strings: strings, month: date.month - 1, ofYear: date.year - 1900))
++                return
++            }
++        }
++        if XGramExperiments.enabled("B12") {
++            let timestamp: Int32
++            let joined: Bool
++            switch peer {
++            case let .legacyGroup(group):
++                timestamp = group.creationDate
++                joined = false
++            case let .channel(channel):
++                timestamp = channel.creationDate
++                joined = !channel.flags.contains(.isCreator) && channel.participationStatus == .member
++            default:
++                timestamp = 0
++                joined = false
++            }
++            if timestamp > 0 && Double(timestamp) <= Date().timeIntervalSince1970 {
++                let formatter = DateFormatter()
++                formatter.locale = Locale(identifier: strings.baseLanguageCode)
++                formatter.dateStyle = .long
++                let label = joined ? (isRussian ? "Дата вступления" : "Joined") : (isRussian ? "Дата создания" : "Created")
++                self.registration = Field(label: label, value: formatter.string(from: Date(timeIntervalSince1970: Double(timestamp))))
 +                return
 +            }
 +        }
