@@ -8771,14 +8771,14 @@ index 0000000000000000000000000000000000000000..0760cd2efe6070ac341a4b324e2ba898
 +        self.assertIn("focus == $0.rawValue", content)
 diff --git a/build-system/xgram/test_lab_a03.py b/build-system/xgram/test_lab_a03.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..5d720af0d1a01106679a9ded58be267a873a4b12
+index 0000000000000000000000000000000000000000..602021b4da89d5873fc4d7b18fce465af1b81dea
 --- /dev/null
 +++ b/build-system/xgram/test_lab_a03.py
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,70 @@
 +from pathlib import Path
 +import unittest
 +import tempfile
-+import platform
++import shutil
 +import subprocess
 +
 +ROOT = Path(__file__).resolve().parents[2]
@@ -8790,35 +8790,61 @@ index 0000000000000000000000000000000000000000..5d720af0d1a01106679a9ded58be267a
 +        self.assertIn("XGramTextPage", content)
 +        self.assertIn("xgramPreviewHeight", content)
 +        self.assertIn("copyProtection", content)
++        self.assertIn("MyCopyProtectionEnabled(id:", content)
++        self.assertIn("xgramCanExportMessage", content)
++        self.assertIn("UIPasteboard.general.string = text", content)
++        self.assertNotIn('enabled("A03")', content)
++        reader = (ROOT / "submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextReader.swift").read_text(encoding="utf-8")
++        self.assertIn("reader.readData(offset:", reader)
++        self.assertIn("!self.loading", reader)
 +        content = (ROOT / "submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextPage.swift").read_text(encoding='utf-8')
 +        self.assertIn("512 * 1024", content)
 +        self.assertIn("2000", content)
 +        self.assertIn("utf8", content)
 +
-+    @unittest.skipUnless(platform.system() == 'Darwin', 'Swift host')
++    @unittest.skipUnless(shutil.which('swiftc'), 'Requires Swift')
 +    def test_partial_utf8_lines_and_binary(self):
 +        with tempfile.TemporaryDirectory() as work:
 +            runner = Path(work) / 'main.swift'
-+            runner.write_text('''
++            runner.write_text(r"""
 +import Foundation
-+let path = CommandLine.arguments[1]
-+let url = URL(fileURLWithPath: path)
-+let sample = String(repeating: "я", count: 16383) + "🤣тест"
-+try Data(sample.utf8).write(to: url)
-+let first = XGramTextPage.read(path, offset: 0)!
-+let last = XGramTextPage.read(path, offset: first.next)!
-+precondition(first.text + last.text == sample && !last.more)
-+precondition(first.preview.count == 2000)
-+try Data(String(repeating: "a\\n", count: 50).utf8).write(to: url)
-+precondition(XGramTextPage.read(path, offset: 0)!.preview.split(separator:"\\n").count == 15)
-+try Data([0, 1, 2, 3]).write(to: url)
-+precondition(XGramTextPage.read(path, offset: 0) == nil)
-+try Data([0xff, 0x80]).write(to: url)
-+precondition(XGramTextPage.read(path, offset: 0) == nil)
-+''', encoding='utf-8')
++
++func page(_ bytes: Data, _ offset: Int64 = 0, preview: Bool = false) -> XGramTextPage? {
++    return XGramTextPage.read(offset: offset, size: Int64(bytes.count), preview: preview) { start, length in
++        let first = Int(start)
++        return bytes.subdata(in: first ..< first + length)
++    }
++}
++for cycle in 0 ..< 20 {
++    let edge = 32768 - cycle
++    let sample = String(repeating: "я", count: edge / 2) + (edge % 2 == 0 ? "" : "a") + "👨🏽‍🚀тест🤣"
++    let bytes = Data(sample.utf8)
++    let first = page(bytes)!
++    let last = page(bytes, first.next)!
++    precondition(first.more && !last.more && last.next == Int64(bytes.count))
++    precondition(first.text + last.text == sample && first.preview.count == 2000)
++    precondition(first.text.count + last.text.count == sample.count)
++    precondition(page(bytes, last.next) == nil)
++    precondition(page(bytes, -1) == nil)
++}
++for newline in ["\r", "\n", "\r\n", "\u{2028}"] {
++    let lines = Array(repeating: "строка", count: 100)
++    let raw = Data(lines.joined(separator: newline).utf8)
++    precondition(page(raw, preview: true)!.preview == lines.prefix(15).joined(separator: newline))
++}
++let valid = Data(repeating: 65, count: XGramTextPage.previewLimit)
++precondition(page(valid, preview: true)!.preview.count == 2000)
++precondition(page(valid + Data([1]), preview: true)!.next < 32768)
++precondition(page(valid.dropLast() + Data([0]), preview: true) == nil)
++precondition(page(Data()) == nil)
++precondition(page(Data([0, 1, 2, 3])) == nil)
++precondition(page(Data([0xff, 0x80])) == nil)
++precondition(page(Data([65, 0xe2, 0x82])) == nil)
++precondition(XGramTextPage.read(offset: 0, size: 2, bytes: { _, _ in Data([65]) }) == nil)
++""", encoding='utf-8')
 +            binary = Path(work) / 'read'
 +            subprocess.run(['swiftc', str(ROOT / 'submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextPage.swift'), str(runner), '-o', str(binary)], check=True)
-+            subprocess.run([str(binary), str(Path(work) / 'test.txt')], check=True)
++            subprocess.run([str(binary)], check=True, timeout=60)
 diff --git a/build-system/xgram/test_lab_a08.py b/build-system/xgram/test_lab_a08.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..049cc521978e0c7791442c6420bf6eda91e8e8fe
@@ -26788,29 +26814,29 @@ index 19a1eff7d38b710bcd84e04eb42eaf52f255f90c..28fe27a3f6f96f0f3d4a5a18cdc8545f
                      dateReactionsAndPeers = ([], [])
                  }
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/ChatMessageFileBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/ChatMessageFileBubbleContentNode.swift
-index 3348a0f30c666f14f919b4a935902b01c0220aa4..24f73b899e80c2098a5f6f56b5266c2a4f26e90e 100644
+index 3348a0f30c666f14f919b4a935902b01c0220aa4..7aeb061168b8d61d00ada9c5faeb7d09ce771d57 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/ChatMessageFileBubbleContentNode.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/ChatMessageFileBubbleContentNode.swift
-@@ -15,6 +15,91 @@ import ChatControllerInteraction
+@@ -15,7 +15,149 @@ import ChatControllerInteraction
  
  public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
      public let interactiveFileNode: ChatMessageInteractiveFileNode
+-    
 +    private var xgramPreviewKey: String?
-+    private var xgramPreview: (path: String, text: String)?
++    private var xgramPreview: EngineMediaResource.ResourceData?
++    private let xgramLayoutPreview = Atomic<(key: String, text: String)?>(value: nil)
++    private var xgramCardVersion: (key: String, text: String, ru: Bool, fontSize: CGFloat)?
++    private let xgramAction = MetaDisposable()
 +    private var xgramCard: UIView?
 +    private let xgramRequest = MetaDisposable()
-+    deinit { self.xgramRequest.dispose() }
++    deinit { self.xgramRequest.dispose(); self.xgramAction.dispose() }
 +
 +    private static func xgramKey(_ item: ChatMessageBubbleContentItem, _ file: TelegramMediaFile) -> String? {
 +        let copyProtection = item.associatedData.isCopyProtectionEnabled || item.message.isCopyProtected()
-+        guard XGramExperiments.enabled("A03"), !copyProtection,
-+              item.message.id.namespace == Namespaces.Message.Cloud, item.message.id.peerId.namespace != Namespaces.Peer.SecretChat,
-+              !item.message.containsSecretMedia, !item.message.id.peerId.isVerificationCodes,
-+              !item.message.attributes.contains(where: {
-+                  $0 is AutoclearTimeoutMessageAttribute || $0 is AutoremoveTimeoutMessageAttribute ||
-+                  $0 is EphemeralMessageAttribute || $0 is MediaSpoilerMessageAttribute || $0 is RestrictedContentMessageAttribute
-+              }), item.message.media.count == 1, item.message.media.first is TelegramMediaFile,
-+              let name = file.fileName, ["txt","md","markdown","json","log","swift","py","c","cpp","h","rs","js","ts","java","kt","go","yaml","yml","xml","css","html","sh","sql","csv","ini","toml","rb","php"].contains((name as NSString).pathExtension.lowercased()) else { return nil }
++        guard !copyProtection, item.message.xgramCanExportMessage, item.attributes.updatingMedia == nil,
++              item.message.media.count == 1, let original = item.message.media.first as? TelegramMediaFile,
++              original.resource.id == file.resource.id, !file.isSticker, !file.isVoice, !file.isVideo, !file.isAnimated,
++              let name = file.fileName, ["txt","md","markdown","json","log","swift","py","c","cpp","cc","h","hpp","m","mm","cs","rs","js","jsx","ts","tsx","java","kt","kts","go","lua","dart","scala","vue","sql","yaml","yml","xml","css","html","sh","bash","csv","ini","toml","rb","php"].contains((name as NSString).pathExtension.lowercased()) else { return nil }
 +        return "\(item.context.account.id):\(item.message.id):\(file.resource.id)"
 +    }
 +
@@ -26818,92 +26844,157 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..24f73b899e80c2098a5f6f56b5266c2a
 +        guard key != self.xgramPreviewKey else { return }
 +        self.xgramPreviewKey = key
 +        self.xgramPreview = nil
++        _ = self.xgramLayoutPreview.swap(nil)
++        self.xgramCardVersion = nil
 +        self.xgramRequest.set(nil)
++        self.xgramAction.set(nil)
 +        guard let key else { return }
 +        self.xgramRequest.set((item.context.engine.resources.data(id: EngineMediaResource.Id(file.resource.id))
 +        |> filter { $0.isComplete && $0.availableSize > 0 }
 +        |> take(1)
-+        |> deliverOn(Queue.concurrentDefaultQueue())
-+        |> map { data -> (String, String)? in
-+            guard let page = XGramTextPage.read(data.path, offset: 0) else { return nil }
-+            return (data.path, data.availableSize <= Int64(XGramTextPage.previewLimit) ? page.preview : "")
++        |> mapToSignal { data in
++            return Self.xgramAccess(item, file: file) |> take(1) |> filter { $0 } |> map { _ in data }
 +        }
-+        |> deliverOnMainQueue).start(next: { [weak self] value in
-+            guard let self, self.xgramPreviewKey == key, let value, let current = self.item else { return }
-+            self.xgramPreview = value
++        |> deliverOn(Queue.concurrentDefaultQueue())
++        |> map { data -> (EngineMediaResource.ResourceData, String)? in
++            guard let page = XGramTextPage.read(data, offset: 0, preview: true) else { return nil }
++            return (data, data.availableSize <= Int64(XGramTextPage.previewLimit) ? page.preview : "")
++        }
++        |> deliverOnMainQueue).startStrict(next: { [weak self] value in
++            guard let self, self.xgramPreviewKey == key, let value, let current = self.item,
++                  Self.xgramKey(current, file) == key else { return }
++            self.xgramPreview = value.0
++            _ = self.xgramLayoutPreview.swap((key, value.1))
 +            let _ = current.controllerInteraction.requestMessageUpdate(current.message.id, false, nil)
 +        }))
 +    }
 +
-+    private func xgramDisplay(_ frame: CGRect, text: String, file: TelegramMediaFile) {
-+        self.xgramCard?.removeFromSuperview()
-+        self.xgramCard = nil
-+        guard frame.height > 0, let item = self.item, let preview = self.xgramPreview else { return }
++    private static func xgramAccess(_ item: ChatMessageBubbleContentItem, file: TelegramMediaFile) -> Signal<Bool, NoError> {
++        let context = item.context
++        let id = item.message.id
++        return combineLatest(context.engine.data.subscribe(
++            TelegramEngine.EngineData.Item.Messages.Message(id: id),
++            TelegramEngine.EngineData.Item.Peer.CopyProtectionEnabled(id: id.peerId),
++            TelegramEngine.EngineData.Item.Peer.MyCopyProtectionEnabled(id: id.peerId)
++        ), context.sharedContext.activeAccountContexts)
++        |> map { state, logins -> Bool in
++            guard !state.1, !state.2, logins.accounts.contains(where: { $0.1 === context }),
++                  let message = state.0?._asMessage(), message.xgramCanExportMessage,
++                  message.media.count == 1, let current = message.media.first as? TelegramMediaFile else { return false }
++            return current.resource.id == file.resource.id
++        }
++        |> distinctUntilChanged
++        |> deliverOnMainQueue
++    }
++
++    private static var xgramFont: UIFont {
++        return UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 13, weight: .regular), maximumPointSize: 24)
++    }
++
++    private func xgramDisplay(_ frame: CGRect, text: String, file: TelegramMediaFile, font: UIFont?) {
++        guard frame.height > 0, let font, let item = self.item, let preview = self.xgramPreview,
++              let key = self.xgramPreviewKey, Self.xgramKey(item, file) == key else {
++            self.xgramCard?.removeFromSuperview()
++            self.xgramCard = nil
++            self.xgramCardVersion = nil
++            return
++        }
 +        let ru = item.presentationData.strings.baseLanguageCode.hasPrefix("ru")
 +        let theme = item.presentationData.theme.theme
++        let ink = item.message.effectivelyIncoming(item.context.account.peerId) ? theme.chat.message.incoming.primaryTextColor : theme.chat.message.outgoing.primaryTextColor
++        let fill = theme.list.itemAccentColor.withAlphaComponent(0.09)
++        if let version = self.xgramCardVersion, version.key == key, version.text == text,
++           version.ru == ru, version.fontSize == font.pointSize, let box = self.xgramCard,
++           box.frame.size == frame.size, box.backgroundColor == fill, box.tintColor == ink {
++            box.frame.origin = frame.origin
++            return
++        }
++        self.xgramCardVersion = (key, text, ru, font.pointSize)
++        self.xgramCard?.removeFromSuperview()
 +        let box = UIView(frame: frame)
 +        box.layer.cornerRadius = 11
-+        box.backgroundColor = theme.list.itemAccentColor.withAlphaComponent(0.09)
-+        let label = UILabel(frame: CGRect(x: 8, y: 6, width: frame.width - 16, height: max(0, frame.height - 50)))
-+        label.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
++        box.backgroundColor = fill
++        box.tintColor = ink
++        let stacked = !text.isEmpty && (frame.width < 230 || font.pointSize > 16)
++        let actionsHeight: CGFloat = stacked ? 88 : 44
++        let label = UILabel(frame: CGRect(x: 8, y: 6, width: frame.width - 16, height: max(0, frame.height - actionsHeight - 6)))
++        label.font = font
 +        label.numberOfLines = 0
 +        label.lineBreakMode = .byCharWrapping
-+        label.textColor = item.message.effectivelyIncoming(item.context.account.peerId) ? theme.chat.message.incoming.primaryTextColor : theme.chat.message.outgoing.primaryTextColor
++        label.textColor = ink
 +        label.text = text
 +        box.addSubview(label)
-+        let width = text.isEmpty ? frame.width : frame.width / 2
++        let width = text.isEmpty || stacked ? frame.width : frame.width / 2
 +        for index in (text.isEmpty ? 1 : 0) ... 1 {
 +            let button = UIButton(type: .system)
-+            button.frame = CGRect(x: index == 0 ? 0 : frame.width - width, y: frame.height - 44, width: width, height: 44)
-+            button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
++            let y = frame.height - (stacked && index == 0 ? 88 : 44)
++            button.frame = CGRect(x: index == 0 ? 0 : frame.width - width, y: y, width: width, height: 44)
++            button.titleLabel?.font = .systemFont(ofSize: min(21, font.pointSize + 1), weight: .medium)
 +            button.titleLabel?.adjustsFontSizeToFitWidth = true
-+            button.tintColor = label.textColor
 +            button.setTitle(index == 0 ? (ru ? "Копировать" : "Copy") : (ru ? "Открыть текст" : "Open text"), for: .normal)
 +            button.addAction(UIAction { [weak self] _ in
-+                guard let self, let now = self.item, let key = self.xgramPreviewKey, Self.xgramKey(now, file) == key else { return }
-+                if index == 0 {
-+                    UIPasteboard.general.string = text
-+                    now.controllerInteraction.displayUndo(.copy(text: ru ? "Скопировано" : "Copied"))
-+                } else {
-+                    let reader = XGramTextReader(path: preview.path, name: file.fileName ?? "", ru: ru)
-+                    reader.valid = { [weak self] in
-+                        guard let self, let latest = self.item else { return false }
-+                        return self.xgramPreviewKey == key && Self.xgramKey(latest, file) == key
++                guard let self, let now = self.item, self.xgramPreviewKey == key, Self.xgramKey(now, file) == key else { return }
++                self.xgramAction.set((Self.xgramAccess(now, file: file) |> take(1)).startStrict(next: { [weak self] allowed in
++                    guard let self, let current = self.item, self.xgramPreviewKey == key, self.view.window != nil,
++                          Self.xgramKey(current, file) == key, self.xgramCardVersion?.text == text else { return }
++                    guard allowed else {
++                        current.controllerInteraction.displayUndo(.copy(text: ru ? "Файл недоступен" : "File unavailable"))
++                        return
 +                    }
-+                    let controller = UINavigationController(rootViewController: reader)
-+                    controller.overrideUserInterfaceStyle = theme.overallDarkAppearance ? .dark : .light
-+                    now.context.sharedContext.applicationBindings.presentNativeController(controller)
-+                }
++                    if index == 0 {
++                        UIPasteboard.general.string = text
++                        current.controllerInteraction.displayUndo(.copy(text: ru ? "Скопировано" : "Copied"))
++                    } else {
++                        let reader = XGramTextReader(data: preview, name: file.fileName ?? "", ru: ru)
++                        reader.valid = { [weak self] in
++                            guard let self, let latest = self.item else { return false }
++                            return self.xgramPreviewKey == key && Self.xgramKey(latest, file) == key
++                        }
++                        let controller = UINavigationController(rootViewController: reader)
++                        controller.overrideUserInterfaceStyle = theme.overallDarkAppearance ? .dark : .light
++                        current.context.sharedContext.applicationBindings.presentNativeController(controller)
++                        reader.access = Self.xgramAccess(current, file: file).startStrict(next: { [weak reader] valid in
++                            if !valid { reader?.closeReader() }
++                        })
++                    }
++                }))
 +            }, for: .touchUpInside)
 +            box.addSubview(button)
 +        }
 +        self.view.addSubview(box)
 +        self.xgramCard = box
 +    }
-     
++
      override public var visibility: ListViewItemNodeVisibility {
          didSet {
-@@ -187,6 +272,9 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
+             var wasVisible = false
+@@ -187,6 +329,13 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
                  bubbleStyle: item.bubbleStyle
              ))
              
 +            let xgramFile = selectedFile!
 +            let xgramKey = Self.xgramKey(item, xgramFile)
-+            let xgramText = xgramKey != nil && self?.xgramPreviewKey == xgramKey ? self?.xgramPreview?.text : nil
++            let xgramText = self?.xgramLayoutPreview.with { state -> String? in
++                guard let state, state.key == xgramKey else { return nil }
++                return state.text
++            }
++            let xgramFont = xgramText == nil ? nil : Self.xgramFont
              let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: 0.0, hidesBackground: .never, forceFullCorners: false, forceAlignment: .none)
              
              return (contentProperties, nil, initialWidth + fileInsets.left + fileInsets.right, { [weak self] constrainedSize, position in
-@@ -218,13 +306,33 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
+@@ -218,13 +367,36 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
                          }
                      }
                      
 -                    return (CGSize(width: fileSize.width + fileInsets.left + fileInsets.right, height: fileSize.height + fileInsets.top + bottomInset), { [weak self] animation, synchronousLoads, applyInfo in
 +                    var xgramPreviewHeight: CGFloat = 0
 +                    var xgramVisible = xgramText ?? ""
-+                    if xgramText != nil && fileSize.width > 68 {
++                    if let xgramFont, fileSize.width > 68 {
 +                        let space = CGSize(width: fileSize.width - 16, height: .greatestFiniteMagnitude)
++                        let paragraph = NSMutableParagraphStyle()
++                        paragraph.lineBreakMode = .byCharWrapping
 +                        func height(_ value: String) -> CGFloat {
-+                            return ceil((value as NSString).boundingRect(with: space, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)], context: nil).height)
++                            return ceil((value as NSString).boundingRect(with: space, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: xgramFont, .paragraphStyle: paragraph], context: nil).height)
 +                        }
 +                        if height(xgramVisible) > 310 {
 +                            var lo = 0
@@ -26914,7 +27005,8 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..24f73b899e80c2098a5f6f56b5266c2a
 +                            }
 +                            xgramVisible = String(xgramVisible.prefix(lo))
 +                        }
-+                        xgramPreviewHeight = height(xgramVisible) + 56
++                        let stacked = !xgramVisible.isEmpty && (fileSize.width < 230 || xgramFont.pointSize > 16)
++                        xgramPreviewHeight = height(xgramVisible) + (stacked ? 100 : 56)
 +                    }
 +                    return (CGSize(width: fileSize.width + fileInsets.left + fileInsets.right, height: fileSize.height + fileInsets.top + bottomInset + xgramPreviewHeight), { [weak self] animation, synchronousLoads, applyInfo in
                          if let strongSelf = self {
@@ -26924,11 +27016,11 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..24f73b899e80c2098a5f6f56b5266c2a
                              
                              fileApply(synchronousLoads, animation, applyInfo)
 +                            strongSelf.xgramTrack(item, file: xgramFile, key: xgramKey)
-+                            strongSelf.xgramDisplay(CGRect(x: fileInsets.left, y: fileInsets.top + fileSize.height + 4, width: fileSize.width, height: max(0, xgramPreviewHeight - 4)), text: xgramVisible, file: xgramFile)
++                            strongSelf.xgramDisplay(CGRect(x: fileInsets.left, y: fileInsets.top + fileSize.height + 4, width: fileSize.width, height: max(0, xgramPreviewHeight - 4)), text: xgramVisible, file: xgramFile, font: xgramFont)
                          }
                      })
                  })
-@@ -265,6 +373,7 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
+@@ -265,6 +437,7 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
      }
      
      override public func tapActionAtPoint(_ point: CGPoint, gesture: TapLongTapOrDoubleTapGesture, isEstimating: Bool) -> ChatMessageBubbleContentTapAction {
@@ -26936,7 +27028,7 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..24f73b899e80c2098a5f6f56b5266c2a
          if self.interactiveFileNode.dateAndStatusNode.supernode != nil, let _ = self.interactiveFileNode.dateAndStatusNode.hitTest(self.view.convert(point, to: self.interactiveFileNode.dateAndStatusNode.view), with: nil) {
              return ChatMessageBubbleContentTapAction(content: .ignore)
          }
-@@ -275,6 +384,7 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
+@@ -275,6 +448,7 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
      }
      
      override public func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -26946,59 +27038,88 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..24f73b899e80c2098a5f6f56b5266c2a
          }
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextPage.swift b/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextPage.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..1cab32ac2d7d8e58725277f224043c666eb07837
+index 0000000000000000000000000000000000000000..be38187c958ca283c3b79ae728d18f114ce120d5
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextPage.swift
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,44 @@
 +import Foundation
 +
 +struct XGramTextPage {
 +    static let previewLimit = 512 * 1024
++    static let blockSize = 32 * 1024
 +    let text: String
-+    let next: UInt64
++    let next: Int64
 +    let more: Bool
 +
 +    var preview: String {
-+        String(self.text.prefix(2000)).components(separatedBy: "\n").prefix(15).joined(separator: "\n")
++        var lines = 1
++        return String(text.prefix(2000).prefix { character in
++            if character.isNewline { lines += 1 }
++            return lines <= 15
++        })
 +    }
 +
-+    static func read(_ path: String, offset: UInt64) -> Self? {
-+        guard let file = FileHandle(forReadingAtPath: path) else { return nil }
-+        defer { try? file.close() }
-+        do {
-+            try file.seek(toOffset: offset)
-+            guard let data = try file.read(upToCount: 32769), !data.isEmpty else { return nil }
-+            let more = data.count > 32768
-+            for trim in 0 ... (more ? 3 : 0) {
-+                let length = min(data.count, 32768) - trim
-+                guard let text = String(data: data.prefix(length), encoding: .utf8) else { continue }
-+                if text.unicodeScalars.contains(where: { $0.value < 32 && ![9, 10, 13].contains($0.value) }) { return nil }
-+                return XGramTextPage(text: text, next: offset + UInt64(length), more: more)
-+            }
-+        } catch { return nil }
++    /// The caller supplies plaintext from the account's media box, never a raw
++    /// storage path. Small files are validated in full before showing a preview.
++    static func read(offset: Int64, size: Int64, preview: Bool = false, bytes: (Int64, Int) -> Data) -> Self? {
++        guard offset >= 0, offset < size else { return nil }
++        let limit = preview && size <= Int64(previewLimit) ? previewLimit : blockSize
++        let count = Int(min(Int64(limit), size - offset))
++        let data = bytes(offset, count)
++        guard data.count == count else { return nil }
++        let more = size - offset > Int64(count)
++
++        // Keep the last extended grapheme on the next page. It might continue
++        // with a variation selector, combining mark, skin tone or ZWJ sequence.
++        for trim in 0 ... (more ? 3 : 0) {
++            let buffer = data.prefix(count - trim)
++            let decoded = String(decoding: buffer, as: UTF8.self)
++            guard decoded.utf8.elementsEqual(buffer) else { continue }
++            guard !decoded.unicodeScalars.contains(where: {
++                ($0.value < 32 && $0.value != 9 && $0.value != 10 && $0.value != 13) ||
++                    (127 ... 159).contains($0.value)
++            }) else { return nil }
++            let value = more ? String(decoded.dropLast()) : decoded
++            guard !value.isEmpty else { return nil }
++            return Self(text: value, next: offset + Int64(value.utf8.count), more: more)
++        }
 +        return nil
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextReader.swift b/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextReader.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6acc9a5cb0f3e222a8a85fdefef5e4e7d0862d1c
+index 0000000000000000000000000000000000000000..dcc5327ada86825e9d0cc564d3b55fd2d664dd8a
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextReader.swift
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,90 @@
 +import UIKit
 +import TelegramCore
++import SwiftSignalKit
++
++extension XGramTextPage {
++    static func read(_ data: EngineMediaResource.ResourceData, offset: Int64, preview: Bool = false) -> Self? {
++        guard data.isComplete, let reader = data.reader(), reader.contentSize == data.availableSize else { return nil }
++        return read(offset: offset, size: reader.contentSize, preview: preview) { offset, count in
++            reader.readData(offset: offset, count: count)
++        }
++    }
++}
 +
 +final class XGramTextReader: UIViewController {
-+    private let path: String
++    private let data: EngineMediaResource.ResourceData
++    private var loading = false
++    private var invalidated = false
++    var access: Disposable?
++    deinit { access?.dispose() }
 +    private let ru: Bool
-+    private var offsets: [UInt64] = [0]
++    private var offsets: [Int64] = [0]
 +    private var index = 0
 +    private let body = UITextView()
 +    private var current: XGramTextPage?
 +    var valid: () -> Bool = { false }
 +
-+    init(path: String, name: String, ru: Bool) {
-+        self.path = path
++    init(data: EngineMediaResource.ResourceData, name: String, ru: Bool) {
++        self.data = data
 +        self.ru = ru
 +        super.init(nibName: nil, bundle: nil)
 +        self.title = name
@@ -27008,7 +27129,8 @@ index 0000000000000000000000000000000000000000..6acc9a5cb0f3e222a8a85fdefef5e4e7
 +    override func viewDidLoad() {
 +        super.viewDidLoad()
 +        self.body.isEditable = false
-+        self.body.font = .monospacedSystemFont(ofSize: 15, weight: .regular)
++        self.body.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 15, weight: .regular))
++        self.body.adjustsFontForContentSizeCategory = true
 +        self.body.textContainerInset = UIEdgeInsets(top: 18, left: 12, bottom: 24, right: 12)
 +        self.body.frame = self.view.bounds
 +        self.body.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -27016,27 +27138,36 @@ index 0000000000000000000000000000000000000000..6acc9a5cb0f3e222a8a85fdefef5e4e7
 +        self.navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(self.closeReader))
 +        self.loadPage()
 +    }
-+    @objc private func closeReader() { self.dismiss(animated: true) }
++    @objc func closeReader() {
++        guard !self.invalidated else { return }
++        self.invalidated = true
++        self.access?.dispose()
++        self.body.text = nil
++        self.current = nil
++        self.dismiss(animated: !UIAccessibility.isReduceMotionEnabled)
++    }
 +    @objc private func backPage() {
-+        guard self.index > 0 else { return }
++        guard !self.loading, self.index > 0 else { return }
 +        self.index -= 1
 +        self.loadPage()
 +    }
 +    @objc private func nextPage() {
-+        guard let current = self.current, current.more else { return }
++        guard !self.loading, let current = self.current, current.more else { return }
 +        self.index += 1
 +        if self.index == self.offsets.count { self.offsets.append(current.next) }
 +        self.loadPage()
 +    }
 +    private func loadPage() {
-+        guard self.valid() else { self.closeReader(); return }
++        guard !self.invalidated, !self.loading, self.offsets.indices.contains(self.index), self.valid() else { self.closeReader(); return }
++        self.loading = true
 +        self.navigationItem.rightBarButtonItems = []
 +        let offset = self.offsets[self.index]
-+        let path = self.path
++        let data = self.data
 +        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-+            let page = XGramTextPage.read(path, offset: offset)
++            let page = XGramTextPage.read(data, offset: offset)
 +            DispatchQueue.main.async {
-+                guard let self, self.valid() else { self?.closeReader(); return }
++                guard let self, !self.invalidated, self.valid() else { self?.closeReader(); return }
++                self.loading = false
 +                self.current = page
 +                self.body.text = page?.text ?? (self.ru ? "Не удалось прочитать текст" : "Cannot read this text")
 +                self.body.setContentOffset(CGPoint(x: 0, y: -self.body.adjustedContentInset.top), animated: false)
