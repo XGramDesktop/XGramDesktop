@@ -7473,6 +7473,51 @@ index 0000000000000000000000000000000000000000..993b62fead6b20aa5dea2eb436e03539
 +        }
 +    }
 +}
+diff --git a/build-system/xgram/MusicChecks.swift b/build-system/xgram/MusicChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..338a72d535d6bb8d6b959250469d29457a60d433
+--- /dev/null
++++ b/build-system/xgram/MusicChecks.swift
+@@ -0,0 +1,39 @@
++import Foundation
++
++@main
++struct MusicChecks {
++    static func main() {
++        let song = XGramTrackMetadata(title: "   ", artist: "Bladee", fileName: "Песни/Мой.файл.flac")
++        precondition(song.title == "Мой.файл")
++        for query in ["bladee", "bla", "BLA", "lad", " АЙЛ ", "ой.Ф"] {
++            precondition(song.matches(query))
++        }
++        precondition(!song.matches(".flac"))
++        precondition(!song.matches("файл Bla"))
++        precondition(!song.matches("  "))
++        precondition(!XGramTrackMetadata(title: "Track", artist: nil, fileName: "bladee.mp3").matches("lad"))
++
++        var q = XGramMusicQueue<Int>()
++        q.started(10, suggested: 20)
++        precondition(q.next == [20])
++        q.enqueue(30, first: false)
++        q.enqueue(40, first: true)
++        q.enqueue(20, first: false)
++        q.enqueue(10, first: true)
++        precondition(q.next == [40, 30, 20])
++        q.move(from: 0, to: 2)
++        q.move(from: 0, to: -1)
++        q.move(from: 6, to: 0)
++        precondition(q.next == [30, 20, 40])
++        q.started(30, suggested: 77)
++        q.remove(40)
++        precondition(q.history == [10] && q.next == [20])
++        q.started(10, suggested: nil)
++        precondition(q.history.isEmpty && q.next == [30, 20])
++        q.started(30, suggested: nil)
++        q.clearNext()
++        precondition(q.next.isEmpty && q.history == [10] && q.current == 30)
++        q.started(30, suggested: 34)
++        precondition(q.next.isEmpty)
++    }
++}
 diff --git a/build-system/xgram/altstore.bazelrc b/build-system/xgram/altstore.bazelrc
 new file mode 100644
 index 0000000000000000000000000000000000000000..f79d0fa96b169329beecc9e3ee1d7c8d5099a347
@@ -8781,6 +8826,60 @@ index 0000000000000000000000000000000000000000..251b678114d64f0fed583c4d09389cb5
 +                        *sources, ROOT / "build-system/xgram" / f"{name}.swift", "-o", executable],
 +                       cwd=ROOT, check=True, timeout=120)
 +        subprocess.run([executable], check=True, timeout=60)
+diff --git a/build-system/xgram/test_lab_music.py b/build-system/xgram/test_lab_music.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b40118f0ce47fbfcc44d56c7ad024295c3aa038
+--- /dev/null
++++ b/build-system/xgram/test_lab_music.py
+@@ -0,0 +1,48 @@
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[2]
++UI = ROOT / "submodules/TelegramUI/Sources"
++ENGINE = ROOT / "submodules/TelegramCore/Sources/TelegramEngine"
++
++
++class PlayerTests(unittest.TestCase):
++    def test_queue_is_connected_to_native_next_and_overlay(self):
++        player = (UI / "SharedMediaPlayer.swift").read_text(encoding="utf-8")
++        overlay = (UI / "OverlayAudioPlayerControllerNode.swift").read_text(encoding="utf-8")
++        queue = (UI / "XGramMusicSession.swift").read_text(encoding="utf-8")
++        self.assertIn("xgramMove(.next)", player)
++        self.assertIn("xgramMove(.previous)", player)
++        self.assertIn("XGramMusicController", overlay)
++        self.assertIn("xgramMusicQueueItems(", overlay)
++        self.assertIn('XGramExperiments.enabled("A04")', queue)
++        self.assertIn("XGramExperiments.changed", queue)
++        self.assertIn("getMessagesLoadIfNecessary", queue)
++        self.assertIn("isCopyProtected()", queue)
++        self.assertIn("TelegramMediaPaidContent", queue)
++        self.assertIn("NSMapTable<Account", queue)
++
++    def test_music_catalog_uses_no_audio_fetch_or_external_endpoint(self):
++        catalog = (UI / "XGramMusicLibrary.swift").read_text(encoding="utf-8")
++        source = (ENGINE / "Messages/SearchMessages.swift").read_text(encoding="utf-8")
++        saved = (ENGINE / "Peers/SavedMusic.swift").read_text(encoding="utf-8")
++        self.assertIn('XGramExperiments.enabled("A05")', catalog)
++        self.assertIn("xgramMusicPage(", source)
++        self.assertIn("xgramMusicPage(", catalog)
++        self.assertIn("messageIndicesWithTag(", saved)
++        self.assertIn("xgramProfileMusicPage(", catalog)
++        self.assertIn("self.generation == generation", catalog)
++        for token in ("fetchMedia", "resourceData(", ".downloadMessage(", "URLSession", "http://", "https://", "message.text"):
++            self.assertNotIn(token, catalog)
++
++    @unittest.skipUnless(shutil.which("swiftc"), "Requires a Swift toolchain")
++    def test_music_model(self):
++        with tempfile.TemporaryDirectory() as output:
++            exe = Path(output) / "MusicChecks"
++            subprocess.run(["swiftc", "-swift-version", "5", "-warnings-as-errors",
++                            UI / "XGramMusicModel.swift", Path(__file__).with_name("MusicChecks.swift"),
++                            "-o", exe], cwd=ROOT, timeout=120, check=True)
++            subprocess.run([exe], cwd=ROOT, timeout=30, check=True)
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..65131186ea51915d7e5ddf04c73661e5e2c2162d
@@ -16462,10 +16561,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..64ec36890547e0ca5a50886e1584006abd1307a1
+index 0000000000000000000000000000000000000000..c75d78f1f8669b42a31bea8409f90ff41619b6e7
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,74 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -16521,6 +16620,8 @@ index 0000000000000000000000000000000000000000..64ec36890547e0ca5a50886e1584006a
 +            .init("A24", "Фото в стикер и данные набора", "Photo to sticker and pack details"),
 +        ]),
 +        ("Музыка", "Music", [
++            .init("A04", "Очередь из разных чатов", "Shared play queue"),
++            .init("A05", "Музыкальная библиотека", "Music library"),
 +        ]),
 +        ("Приватность", "Privacy", [
 +            .init("A18", "Удалить свои сообщения в супергруппе", "Delete my messages in supergroups"),
@@ -21982,6 +22083,58 @@ index c4251b94faf872d37f111c0c0e12d908a55dbd6b..a971efe1c87a4f492abd2195803ae151
                              strongSelf.unreadCountValue = count
                          }
                      }
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift
+index d16a100108bfaf2deb09ce4f631cbee036d4fd9e..595d21a5929148d99692abfe4f3f6b9f3dee9a05 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift
+@@ -77,6 +77,47 @@ public struct SearchMessagesState: Equatable {
+     fileprivate let additional: SearchMessagesPeerState?
+ }
+ 
++public struct XGramMusicPage {
++    public let messages: [EngineMessage]
++    public let more: Bool
++    fileprivate let rate: Int32
++    fileprivate let anchor: MessageId?
++    fileprivate let peer: Api.InputPeer
++    fileprivate let loaded: Int
++}
++
++public extension TelegramEngine.Messages {
++    /// A tag-only search also finds mid-word matches the server's text index
++    /// omits. Keep its opaque cursor. A transport failure is distinct from EOF.
++    func xgramMusicPage(after: XGramMusicPage?) -> Signal<XGramMusicPage?, NoError> {
++        let account = self.account
++        return account.network.request(Api.functions.messages.searchGlobal(
++            flags: 0, folderId: nil, community: nil, q: "", filter: .inputMessagesFilterMusic,
++            minDate: 0, maxDate: Int32.max - 1, offsetRate: after?.rate ?? 0, offsetPeer: after?.peer ?? .inputPeerEmpty,
++            offsetId: after?.anchor?.id ?? 0, limit: 80), automaticFloodWait: false)
++        |> mapToSignal { result -> Signal<XGramMusicPage?, MTRpcError> in
++            return account.postbox.transaction { transaction -> XGramMusicPage? in
++                guard let page = mergedState(transaction: transaction, seedConfiguration: account.postbox.seedConfiguration, accountPeerId: account.peerId, state: nil, result: result) else { return nil }
++                let anchor = page.messages.last?.id
++                let peer = anchor.flatMap { id -> Api.InputPeer? in
++                    guard let peer = page.messages.last?.peers[id.peerId] ?? transaction.getPeer(id.peerId) else { return nil }
++                    return apiInputPeer(peer)
++                }
++                let loaded = (after?.loaded ?? 0) + page.messages.count
++                let more = !page.completed && loaded < Int(page.totalCount) && anchor != after?.anchor && peer != nil
++                let messages = page.messages.compactMap { message -> EngineMessage? in
++                    if let user = transaction.getPeerCachedData(peerId: message.id.peerId) as? CachedUserData,
++                       !user.flags.intersection([.copyProtectionEnabled, .myCopyProtectionEnabled]).isEmpty { return nil }
++                    return EngineMessage(message)
++                }
++                return XGramMusicPage(messages: messages, more: more, rate: page.nextRate ?? 0, anchor: anchor, peer: peer ?? .inputPeerEmpty, loaded: loaded)
++            }
++            |> castError(MTRpcError.self)
++        }
++        |> `catch` { _ -> Signal<XGramMusicPage?, NoError> in .single(nil) }
++    }
++}
++
+ private func mergedState(transaction: Transaction, seedConfiguration: SeedConfiguration, accountPeerId: PeerId, state: SearchMessagesPeerState?, result: Api.messages.Messages?) -> SearchMessagesPeerState? {
+     guard let result = result else {
+         return state
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/Stories.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/Stories.swift
 index 1974dcae7435c84b4b46af140be9bcb3b8c56cb6..263859123e1d2a564fa75877ae1ee20befa794f6 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/Stories.swift
@@ -22376,6 +22529,133 @@ index 066bb84392a0d4870fd90d6da5a535841a0c48ee..f49228c8e590609cdd0eb18dade58410
      var isService: Bool {
          if case let .user(peer) = self {
              if peer.id.isReplies {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/SavedMusic.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/SavedMusic.swift
+index 254ca438519ad1dcc40037a8a44dff8e4752a443..605500f42b39f0db6dd6d40d123575602a231ea1 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/SavedMusic.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Peers/SavedMusic.swift
+@@ -295,6 +295,17 @@ public final class ProfileSavedMusicContext {
+                 
+         self.loadMore()
+     }
++
++    /// An already resolved track can be played from a search result or the queue before
++    /// the first profile page loads. Keep its savedMusic file reference and real owner.
++    public init(account: Account, peerId: EnginePeer.Id, xgramSelection: TelegramMediaFile) {
++        self.account = account
++        self.peerId = peerId
++        self.files = [xgramSelection]
++        self.count = 1
++        self.dataState = .ready(canLoadMore: false)
++        self.pushState()
++    }
+     
+     deinit {
+         self.disposable.dispose()
+@@ -515,3 +526,104 @@ public final class ProfileSavedMusicContext {
+         self.stateValue.set(.single(state))
+     }
+ }
++
++public struct XGramMusicCursor {
++    fileprivate let ids: [PeerId]
++    fileprivate var index: Int = 0
++    fileprivate var upper: Int32 = Int32.max
++}
++
++public struct XGramCachedMusic {
++    public let messages: [EngineMessage]
++    public let profiles: [(EnginePeer, [TelegramMediaFile])]
++    public let cursor: XGramMusicCursor?
++}
++
++private func xgramCanReadMusic(_ transaction: Transaction, _ id: PeerId) -> Bool {
++    guard id.namespace != Namespaces.Peer.SecretChat, let peer = transaction.getPeer(id), !peer.isCopyProtectionEnabled else {
++        return false
++    }
++    if let cached = transaction.getPeerCachedData(peerId: id) as? CachedUserData,
++       !cached.flags.intersection([.copyProtectionEnabled, .myCopyProtectionEnabled]).isEmpty {
++        return false
++    }
++    return true
++}
++
++public extension TelegramEngine.Messages {
++    func xgramMusicAllowed(peerId: EnginePeer.Id) -> Signal<Bool, NoError> {
++        return self.account.postbox.transaction { transaction in
++            xgramCanReadMusic(transaction, peerId)
++        }
++    }
++
++    /// Read bounded batches on the database queue. No message bodies or audio bytes
++    /// are indexed. Profile lists and their pinned first tracks may be cached separately.
++    func xgramCachedMusic(cursor: XGramMusicCursor?) -> Signal<XGramCachedMusic, NoError> {
++        let account = self.account
++        return account.postbox.transaction { transaction in
++            var position: XGramMusicCursor
++            if let cursor {
++                position = cursor
++            } else {
++                var ids = [account.peerId] + transaction.chatListGetAllPeerIds()
++                ids.append(contentsOf: transaction.getContactPeerIds())
++                var seen = Set<PeerId>()
++                position = XGramMusicCursor(ids: ids.filter { seen.insert($0).inserted })
++            }
++            var messages: [EngineMessage] = []
++            var profiles: [(EnginePeer, [TelegramMediaFile])] = []
++            var budget = 96
++            let end = min(position.ids.count, position.index + 32)
++            while position.index < end && budget > 0 {
++                let id = position.ids[position.index]
++                let upper = position.upper
++                position.index += 1
++                position.upper = Int32.max
++                guard xgramCanReadMusic(transaction, id) else { continue }
++                if upper == Int32.max, id.namespace == Namespaces.Peer.CloudUser, let peer = transaction.getPeer(id) {
++                    var files = transaction.retrieveItemCacheEntry(id: entryId(peerId: id))?.get(CachedProfileSavedMusic.self)?.files ?? []
++                    if let first = (transaction.getPeerCachedData(peerId: id) as? CachedUserData)?.savedMusic,
++                       !files.contains(where: { $0.fileId == first.fileId }) {
++                        files.insert(first, at: 0)
++                    }
++                    if !files.isEmpty || id == account.peerId {
++                        profiles.append((EnginePeer(peer), files))
++                    }
++                }
++                let indices = transaction.messageIndicesWithTag(peerId: id, namespace: Namespaces.Message.Cloud, tag: .music, range: 1 ... upper, limit: budget, fromUpperBound: true)
++                for index in indices {
++                    if let message = transaction.getMessage(index.id) {
++                        messages.append(EngineMessage(message))
++                    }
++                }
++                budget -= indices.count
++                if budget == 0, let last = indices.last, last.id.id > 1 {
++                    position.index -= 1
++                    position.upper = last.id.id - 1
++                }
++            }
++            return XGramCachedMusic(messages: messages, profiles: profiles, cursor: position.index < position.ids.count ? position : nil)
++        }
++    }
++
++    /// Only requested for the account itself or a playlist the user opened.
++    func xgramProfileMusicPage(peerId: EnginePeer.Id, offset: Int32) -> Signal<([TelegramMediaFile], Int32?)?, NoError> {
++        let account = self.account
++        return account.postbox.transaction { transaction -> Api.InputUser? in
++            guard xgramCanReadMusic(transaction, peerId), let peer = transaction.getPeer(peerId) else { return nil }
++            return apiInputUser(peer)
++        }
++        |> mapToSignal { input -> Signal<([TelegramMediaFile], Int32?)?, NoError> in
++            guard let input else { return .single(([], nil)) }
++            return account.network.request(Api.functions.users.getSavedMusic(id: input, offset: offset, limit: 32, hash: 0), automaticFloodWait: false)
++            |> map { result -> ([TelegramMediaFile], Int32?)? in
++                guard case let .savedMusic(data) = result else { return ([], nil) }
++                let files = data.documents.compactMap { telegramMediaFileFromApiDocument($0, altDocuments: nil) }
++                let next = Int32(clamping: Int64(offset) + Int64(data.documents.count))
++                return (files, next > offset && next < data.count ? next : nil)
++            }
++            |> `catch` { _ -> Signal<([TelegramMediaFile], Int32?)?, NoError> in .single(nil) }
++        }
++    }
++}
 diff --git a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift b/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
 index 01bec102c62b823a0e6196cfe8c1b079c10d1211..3b0068033cf4dd22039a3c09ea620b9cc35251ab 100644
 --- a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
@@ -31473,10 +31753,10 @@ index 0000000000000000000000000000000000000000..f65dadd845fbb7c932c7bada718f07a3
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e628a859fc68ae884d4c3bc35d6322ba2b87173d
+index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede09581fd6280
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
-@@ -0,0 +1,465 @@
+@@ -0,0 +1,466 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -31594,6 +31874,7 @@ index 0000000000000000000000000000000000000000..e628a859fc68ae884d4c3bc35d6322ba
 +                menu?.dismiss(completion: { [weak self] in self?.activateSearch(domain: .member(author)) })
 +            })))
 +        }
++        items.append(contentsOf: xgramMusicQueueItems(context: self.context, message: message, isRussian: isRussian))
 +        if let readThrough = self.xgramReadThroughItem(message: message) { items.append(readThrough) }
 +        if XGramExperiments.enabled("A25"), self.xgramCanInspectText(message) {
 +            for markup in message.attributes.compactMap({ $0 as? ReplyMarkupMessageAttribute }) {
@@ -36263,6 +36544,20 @@ index 848961dda6317529e36e62582c068c1f4f568a78..75b2eff1c5a54e3dbed307bff545eae7
          let audioSessionDisposable = self.audioSessionDisposable
          self.audioSessionDisposable = nil
          audioSessionDisposable?.dispose()
+diff --git a/submodules/TelegramUI/Sources/MediaManager.swift b/submodules/TelegramUI/Sources/MediaManager.swift
+index 5d611cda9fa85f1373b78cd1d2fc572881d33690..e426ac398396d4d273344b2430faeff2294d8599 100644
+--- a/submodules/TelegramUI/Sources/MediaManager.swift
++++ b/submodules/TelegramUI/Sources/MediaManager.swift
+@@ -522,6 +522,9 @@ public final class MediaManagerImpl: NSObject, MediaManager {
+     
+     public func setPlaylist(_ playlist: (AccountContext, SharedMediaPlaylist)?, type: MediaManagerPlayerType, control: SharedMediaPlayerControlAction) {
+         assert(Queue.mainQueue().isCurrent())
++        if type != .voice, let active = self.musicMediaPlayer, XGramExperiments.enabled("A04") || XGramExperiments.enabled("A05") {
++            XGramMusicSession.get(active.engine.account).cancelPending()
++        }
+         let inputData: Signal<(AccountContext, SharedMediaPlaylist, MusicPlaybackSettings, MediaPlaybackStoredState?)?, NoError>
+         if let (context, playlist) = playlist {
+             inputData = self.accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.musicPlaybackSettings])
 diff --git a/submodules/TelegramUI/Sources/NavigateToChatController.swift b/submodules/TelegramUI/Sources/NavigateToChatController.swift
 index 3d98946a4c557d9a569439d6fe9310a7e7159194..0aaf712a9bf645366fe1c3121e3b96c95cacf3d5 100644
 --- a/submodules/TelegramUI/Sources/NavigateToChatController.swift
@@ -36285,6 +36580,129 @@ index 3d98946a4c557d9a569439d6fe9310a7e7159194..0aaf712a9bf645366fe1c3121e3b96c9
                      isFirst = false
                      continue
                  }
+diff --git a/submodules/TelegramUI/Sources/OverlayAudioPlayerControllerNode.swift b/submodules/TelegramUI/Sources/OverlayAudioPlayerControllerNode.swift
+index 14821932aafbc7539380329e7278b9079f080e99..9573b5956e38cc39570e7ec6da3133b7b220f113 100644
+--- a/submodules/TelegramUI/Sources/OverlayAudioPlayerControllerNode.swift
++++ b/submodules/TelegramUI/Sources/OverlayAudioPlayerControllerNode.swift
+@@ -43,6 +43,7 @@ final class OverlayAudioPlayerControllerNode: ViewControllerTracingNode, ASGestu
+     private let containerContainingNode: ASDisplayNode
+     private let contentNode: ASDisplayNode
+     private let controlsNode: OverlayAudioPlayerControlsNode
++    private var xgramPreferences: NSObjectProtocol?
+     private let historyBackgroundNode: ASDisplayNode
+     private let historyBackgroundContentNode: ASDisplayNode
+     private let historyFrameNode: SparseNode
+@@ -444,6 +445,12 @@ final class OverlayAudioPlayerControllerNode: ViewControllerTracingNode, ASGestu
+         self.controlsNode.requestSearchByArtist = { [weak self] artist in
+             self?.requestSearchByArtist(artist)
+         }
++        if self.type == .music {
++            self.updateXGramMusic()
++            self.xgramPreferences = NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: .main) { [weak self] _ in
++                self?.updateXGramMusic()
++            }
++        }
+         
+         self.controlsNode.requestLayout = { [weak self] transition in
+             if let self, let validLayout = self.validLayout {
+@@ -620,12 +627,29 @@ final class OverlayAudioPlayerControllerNode: ViewControllerTracingNode, ASGestu
+     }
+     
+     deinit {
++        if let observer = self.xgramPreferences { NotificationCenter.default.removeObserver(observer) }
+         self.presentationDataDisposable?.dispose()
+         self.replacementHistoryNodeReadyDisposable.dispose()
+         self.dataDisposable?.dispose()
+         self.saveMediaDisposable?.dispose()
+     }
+     
++    private func updateXGramMusic() {
++        if XGramMusicController.enabled {
++            self.controlsNode.requestXGramMusic = { [weak self] in
++                guard let self, XGramMusicController.enabled else { return }
++                let player = XGramMusicController(context: self.context)
++                let navigation = UINavigationController(rootViewController: player)
++                navigation.modalPresentationStyle = .pageSheet
++                navigation.sheetPresentationController?.prefersGrabberVisible = true
++                self.context.sharedContext.applicationBindings.presentNativeController(navigation)
++            }
++        } else {
++            self.controlsNode.requestXGramMusic = nil
++        }
++        if let layout = self.validLayout { self.containerLayoutUpdated(layout, transition: .immediate) }
++    }
++
+     override func didLoad() {
+         super.didLoad()
+         
+@@ -1506,6 +1530,9 @@ final class OverlayAudioPlayerControllerNode: ViewControllerTracingNode, ASGestu
+             }
+             
+             var items: [ContextMenuItem] = []
++            if !self.copyProtectionEnabled && !actions.isCopyProtected {
++                items.append(contentsOf: xgramMusicQueueItems(context: context, message: message, isRussian: presentationData.strings.baseLanguageCode.hasPrefix("ru"), profile: message.id.namespace == Namespaces.Message.Local))
++            }
+             if canSaveToProfile || canSaveToSavedMessages {
+                 items.append(
+                     .action(ContextMenuActionItem(text: presentationData.strings.MediaPlayer_ContextMenu_SaveTo, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/DownloadTone"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, _ in
+diff --git a/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift b/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift
+index 65615fd4668bede44cabc9d894aa3b0238404176..1d5331db7dbd4a0db09559d9be109cdac260abb9 100644
+--- a/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift
++++ b/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift
+@@ -200,6 +200,8 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+     var requestCollapse: (() -> Void)?
+     var requestShare: ((ShareControllerSubject) -> Void)?
+     var requestSearchByArtist: ((String) -> Void)?
++    var requestXGramMusic: (() -> Void)?
++    private var xgramMusicButton: UIButton?
+     var requestSaveToProfile: ((FileMediaReference) -> Void)?
+     var requestRemoveFromProfile: ((FileMediaReference) -> Void)?
+     var requestLayout: ((ContainedViewLayoutTransition) -> Void)?
+@@ -779,7 +781,7 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+         let sideInset: CGFloat = 20.0
+         
+         let infoLabelsLeftInset: CGFloat = 53.0
+-        let infoLabelsRightInset: CGFloat = 32.0
++        let infoLabelsRightInset: CGFloat = self.requestXGramMusic == nil ? 32.0 : (self.isExpanded ? 124.0 : 84.0)
+         
+         let infoVerticalOrigin: CGFloat = 21.0
+         
+@@ -954,6 +956,24 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+         self.updateLabels(transition: transition)
+         
+         transition.updateFrame(node: self.shareNode, frame: CGRect(origin: CGPoint(x: width - rightInset - sideInset - 34.0, y: infoVerticalOrigin), size: CGSize(width: 42.0, height: 42.0)))
++        if self.requestXGramMusic != nil {
++            let button: UIButton
++            if let current = self.xgramMusicButton {
++                button = current
++            } else {
++                button = UIButton(type: .system)
++                button.setImage(UIImage(systemName: "music.note.list"), for: .normal)
++                button.addTarget(self, action: #selector(self.openXGramMusic), for: .touchUpInside)
++                self.view.addSubview(button)
++                self.xgramMusicButton = button
++            }
++            button.tintColor = self.presentationData.theme.list.itemAccentColor
++            button.accessibilityLabel = self.presentationData.strings.baseLanguageCode.hasPrefix("ru") ? "Музыка и очередь" : "Music and Queue"
++            button.frame = CGRect(x: width - rightInset - sideInset - 78.0, y: infoVerticalOrigin - 1.0, width: 44.0, height: 44.0)
++        } else {
++            self.xgramMusicButton?.removeFromSuperview()
++            self.xgramMusicButton = nil
++        }
+         
+         let albumArtSize = CGSize(width: 46.0, height: 46.0)
+         let makeAlbumArtLayout = self.albumArtNode.asyncLayout()
+@@ -1089,6 +1109,10 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+         self.requestCollapse?()
+     }
+     
++    @objc private func openXGramMusic() {
++        self.requestXGramMusic?()
++    }
++
+     @objc func sharePressed() {
+         if let itemId = self.currentItemId as? PeerMessagesMediaPlaylistItemId {
+             if itemId.messageId.namespace == Namespaces.Message.Cloud {
 diff --git a/submodules/TelegramUI/Sources/PreparedChatHistoryViewTransition.swift b/submodules/TelegramUI/Sources/PreparedChatHistoryViewTransition.swift
 index 7997b7588b26c0c25c67b6dd9859044edbe10f3f..b7ee5aad74e6236dd1c4e8298cd4823ac5481ea8 100644
 --- a/submodules/TelegramUI/Sources/PreparedChatHistoryViewTransition.swift
@@ -36317,6 +36735,55 @@ index 6182073cca8334142f9da00c7d9ca1e54567820e..8ec4ce11b35cdb63d38d4cf37df8ed73
                  var primary: AccountContext?
                  if let primaryId = primaryId {
                      if let index = self.activeAccountsValue?.accounts.firstIndex(where: { $0.0 == primaryId }) {
+diff --git a/submodules/TelegramUI/Sources/SharedMediaPlayer.swift b/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
+index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..58081ddcf41841af7866ffd3ab7ff2aa073942da 100644
+--- a/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
++++ b/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
+@@ -335,6 +335,10 @@ final class SharedMediaPlayer {
+                 
+                 let updatePlaybackState = strongSelf.stateValue != state || strongSelf.playbackItem != previousPlaybackItem
+                 strongSelf.stateValue = state
++                if updatePlaybackState, strongSelf.type == .music, !state.loading, XGramExperiments.enabled("A04") {
++                    let suggestion = state.order == .random ? nil : (state.order == .regular ? state.previousItem : state.nextItem)
++                    XGramMusicSession.get(strongSelf.engine.account).started(state.item, suggested: suggestion)
++                }
+                 
+                 if updatePlaybackState {
+                     let playlistId = strongSelf.playlist.id
+@@ -437,9 +441,18 @@ final class SharedMediaPlayer {
+         }
+     }
+     
++    private func xgramMove(_ action: SharedMediaPlaylistControlAction) -> Bool {
++        guard self.type == .music, let context = self.context, XGramExperiments.enabled("A04") else { return false }
++        return XGramMusicSession.get(context.account).movePlayback(action, context: context, item: self.stateValue?.item, loop: self.playlist.looping == .all)
++    }
++
+     func control(_ action: SharedMediaPlayerControlAction) {
+         switch action {
+             case .next:
++                if self.xgramMove(.next) {
++                    self.scheduledPlaybackAction = nil
++                    return
++                }
+                 self.scheduledPlaybackAction = .play
+                 self.playlist.control(.next)
+             case .previous:
+@@ -447,10 +460,14 @@ final class SharedMediaPlayer {
+                 if let playbackStateValue = self._playbackStateValue, case let .item(item) = playbackStateValue, item.status.duration > threshold, item.status.timestamp > threshold {
+                     self.control(.seek(0.0))
+                 } else {
++                    if self.xgramMove(.previous) { return }
+                     self.scheduledPlaybackAction = .play
+                     self.playlist.control(.previous)
+                 }
+             case let .playback(action):
++                if self.type == .music, case .pause = action, XGramExperiments.enabled("A04") || XGramExperiments.enabled("A05") {
++                    XGramMusicSession.get(self.engine.account).cancelPending()
++                }
+                 if let playbackItem = self.playbackItem {
+                     switch action {
+                         case .play:
 diff --git a/submodules/TelegramUI/Sources/TelegramRootController.swift b/submodules/TelegramUI/Sources/TelegramRootController.swift
 index 66e74ffebe12e295a3f297687ff5eff0853a9bf4..167c072d5e0a800bb483f669dc6079141770a404 100644
 --- a/submodules/TelegramUI/Sources/TelegramRootController.swift
@@ -36499,6 +36966,1026 @@ index 66e74ffebe12e295a3f297687ff5eff0853a9bf4..167c072d5e0a800bb483f669dc607914
              rootTabController.selectedIndex = index
          }
      }
+diff --git a/submodules/TelegramUI/Sources/XGramMusicController.swift b/submodules/TelegramUI/Sources/XGramMusicController.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..45766f3d11284293dceba5741e2edaa19f7e9fa6
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/XGramMusicController.swift
+@@ -0,0 +1,406 @@
++import UIKit
++import AccountContext
++import LocalizedPeerData
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import TelegramUIPreferences
++import UniversalMediaPlayer
++
++final class XGramMusicController: UIViewController, UITableViewDelegate, UITableViewDataSource, UISearchBarDelegate {
++    private enum Tab { case queue, music }
++    private enum Row {
++        case track(XGramMusicTrack)
++        case collection(XGramMusicCollection)
++        case more
++        case status(String)
++    }
++
++    private struct Section {
++        let title: String?
++        var rows: [Row]
++    }
++
++    static var enabled: Bool {
++        return XGramExperiments.enabled("A04") || XGramExperiments.enabled("A05")
++    }
++
++    private let context: AccountContext
++    private let session: XGramMusicSession
++    private let library: XGramMusicLibrary
++    private let data: PresentationData
++    private let pages = UISegmentedControl()
++    private let search = UISearchBar()
++    private let sources = UISegmentedControl()
++    private let scope = UIButton(type: .system)
++    private let table = UITableView(frame: .zero, style: .insetGrouped)
++    private var tabs: [Tab] = []
++    private var tab: Tab = .queue
++    private var sections: [Section] = []
++    private var moving = false
++    private var state: SharedMediaPlayerItemPlaybackState?
++    private var playing = false
++    private let status = MetaDisposable()
++    private var observers: [NSObjectProtocol] = []
++
++    init(context: AccountContext) {
++        self.context = context
++        self.data = context.sharedContext.currentPresentationData.with { $0 }
++        let session = XGramMusicSession.get(context.account)
++        self.session = session
++        self.library = XGramMusicLibrary(context: context, session: session)
++        super.init(nibName: nil, bundle: nil)
++    }
++
++    required init?(coder: NSCoder) { fatalError() }
++
++    deinit {
++        self.status.dispose()
++        for observer in self.observers { NotificationCenter.default.removeObserver(observer) }
++    }
++
++    private func tr(_ ru: String, _ en: String) -> String {
++        return self.data.strings.baseLanguageCode.hasPrefix("ru") ? ru : en
++    }
++
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        let theme = self.data.theme
++        self.navigationController?.overrideUserInterfaceStyle = theme.overallDarkAppearance ? .dark : .light
++        self.navigationController?.view.tintColor = theme.list.itemAccentColor
++        self.navigationController?.setToolbarHidden(false, animated: false)
++        self.view.backgroundColor = theme.list.modalBlocksBackgroundColor
++        self.navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(self.close))
++        self.pages.addTarget(self, action: #selector(self.pageChanged), for: .valueChanged)
++        self.navigationItem.titleView = self.pages
++
++        self.search.placeholder = self.tr("Название или исполнитель", "Title or artist")
++        self.search.searchBarStyle = .minimal
++        self.search.delegate = self
++        for name in [self.tr("Все", "All"), self.tr("Профили", "Profiles"), self.tr("Чаты", "Chats"), self.tr("Боты", "Bots")] {
++            self.sources.insertSegment(withTitle: name, at: self.sources.numberOfSegments, animated: false)
++        }
++        self.sources.selectedSegmentIndex = 0
++        self.sources.addTarget(self, action: #selector(self.filterChanged), for: .valueChanged)
++        self.scope.addTarget(self, action: #selector(self.leaveCollection), for: .touchUpInside)
++        self.scope.titleLabel?.lineBreakMode = .byTruncatingTail
++        self.scope.titleLabel?.adjustsFontForContentSizeCategory = true
++        self.scope.titleLabel?.font = .preferredFont(forTextStyle: .headline)
++
++        self.table.dataSource = self
++        self.table.delegate = self
++        self.table.allowsSelectionDuringEditing = true
++        self.table.backgroundColor = .clear
++        self.table.keyboardDismissMode = .interactive
++        self.table.rowHeight = UITableView.automaticDimension
++        self.table.estimatedRowHeight = 62.0
++        let filterRow = UIStackView(arrangedSubviews: [self.sources])
++        filterRow.isLayoutMarginsRelativeArrangement = true
++        filterRow.layoutMargins = UIEdgeInsets(top: 0, left: 12, bottom: 4, right: 12)
++        let content = UIStackView(arrangedSubviews: [self.scope, self.search, filterRow, self.table])
++        content.axis = .vertical
++        content.translatesAutoresizingMaskIntoConstraints = false
++        self.view.addSubview(content)
++        NSLayoutConstraint.activate([
++            content.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor),
++            content.leadingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.leadingAnchor),
++            content.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor),
++            content.bottomAnchor.constraint(equalTo: self.view.keyboardLayoutGuide.topAnchor)
++        ])
++        self.table.contentInsetAdjustmentBehavior = .never
++        self.library.changed = { [weak self] in self?.reload() }
++        self.observers.append(NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: .main) { [weak self] _ in
++            self?.configure()
++        })
++        self.observers.append(NotificationCenter.default.addObserver(forName: XGramMusicSession.changed, object: nil, queue: .main) { [weak self] note in
++            guard let self, (note.object as? XGramMusicSession) === self.session, !self.moving else { return }
++            self.library.refresh()
++            self.reload()
++        })
++        self.configure()
++        self.status.set((self.context.sharedContext.mediaManager.musicMediaPlayerState
++        |> deliverOnMainQueue).startStrict(next: { [weak self] value in
++            guard let self else { return }
++            guard let (account, status, type) = value, account === self.context.account, type == .music, case let .state(state) = status else {
++                self.state = nil
++                self.updateControls()
++                return
++            }
++            let changed = self.state?.playerIndex != state.playerIndex || !areSharedMediaPlaylistItemIdsEqual(self.state?.item.id, state.item.id)
++            self.state = state
++            if changed {
++                let next = state.order == .random ? nil : (state.order == .regular ? state.previousItem : state.nextItem)
++                self.session.started(state.item, suggested: next)
++            }
++            let playing: Bool
++            switch state.status.status {
++            case .playing, .buffering(_, true, _, _): playing = true
++            default: playing = false
++            }
++            if self.playing != playing || changed {
++                self.playing = playing
++                self.updateControls()
++                self.reload()
++            }
++        }))
++    }
++
++    private func configure() {
++        self.tabs.removeAll()
++        self.pages.removeAllSegments()
++        func add(_ tab: Tab, _ title: String) {
++            self.tabs.append(tab)
++            self.pages.insertSegment(withTitle: title, at: self.pages.numberOfSegments, animated: false)
++        }
++        if XGramExperiments.enabled("A04") { add(.queue, self.tr("Очередь", "Queue")) }
++        if XGramExperiments.enabled("A05") { add(.music, self.tr("Музыка", "Music")) }
++        guard !self.tabs.isEmpty else {
++            self.library.hide()
++            self.close()
++            return
++        }
++        self.pages.selectedSegmentIndex = self.tabs.firstIndex(of: self.tab) ?? 0
++        self.pageChanged()
++    }
++
++    @objc private func close() {
++        self.library.hide()
++        self.dismiss(animated: true)
++    }
++
++    @objc private func pageChanged() {
++        guard self.tabs.indices.contains(self.pages.selectedSegmentIndex) else { return }
++        self.view.endEditing(true)
++        self.table.setEditing(false, animated: false)
++        self.tab = self.tabs[self.pages.selectedSegmentIndex]
++        self.search.isHidden = self.tab != .music
++        self.sources.superview?.isHidden = self.tab != .music || self.library.scope != nil
++        self.scope.isHidden = self.tab != .music || self.library.scope == nil
++        if self.tab == .music {
++            self.library.show()
++        } else {
++            self.library.hide()
++        }
++        self.updateControls()
++        self.reload()
++        self.table.setContentOffset(.zero, animated: false)
++    }
++
++    private func updateControls() {
++        func control(_ item: UIBarButtonItem.SystemItem, _ action: SharedMediaPlayerControlAction) -> UIBarButtonItem {
++            let button = UIBarButtonItem(systemItem: item, primaryAction: UIAction { [weak self] _ in
++                guard let self, self.state != nil else { return }
++                self.context.sharedContext.mediaManager.playlistControl(action, type: .music)
++            })
++            button.isEnabled = self.state != nil
++            return button
++        }
++        func space() -> UIBarButtonItem {
++            return UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
++        }
++        var buttons = [space(), control(.rewind, .previous), space(), control(self.playing ? .pause : .play, .playback(.togglePlayPause)), space(), control(.fastForward, .next), space()]
++        self.navigationItem.rightBarButtonItem = nil
++        if self.tab == .queue {
++            if self.tabs.contains(.music) {
++                self.navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .search, target: self, action: #selector(self.openSearch))
++            }
++            var options: [UIMenuElement] = []
++            let editing = self.table.isEditing
++            options.append(UIAction(title: editing ? self.tr("Готово", "Done") : self.tr("Изменить порядок", "Reorder"), image: UIImage(systemName: "arrow.up.arrow.down")) { [weak self] _ in
++                self?.table.setEditing(!editing, animated: true)
++                self?.updateControls()
++            })
++            if !self.session.next.isEmpty {
++                options.append(UIAction(title: self.tr("Очистить «Далее»", "Clear Up Next"), image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
++                    self?.session.clearNext()
++                })
++            }
++            if self.session.edited {
++                options.append(UIAction(title: self.tr("Вернуться к плейлисту", "Resume Original Playlist"), image: UIImage(systemName: "music.note.list")) { [weak self] _ in
++                    self?.session.resumePlaylist()
++                })
++            }
++            let menu = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: options))
++            menu.accessibilityLabel = self.tr("Управление очередью", "Manage Queue")
++            buttons.append(menu)
++        }
++        self.toolbarItems = buttons
++    }
++
++    @objc private func openSearch() {
++        guard let index = self.tabs.firstIndex(of: .music) else { return }
++        self.library.scope = nil
++        self.library.source = 0
++        self.sources.selectedSegmentIndex = 0
++        self.pages.selectedSegmentIndex = index
++        self.pageChanged()
++        self.search.becomeFirstResponder()
++    }
++
++    @objc private func filterChanged() {
++        self.library.source = self.sources.selectedSegmentIndex
++        self.library.queryChanged()
++        self.table.setContentOffset(.zero, animated: false)
++    }
++
++    @objc private func leaveCollection() {
++        self.library.scope = nil
++        self.pageChanged()
++    }
++
++    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
++        searchBar.resignFirstResponder()
++    }
++
++    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
++        self.library.text = searchText
++        self.library.queryChanged()
++        self.table.setContentOffset(.zero, animated: false)
++    }
++
++    private func reload() {
++        guard !self.moving else { return }
++        self.sections.removeAll()
++        switch self.tab {
++        case .queue:
++            let current = XGramMusicTrack.from(self.state?.item)
++            self.sections.append(Section(title: self.tr("Сейчас играет", "Now Playing"), rows: current.map { [.track($0)] } ?? []))
++            self.sections.append(Section(title: self.tr("Далее", "Up Next"), rows: self.session.next.map(Row.track)))
++            self.sections.append(Section(title: self.tr("Ранее", "Previously Played"), rows: self.session.history.map(Row.track)))
++            if current == nil && self.session.next.isEmpty && self.session.history.isEmpty {
++                self.sections.append(Section(title: nil, rows: [.status(self.tr("Добавьте музыку из меню сообщения.", "Add music from a message menu."))]))
++            }
++            self.updateControls()
++        case .music:
++            self.sections.append(Section(title: self.tr("Треки", "Tracks"), rows: self.library.results.map(Row.track)))
++            self.sections.append(Section(title: self.tr("Чаты и плейлисты", "Chats and Playlists"), rows: self.library.collections.map(Row.collection)))
++            var footer: [Row] = []
++            if self.library.busy {
++                footer.append(.status(self.tr("Поиск…", "Searching…")))
++            } else if self.library.failed || self.library.more {
++                footer.append(.more)
++            } else if self.library.results.isEmpty && self.library.collections.isEmpty {
++                footer.append(.status(self.tr("Ничего не найдено", "No results")))
++            }
++            self.sections.append(Section(title: nil, rows: footer))
++        }
++        if self.session.unavailable {
++            self.sections.append(Section(title: nil, rows: [.status(self.tr("Трек недоступен. Проверьте подключение и доступ к сообщению.", "Track unavailable. Check your connection and access to the message."))]))
++        }
++        self.table.reloadData()
++    }
++
++    func numberOfSections(in tableView: UITableView) -> Int { return self.sections.count }
++
++    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
++        return self.sections[section].rows.count
++    }
++
++    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
++        return self.sections[section].rows.isEmpty ? nil : self.sections[section].title
++    }
++
++    private func trackActions(_ track: XGramMusicTrack) -> [UIMenuElement] {
++        guard XGramExperiments.enabled("A04"), self.session.current?.id != track.id else { return [] }
++        return [true, false].map { first -> UIMenuElement in
++            let title = first ? self.tr("Воспроизвести следующим", "Play Next") : self.tr("В конец очереди", "Add to End of Queue")
++            return UIAction(title: title, image: UIImage(systemName: first ? "text.line.first.and.arrowtriangle.forward" : "text.append")) { [weak self] _ in
++                self?.session.enqueue(track, first: first)
++            }
++        }
++    }
++
++    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
++        let cell = tableView.dequeueReusableCell(withIdentifier: "music") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "music")
++        var label = UIListContentConfiguration.subtitleCell()
++        let colors = self.data.theme.list
++        label.textProperties.color = colors.itemPrimaryTextColor
++        label.secondaryTextProperties.color = colors.itemSecondaryTextColor
++        label.textProperties.numberOfLines = 2
++        cell.backgroundColor = colors.itemModalBlocksBackgroundColor
++        cell.accessoryView = nil
++        cell.accessoryType = .none
++        cell.showsReorderControl = self.tab == .queue && indexPath.section == 1
++        cell.selectionStyle = .default
++        switch self.sections[indexPath.section].rows[indexPath.row] {
++        case let .track(track):
++            label.text = track.metadata.title.isEmpty ? self.data.strings.MediaPlayer_UnknownTrack : track.metadata.title
++            label.secondaryText = [track.metadata.artist, track.peer.compactDisplayTitle].filter { !$0.isEmpty }.joined(separator: " · ")
++            if track.id == XGramMusicTrack.from(self.state?.item)?.id {
++                label.textProperties.color = colors.itemAccentColor
++                label.image = UIImage(systemName: "waveform")
++            }
++            let items = self.trackActions(track)
++            if !items.isEmpty && self.tab == .music {
++                let button = UIButton(type: .system)
++                button.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
++                button.setImage(UIImage(systemName: "ellipsis"), for: .normal)
++                button.menu = UIMenu(children: items)
++                button.showsMenuAsPrimaryAction = true
++                button.accessibilityLabel = self.tr("В очередь", "Add to Queue")
++                cell.accessoryView = button
++            }
++        case let .collection(name):
++            label.text = name.title
++            label.secondaryText = name.profile ? self.tr("Плейлист профиля", "Profile Playlist") : self.tr("Музыка чата", "Chat Music")
++            cell.accessoryType = .disclosureIndicator
++        case .more:
++            label.text = self.library.failed ? self.tr("Ошибка сети. Повторить", "Network error. Retry") : self.tr("Загрузить ещё", "Load More")
++            label.textProperties.color = colors.itemAccentColor
++        case let .status(text):
++            label.text = text
++            label.textProperties.numberOfLines = 0
++            label.textProperties.color = colors.itemSecondaryTextColor
++            cell.selectionStyle = .none
++        }
++        cell.contentConfiguration = label
++        return cell
++    }
++
++    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
++        tableView.deselectRow(at: indexPath, animated: true)
++        switch self.sections[indexPath.section].rows[indexPath.row] {
++        case let .track(track):
++            if track.id == XGramMusicTrack.from(self.state?.item)?.id {
++                self.context.sharedContext.mediaManager.playlistControl(.playback(.togglePlayPause), type: .music)
++            } else {
++                self.session.play(track, context: self.context, feature: self.tab == .queue ? "A04" : "A05")
++            }
++        case let .collection(name):
++            self.library.scope = name
++            self.library.text = ""
++            self.search.text = ""
++            self.scope.setTitle("‹  " + name.title, for: .normal)
++            self.pageChanged()
++        case .more: self.library.loadMore()
++        case .status: break
++        }
++    }
++
++    func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
++        return self.tab == .queue && indexPath.section == 1
++    }
++
++    func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
++        guard editingStyle == .delete, self.tab == .queue, indexPath.section == 1,
++              case let .track(track) = self.sections[1].rows[indexPath.row] else { return }
++        self.session.remove(track)
++    }
++
++    func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
++        return self.tab == .queue && indexPath.section == 1
++    }
++
++    func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath, toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
++        return proposedDestinationIndexPath.section == 1 ? proposedDestinationIndexPath : sourceIndexPath
++    }
++
++    func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
++        guard self.tab == .queue, sourceIndexPath.section == 1, destinationIndexPath.section == 1 else { return }
++        self.moving = true
++        self.session.move(from: sourceIndexPath.row, to: destinationIndexPath.row)
++        self.sections[1].rows = self.session.next.map(Row.track)
++        self.moving = false
++        self.updateControls()
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/XGramMusicLibrary.swift b/submodules/TelegramUI/Sources/XGramMusicLibrary.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..e8feeb9ee2329f71443a7ec6d5a0d1fa0c558944
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/XGramMusicLibrary.swift
+@@ -0,0 +1,257 @@
++import Foundation
++import AccountContext
++import LocalizedPeerData
++import SwiftSignalKit
++import TelegramCore
++
++struct XGramMusicCollection: Hashable {
++    let peerId: EnginePeer.Id
++    let profile: Bool
++    let title: String
++
++    init(_ track: XGramMusicTrack) {
++        self.peerId = track.peer.id
++        self.profile = track.source == .profile
++        self.title = track.peer.compactDisplayTitle
++    }
++}
++
++/// One catalog per open player. Paging cursors belong to the unfiltered catalog.
++/// All substring matching, including source filters, happens on the device.
++final class XGramMusicLibrary {
++    private struct Key: Hashable {
++        let file: EngineMedia.Id
++        let peer: EnginePeer.Id
++        let profile: Bool
++    }
++
++    private struct ProfileCursor {
++        var offset: Int32? = 0
++    }
++
++    private let context: AccountContext
++    private let session: XGramMusicSession
++    private let local = MetaDisposable()
++    private let remote = MetaDisposable()
++    private let profile = MetaDisposable()
++    private var profiles: [EnginePeer.Id: EnginePeer] = [:]
++    private var offsets: [EnginePeer.Id: ProfileCursor] = [:]
++    private var page: XGramMusicPage?
++    private var cursor: XGramMusicCursor?
++    private var localComplete = false
++    private var keys = Set<Key>()
++    private var tracks: [XGramMusicTrack] = []
++    private var generation: UInt64 = 0
++    private var localGeneration: UInt64 = 0
++    private var refreshGeneration: UInt64 = 0
++    private var failures = Set<Int>()
++    private var cloudLoading = false
++    private var profileLoading = false
++    private var active = false
++
++    var text = ""
++    var source = 0
++    var scope: XGramMusicCollection?
++    var changed: (() -> Void)?
++    private(set) var results: [XGramMusicTrack] = []
++    private(set) var collections: [XGramMusicCollection] = []
++
++    init(context: AccountContext, session: XGramMusicSession) {
++        self.context = context
++        self.session = session
++    }
++
++    deinit {
++        self.local.dispose()
++        self.remote.dispose()
++        self.profile.dispose()
++    }
++
++    private var profileId: EnginePeer.Id {
++        if let scope = self.scope, scope.profile { return scope.peerId }
++        return self.context.account.peerId
++    }
++
++    private var hasCloud: Bool {
++        return self.source != 1 && self.scope?.profile != true && (self.page?.more ?? true)
++    }
++
++    private var hasProfile: Bool {
++        return (self.source == 0 || self.source == 1) && self.scope?.profile != false &&
++            self.profiles[self.profileId] != nil && (self.offsets[self.profileId] ?? ProfileCursor()).offset != nil
++    }
++
++    var busy: Bool { return !self.localComplete || self.cloudLoading || self.profileLoading }
++    var failed: Bool { return !self.failures.isEmpty }
++    var more: Bool { return self.hasCloud || self.hasProfile }
++
++    private func append(_ track: XGramMusicTrack) {
++        if track.source == .profile { self.profiles[track.peer.id] = track.peer }
++        if self.keys.insert(Key(file: track.id, peer: track.peer.id, profile: track.source == .profile)).inserted {
++            self.tracks.append(track)
++        }
++    }
++
++    func show() {
++        guard XGramExperiments.enabled("A05") else { return }
++        self.active = true
++        if !self.localComplete {
++            self.localGeneration &+= 1
++            self.readLocal(generation: self.localGeneration)
++        }
++        self.queryChanged()
++    }
++
++    func hide() {
++        self.active = false
++        self.localGeneration &+= 1
++        self.generation &+= 1
++        self.refreshGeneration &+= 1
++        self.local.set(nil)
++        self.remote.set(nil)
++        self.profile.set(nil)
++        self.cloudLoading = false
++        self.profileLoading = false
++    }
++
++    func queryChanged() {
++        guard self.active else { return }
++        self.generation &+= 1
++        self.remote.set(nil)
++        self.profile.set(nil)
++        self.cloudLoading = false
++        self.profileLoading = false
++        self.failures.removeAll()
++        self.results = []
++        self.collections = []
++        self.refresh()
++        let generation = self.generation
++        Queue.mainQueue().after(0.3) { [weak self] in
++            guard let self, self.active, self.generation == generation else { return }
++            self.loadMore()
++        }
++    }
++
++    private func readLocal(generation: UInt64) {
++        let messages = self.context.engine.messages
++        self.local.set((messages.xgramCachedMusic(cursor: self.cursor)
++        |> deliverOnMainQueue).startStrict(next: { [weak self] batch in
++            guard let self, self.active, self.localGeneration == generation, XGramExperiments.enabled("A05") else { return }
++            let isFirst = self.cursor == nil
++            let count = self.tracks.count
++            for (peer, files) in batch.profiles {
++                self.profiles[peer.id] = peer
++                for file in files {
++                    if let track = XGramMusicTrack(file: file, peer: peer) { self.append(track) }
++                }
++            }
++            for message in batch.messages {
++                if let track = XGramMusicTrack(message: message._asMessage()) { self.append(track) }
++            }
++            self.cursor = batch.cursor
++            self.localComplete = batch.cursor == nil
++            if count != self.tracks.count || isFirst || self.localComplete { self.refresh() }
++            if !self.localComplete {
++                Queue.mainQueue().async { [weak self] in
++                    guard let self, self.localGeneration == generation else { return }
++                    self.readLocal(generation: generation)
++                }
++            }
++        }))
++    }
++
++    func loadMore() {
++        guard self.active, XGramExperiments.enabled("A05") else { return }
++        if self.hasCloud && !self.cloudLoading {
++            self.loadMessages(remaining: 2)
++        }
++        if self.hasProfile && !self.profileLoading, let peer = self.profiles[self.profileId] {
++            self.loadProfile(peer, remaining: 2)
++        }
++        self.changed?()
++    }
++
++    private func loadMessages(remaining: Int) {
++        self.cloudLoading = true
++        self.failures.remove(0)
++        let generation = self.generation
++        self.remote.set((self.context.engine.messages.xgramMusicPage(after: self.page)
++        |> timeout(12.0, queue: .mainQueue(), alternate: .single(nil))
++        |> deliverOnMainQueue).startStrict(next: { [weak self] page in
++            guard let self, self.active, self.generation == generation, XGramExperiments.enabled("A05") else { return }
++            self.cloudLoading = false
++            guard let page else {
++                self.failures.insert(0)
++                self.changed?()
++                return
++            }
++            self.page = page
++            for message in page.messages {
++                if let track = XGramMusicTrack(message: message._asMessage()) { self.append(track) }
++            }
++            if remaining > 1 && page.more { self.loadMessages(remaining: remaining - 1) }
++            self.refresh()
++        }))
++    }
++
++    private func loadProfile(_ peer: EnginePeer, remaining: Int) {
++        guard let offset = (self.offsets[peer.id] ?? ProfileCursor()).offset else { return }
++        let generation = self.generation
++        self.profileLoading = true
++        self.failures.remove(1)
++        self.profile.set((self.context.engine.messages.xgramProfileMusicPage(peerId: peer.id, offset: offset)
++        |> timeout(12.0, queue: .mainQueue(), alternate: .single(nil))
++        |> deliverOnMainQueue).startStrict(next: { [weak self] page in
++            guard let self, self.active, self.generation == generation, XGramExperiments.enabled("A05") else { return }
++            self.profileLoading = false
++            guard let (files, next) = page else {
++                self.failures.insert(1)
++                self.changed?()
++                return
++            }
++            self.offsets[peer.id] = ProfileCursor(offset: next)
++            for file in files {
++                if let track = XGramMusicTrack(file: file, peer: peer) { self.append(track) }
++            }
++            if remaining > 1 && next != nil { self.loadProfile(peer, remaining: remaining - 1) }
++            self.refresh()
++        }))
++    }
++
++    func refresh() {
++        guard self.active else { return }
++        self.refreshGeneration &+= 1
++        let revision = self.refreshGeneration
++        let query = self.text.trimmingCharacters(in: .whitespacesAndNewlines)
++        let scope = self.scope
++        let source = self.source
++        let queue = [self.session.current].compactMap { $0 } + self.session.next + self.session.history
++        for track in queue where track.source == .profile { self.profiles[track.peer.id] = track.peer }
++        let tracks = self.tracks
++        Queue.concurrentDefaultQueue().async { [weak self] in
++            var matching: [XGramMusicTrack] = []
++            var playlists: [XGramMusicCollection] = []
++            var ids = Set<EngineMedia.Id>()
++            var names = Set<XGramMusicCollection>()
++            for list in [queue, tracks] {
++                for track in list {
++                    guard source == 0 || source == track.source.rawValue else { continue }
++                    let name = XGramMusicCollection(track)
++                    guard scope == nil || name == scope else { continue }
++                    if (query.isEmpty || track.metadata.matches(query)), ids.insert(track.id).inserted {
++                        matching.append(track)
++                    }
++                    if scope == nil, names.insert(name).inserted, query.isEmpty || name.title.range(of: query, options: .caseInsensitive) != nil {
++                        playlists.append(name)
++                    }
++                }
++            }
++            Queue.mainQueue().async { [weak self] in
++                guard let self, self.active, self.refreshGeneration == revision, XGramExperiments.enabled("A05") else { return }
++                self.results = matching
++                self.collections = playlists
++                self.changed?()
++            }
++        }
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/XGramMusicModel.swift b/submodules/TelegramUI/Sources/XGramMusicModel.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..67522dd4244c98a4b08f14804142a7226a109c82
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/XGramMusicModel.swift
+@@ -0,0 +1,80 @@
++import Foundation
++
++struct XGramTrackMetadata {
++    let title: String
++    let artist: String
++
++    init(title: String?, artist: String?, fileName: String?) {
++        let title = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++        let baseName = ((fileName ?? "") as NSString).lastPathComponent
++        self.title = title.isEmpty ? (baseName as NSString).deletingPathExtension : title
++        self.artist = artist?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++    }
++
++    func matches(_ text: String) -> Bool {
++        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard !query.isEmpty else { return false }
++        return self.title.range(of: query, options: .caseInsensitive) != nil ||
++            self.artist.range(of: query, options: .caseInsensitive) != nil
++    }
++}
++
++/// Until the user edits Up Next, Telegram owns navigation, including random order.
++/// A manual queue is finite. Clearing it must suppress the implicit next track too.
++struct XGramMusicQueue<Key: Equatable> {
++    private(set) var current: Key?
++    private(set) var history: [Key] = []
++    private(set) var next: [Key] = []
++    private(set) var edited = false
++
++    mutating func started(_ key: Key, suggested: Key?) {
++        if self.current != key {
++            self.next.removeAll { $0 == key }
++            let goingBack = self.edited && self.history.last == key
++            self.history.removeAll { $0 == key }
++            if let previous = self.current {
++                if goingBack {
++                    self.next.insert(previous, at: 0)
++                } else {
++                    self.history.append(previous)
++                    if self.history.count > 200 { self.history.removeFirst() }
++                }
++            }
++            self.current = key
++        }
++        if !self.edited {
++            self.next = suggested.flatMap { $0 == key ? nil : [$0] } ?? []
++        }
++    }
++
++    mutating func enqueue(_ key: Key, first: Bool) {
++        guard key != self.current else { return }
++        self.edited = true
++        self.history.removeAll { $0 == key }
++        self.next.removeAll { $0 == key }
++        self.next.insert(key, at: first ? 0 : self.next.count)
++    }
++
++    mutating func remove(_ key: Key) {
++        guard self.next.contains(key) else { return }
++        self.edited = true
++        self.next.removeAll { $0 == key }
++    }
++
++    mutating func clearNext() {
++        self.edited = true
++        self.next.removeAll()
++    }
++
++    mutating func move(from: Int, to: Int) {
++        guard self.next.indices.contains(from), self.next.indices.contains(to), from != to else { return }
++        self.edited = true
++        let key = self.next.remove(at: from)
++        self.next.insert(key, at: to)
++    }
++
++    mutating func resumePlaylist() {
++        self.edited = false
++        self.next.removeAll()
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/XGramMusicSession.swift b/submodules/TelegramUI/Sources/XGramMusicSession.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..e46cd25c6d4fa79b8c83d32a296d6b31d1840d09
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/XGramMusicSession.swift
+@@ -0,0 +1,253 @@
++import Foundation
++import UIKit
++import AccountContext
++import ContextUI
++import PeerMessagesMediaPlaylist
++import SwiftSignalKit
++import TelegramCore
++import TelegramUIPreferences
++
++struct XGramMusicTrack {
++    enum Source: Int {
++        case profile = 1
++        case chat
++        case bot
++    }
++
++    var id: EngineMedia.Id { self.file.fileId }
++    let file: TelegramMediaFile
++    let peer: EnginePeer
++    let messageId: EngineMessage.Id?
++    let source: Source
++    let metadata: XGramTrackMetadata
++
++    init?(message: EngineRawMessage, profile: Bool = false) {
++        guard message.id.peerId.namespace != Namespaces.Peer.SecretChat,
++              (profile ? message.id.namespace == Namespaces.Message.Local : (message.id.namespace == Namespaces.Message.Cloud && message.id.id > 0)),
++              !message.isCopyProtected(), !message.containsSecretMedia, message.minAutoremoveOrClearTimeout == nil,
++              !message.flags.isSending, !message.flags.contains(.Failed), message.adAttribute == nil,
++              message.activeEphemeralReplacementMessage == nil, message.pendingProcessingAttribute == nil,
++              !message.attributes.contains(where: {
++                  $0 is EphemeralMessageAttribute || $0 is EphemeralOutgoingMessageAttribute ||
++                  $0 is GuestChatMessageAttribute || $0 is RestrictedContentMessageAttribute ||
++                  $0 is AutoclearTimeoutMessageAttribute || $0 is AutoremoveTimeoutMessageAttribute
++              }),
++              !message.media.contains(where: { $0 is TelegramMediaPaidContent || $0 is TelegramMediaExpiredContent }),
++              let peer = message.peers[message.id.peerId],
++              let file = message.media.first(where: { $0 is TelegramMediaFile }) as? TelegramMediaFile else { return nil }
++        self.init(file: file, peer: EnginePeer(peer), messageId: profile ? nil : message.id)
++    }
++
++    init?(file: TelegramMediaFile, peer: EnginePeer, messageId: EngineMessage.Id? = nil) {
++        guard file.isMusic, !peer.isCopyProtectionEnabled else { return nil }
++        for attribute in file.attributes {
++            guard case let .Audio(false, _, title, artist, _) = attribute else { continue }
++            self.metadata = XGramTrackMetadata(title: title, artist: artist, fileName: file.fileName)
++            self.file = file
++            self.peer = peer
++            self.messageId = messageId
++            if messageId == nil {
++                self.source = .profile
++            } else if case let .user(user) = peer, user.botInfo != nil {
++                self.source = .bot
++            } else {
++                self.source = .chat
++            }
++            return
++        }
++        return nil
++    }
++
++    static func from(_ item: SharedMediaPlaylistItem?) -> XGramMusicTrack? {
++        guard let item = item as? MessageMediaPlaylistItem else { return nil }
++        return XGramMusicTrack(message: item.message, profile: item.isSavedMusic)
++    }
++}
++
++/// Main-queue only. The table uses account object identity, so signing in again
++/// (even as the same user) cannot inherit a prior login's queue or commands.
++final class XGramMusicSession {
++    private static let sessions = NSMapTable<Account, XGramMusicSession>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
++    static let changed = Notification.Name("XGram.test.musicQueue")
++
++    static func get(_ account: Account) -> XGramMusicSession {
++        assert(Thread.isMainThread)
++        if let current = self.sessions.object(forKey: account) { return current }
++        let result = XGramMusicSession()
++        self.sessions.setObject(result, forKey: account)
++        return result
++    }
++
++    typealias ID = EngineMedia.Id
++    private var tracks: [ID: XGramMusicTrack] = [:]
++    private var queue = XGramMusicQueue<ID>()
++    private var suggested: XGramMusicTrack?
++    private let loading = MetaDisposable()
++    private var preferences: NSObjectProtocol?
++    private var request: UInt64 = 0
++    private var loadingFeature: String?
++    private(set) var unavailable = false
++
++    private init() {
++        self.preferences = NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: .main) { [weak self] _ in
++            guard let self else { return }
++            if let key = self.loadingFeature, !XGramExperiments.enabled(key) {
++                self.cancelPending()
++            }
++            if !XGramExperiments.enabled("A04") {
++                self.queue = XGramMusicQueue()
++                self.suggested = nil
++                self.notify()
++            }
++        }
++    }
++
++    deinit {
++        self.loading.dispose()
++        if let preferences = self.preferences { NotificationCenter.default.removeObserver(preferences) }
++    }
++
++    var current: XGramMusicTrack? { self.queue.current.flatMap { self.tracks[$0] } }
++    var next: [XGramMusicTrack] { self.queue.next.compactMap { self.tracks[$0] } }
++    var history: [XGramMusicTrack] { self.queue.history.reversed().compactMap { self.tracks[$0] } }
++    var edited: Bool { self.queue.edited }
++
++    private func notify() {
++        let ids = Set(self.queue.history + self.queue.next + [self.queue.current].compactMap { $0 })
++        self.tracks = self.tracks.filter { ids.contains($0.key) }
++        NotificationCenter.default.post(name: Self.changed, object: self)
++    }
++
++    func started(_ item: SharedMediaPlaylistItem?, suggested: SharedMediaPlaylistItem?) {
++        guard XGramExperiments.enabled("A04"), let current = XGramMusicTrack.from(item) else { return }
++        let suggestion = XGramMusicTrack.from(suggested)
++        self.suggested = suggestion
++        if let suggestion { self.tracks[suggestion.id] = suggestion }
++        self.tracks[current.id] = current
++        self.queue.started(current.id, suggested: suggestion?.id)
++        self.unavailable = false
++        self.notify()
++    }
++
++    func enqueue(_ track: XGramMusicTrack, first: Bool) {
++        guard XGramExperiments.enabled("A04"), track.id != self.queue.current else { return }
++        self.tracks[track.id] = track
++        self.queue.enqueue(track.id, first: first)
++        self.notify()
++        UINotificationFeedbackGenerator().notificationOccurred(.success)
++    }
++
++    func move(from: Int, to: Int) {
++        self.queue.move(from: from, to: to)
++        self.notify()
++    }
++
++    func remove(_ track: XGramMusicTrack) {
++        self.cancelPending()
++        self.queue.remove(track.id)
++        self.notify()
++    }
++
++    func clearNext() {
++        self.cancelPending()
++        self.queue.clearNext()
++        self.notify()
++    }
++
++    func resumePlaylist() {
++        self.cancelPending()
++        self.queue.resumePlaylist()
++        if let key = self.queue.current, let suggested = self.suggested {
++            self.tracks[suggested.id] = suggested
++            self.queue.started(key, suggested: suggested.id)
++        }
++        self.notify()
++    }
++
++    func cancelPending() {
++        self.request &+= 1
++        self.loading.set(nil)
++        self.loadingFeature = nil
++    }
++
++    func movePlayback(_ action: SharedMediaPlaylistControlAction, context: AccountContext, item: SharedMediaPlaylistItem?, loop: Bool) -> Bool {
++        guard self.edited, let track = XGramMusicTrack.from(item), self.queue.current == track.id else { return false }
++        let id: ID?
++        switch action {
++        case .next: id = self.queue.next.first ?? (loop ? self.queue.history.first : nil)
++        case .previous: id = self.queue.history.last ?? (loop ? self.queue.next.last : nil)
++        }
++        if let id, let next = self.tracks[id] {
++            self.play(next, context: context, feature: "A04")
++        } else {
++            context.sharedContext.mediaManager.playlistControl(.playback(.pause), type: .music)
++        }
++        return true
++    }
++
++    /// Resolve just the selected message, with its current permissions. Searching
++    /// itself never installs a playlist or asks the media box for an audio resource.
++    func play(_ track: XGramMusicTrack, context: AccountContext, feature: String) {
++        guard XGramExperiments.enabled(feature) else { return }
++        self.cancelPending()
++        self.loadingFeature = feature
++        let request = self.request
++        let engine = context.engine
++        let resolved: Signal<Bool, NoError>
++        if let id = track.messageId {
++            resolved = engine.messages.getMessagesLoadIfNecessary([id])
++            |> mapToSignal { value -> Signal<Bool, GetMessagesError> in
++                guard case let .result(messages) = value else { return .complete() }
++                guard let message = messages.first, message.id == id, XGramMusicTrack(message: message)?.id == track.id else {
++                    return .single(false)
++                }
++                return engine.messages.xgramMusicAllowed(peerId: id.peerId) |> castError(GetMessagesError.self)
++            }
++            |> `catch` { _ -> Signal<Bool, NoError> in .single(false) }
++        } else {
++            resolved = engine.messages.xgramMusicAllowed(peerId: track.peer.id)
++        }
++        self.loading.set((resolved |> take(1) |> deliverOnMainQueue).startStrict(next: { [weak self, weak context] allowed in
++            guard let self, let context, self.request == request, XGramExperiments.enabled(feature) else { return }
++            self.loadingFeature = nil
++            self.unavailable = !allowed
++            guard allowed else {
++                self.notify()
++                return
++            }
++            let location: PeerMessagesPlaylistLocation
++            if let id = track.messageId {
++                location = .messages(chatLocation: .peer(id: id.peerId), tagMask: .music, at: id)
++            } else {
++                let profile = ProfileSavedMusicContext(account: context.account, peerId: track.peer.id, xgramSelection: track.file)
++                let at = Int32(clamping: UInt32(clamping: track.id.id % Int64(Int32.max)))
++                location = .savedMusic(context: profile, at: at, canReorder: false)
++            }
++            let playlist = PeerMessagesMediaPlaylist(context: context, location: location, chatLocationContextHolder: nil)
++            context.sharedContext.mediaManager.setPlaylist((context, playlist), type: .music, control: .playback(.play))
++        }))
++    }
++}
++
++func xgramMusicQueueItems(context: AccountContext, message: EngineRawMessage, isRussian: Bool, profile: Bool = false) -> [ContextMenuItem] {
++    guard XGramExperiments.enabled("A04"), let track = XGramMusicTrack(message: message, profile: profile) else { return [] }
++    let session = XGramMusicSession.get(context.account)
++    if track.id == session.current?.id { return [] }
++    return [true, false].map { first -> ContextMenuItem in
++        let title = first ? (isRussian ? "Воспроизвести следующим" : "Play Next") : (isRussian ? "В конец очереди" : "Add to End of Queue")
++        return .action(ContextMenuActionItem(text: title, icon: { theme in
++            return UIImage(systemName: first ? "text.line.first.and.arrowtriangle.forward" : "text.append")?.withTintColor(theme.contextMenu.primaryColor, renderingMode: .alwaysOriginal)
++        }, action: { _, finish in
++            finish(.default)
++            let _ = (context.sharedContext.mediaManager.musicMediaPlayerState
++            |> take(1)
++            |> deliverOnMainQueue).startStandalone(next: { value in
++                if let (account, status, type) = value, account === context.account, type == .music, case let .state(state) = status {
++                    let next = state.order == .random ? nil : (state.order == .regular ? state.previousItem : state.nextItem)
++                    session.started(state.item, suggested: next)
++                }
++                session.enqueue(track, first: first)
++            })
++        }))
++    }
++}
 diff --git a/submodules/TelegramUI/Sources/XGramStreamerSession.swift b/submodules/TelegramUI/Sources/XGramStreamerSession.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..d45e099b4e5866791640f84731d4ba97f18c0945
