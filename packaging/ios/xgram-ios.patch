@@ -7321,6 +7321,39 @@ index 0000000000000000000000000000000000000000..c5b6b66fbee8e41d70e9a2e945c1c974
 +        precondition(XGramArchiveIssue.format.canContinueSeparately)
 +    }
 +}
+diff --git a/build-system/xgram/LabMediaChecks.swift b/build-system/xgram/LabMediaChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..877294171fd02e2d0710dfb72be2390c53cebbe6
+--- /dev/null
++++ b/build-system/xgram/LabMediaChecks.swift
+@@ -0,0 +1,27 @@
++@main
++struct LabMediaChecks {
++    static func main() {
++        let options: Set<String> = ["A10.sticker", "A10.gif", "A10.voice", "A10.round"]
++        precondition(Set(XGramMediaKind.allCases.map(\.option)) == options)
++        precondition(XGramMediaKind(inlineType: "gif") == .gif)
++        precondition(XGramMediaKind(inlineType: "sticker") == .sticker)
++        precondition(XGramMediaKind(inlineType: "voice") == .voice)
++        precondition(XGramMediaKind(inlineType: "video") == nil)
++        for kind in XGramMediaKind.allCases {
++            precondition(kind.prompt(russian: true) != kind.prompt(russian: false))
++        }
++        var sent = 0
++        var send: XGramMediaOnce?
++        send = XGramMediaOnce {
++            sent += 1
++            if sent == 1 { send?.run() }
++        }
++        send?.run()
++        send?.run()
++        precondition(sent == 1)
++        let cancel = XGramMediaOnce { sent += 1 }
++        cancel.cancel()
++        cancel.run()
++        precondition(sent == 1)
++    }
++}
 diff --git a/build-system/xgram/altstore.bazelrc b/build-system/xgram/altstore.bazelrc
 new file mode 100644
 index 0000000000000000000000000000000000000000..f79d0fa96b169329beecc9e3ee1d7c8d5099a347
@@ -8516,6 +8549,61 @@ index 0000000000000000000000000000000000000000..8e26e5c6f0170a82b620d52a9899cae0
 +        self.assertIn("creationDate", content)
 +        content = (ROOT / "submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift").read_text(encoding='utf-8')
 +        self.assertIn("XGramNumericSearch", content)
+diff --git a/build-system/xgram/test_lab_media.py b/build-system/xgram/test_lab_media.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4a129f013de392ea24a4978a600fb7f2b100f415
+--- /dev/null
++++ b/build-system/xgram/test_lab_media.py
+@@ -0,0 +1,49 @@
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2]
++CHAT = ROOT / "submodules/TelegramUI/Sources/Chat"
++
++
++def read(path):
++    return path.read_text(encoding="utf-8")
++
++
++class MediaWiring(unittest.TestCase):
++    def test_a10_entry_points(self):
++        controller = read(CHAT.parent / "ChatController.swift")
++        for kind in ("sticker", "gif"):
++            self.assertIn(f"xgramConfirmPaidMedia(.{kind}", controller)
++        self.assertIn("XGramMediaKind(inlineType: result.type)", controller)
++        gate = read(CHAT / "ChatControllerXGramMediaConfirmation.swift")
++        self.assertIn("XGramExperiments.enabled(kind.option)", gate)
++        self.assertIn("self.chatLocation.threadId == thread", gate)
++        self.assertIn("self.chatLocation.peerId == peer", gate)
++        self.assertIn("self.presentPaidMessageAlertIfNeeded", gate)
++
++    def test_a10_recordings_leave_preview_before_confirmation(self):
++        recording = read(CHAT / "ChatControllerMediaRecording.swift")
++        self.assertIn("if case let .send(viewOnce) = updatedAction", recording)
++        self.assertIn("updatedAction = .preview", recording.split("if case let .send(viewOnce) = updatedAction")[1].split("if let audioRecorderValue")[0])
++        self.assertEqual(recording.count("confirmPreview?.run()"), 2)
++        send = recording.split("func sendMediaRecording(")[1]
++        self.assertLess(send.index("xgramConfirmMedia"), send.index("updateRecordedMediaDeleted(false)"))
++        self.assertIn("self.videoRecorderValue === recorder", send)
++        self.assertIn("viewOnce: viewOnce", send)
++
++    @unittest.skipUnless(sys.platform == "darwin", "Requires macOS Swift SDK")
++    def test_a10_policy(self):
++        swift_test("LabMediaChecks", [CHAT / "XGramMediaConfirmation.swift"])
++
++
++def swift_test(name, sources):
++    with tempfile.TemporaryDirectory() as output:
++        executable = Path(output) / name
++        subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-warnings-as-errors",
++                        *sources, ROOT / "build-system/xgram" / f"{name}.swift", "-o", executable],
++                       cwd=ROOT, check=True, timeout=120)
++        subprocess.run([executable], check=True, timeout=60)
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..65131186ea51915d7e5ddf04c73661e5e2c2162d
@@ -16158,10 +16246,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..fcc708f46b9b83f2c53b2e4f462f660dcecb72ad
+index 0000000000000000000000000000000000000000..120a35ea0f0de96395635c321e0439f6b4436d70
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,70 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -16209,6 +16297,10 @@ index 0000000000000000000000000000000000000000..fcc708f46b9b83f2c53b2e4f462f660d
 +            .init("B18", "Поиск по автору в группе", "Search group by sender"),
 +        ]),
 +        ("Отправка", "Sending", [
++            .init("A10.sticker", "Подтверждать отправку стикера", "Confirm stickers"),
++            .init("A10.gif", "Подтверждать отправку GIF", "Confirm GIFs"),
++            .init("A10.voice", "Подтверждать голосовые", "Confirm voice messages"),
++            .init("A10.round", "Подтверждать видеосообщения", "Confirm round videos"),
 +        ]),
 +        ("Музыка", "Music", [
 +        ]),
@@ -30199,7 +30291,7 @@ index 5a341da7f4344328aa3220ed6eb270e818858d69..70f367d4a2db73347d57684a8532af3e
                  }
                  
 diff --git a/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift b/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift
-index e18edc041b7acdceb22d28f5f2ed06a8ce271b3c..c32eb445d30cd398ad4c77eeb6116f5c0cbcde54 100644
+index e18edc041b7acdceb22d28f5f2ed06a8ce271b3c..26b6bd90b2b1895863021bd76fa214f1e79f4588 100644
 --- a/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift
 +++ b/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift
 @@ -1115,7 +1115,7 @@ public class VideoMessageCameraScreen: ViewController {
@@ -30211,6 +30303,26 @@ index e18edc041b7acdceb22d28f5f2ed06a8ce271b3c..c32eb445d30cd398ad4c77eeb6116f5c
              
              self.mainPreviewView = cameraImpl.makeCameraSimplePreviewView(frame: .zero, main: true, roundVideo: true)
              self.additionalPreviewView = cameraImpl.makeCameraSimplePreviewView(frame: .zero, main: false, roundVideo: true)
+@@ -1964,7 +1964,7 @@ public class VideoMessageCameraScreen: ViewController {
+         return results
+     }
+         
+-    public func takenRecordedData() -> Signal<RecordedVideoData?, NoError> {
++    public func takenRecordedData(includePlaceholder: Bool = true) -> Signal<RecordedVideoData?, NoError> {
+         let previewState = self.node.previewStatePromise.get()
+         let count = 13
+         
+@@ -2002,7 +2002,9 @@ public class VideoMessageCameraScreen: ViewController {
+         
+         return immediateResult
+         |> mapToSignal { immediateResult in
+-            return .single(immediateResult)
++            // A send confirmation must wait for the captured segment, not the estimated duration.
++            let initial: Signal<RecordedVideoData?, NoError> = includePlaceholder ? .single(immediateResult) : .complete()
++            return initial
+             |> then(
+                 self.currentResults
+                 |> take(1)
 diff --git a/submodules/TelegramUI/Images.xcassets/XGramCoins/BNB.imageset/BNB.svg b/submodules/TelegramUI/Images.xcassets/XGramCoins/BNB.imageset/BNB.svg
 new file mode 100644
 index 0000000000000000000000000000000000000000..ea2e3d1b5673bef5fbcef2f9b25315a7458d7079
@@ -30601,10 +30713,18 @@ index bacb57f896e28794fef4e58b8f6855cb38784717..503ce3d6300ab1b7e53022e029ef1509
                  }
              }
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift
-index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..88a535db691a0c2eef1d0f53fec619d273c36483 100644
+index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..85e69ba26c9175dd10992209f65bf126a4335168 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift
-@@ -229,7 +229,7 @@ extension ChatControllerImpl {
+@@ -68,6 +68,7 @@ import AttachmentUI
+ import AttachmentTextInputPanelNode
+ import MediaPickerUI
+ import ChatPresentationInterfaceState
++import ChatTextInputPanelNode
+ import Pasteboard
+ import ChatSendMessageActionUI
+ import ChatTextLinkEditUI
+@@ -229,7 +230,7 @@ extension ChatControllerImpl {
                          }, usedCorrelationId ? correlationId : nil)
                          
                          let messages = [message]
@@ -30613,7 +30733,109 @@ index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..88a535db691a0c2eef1d0f53fec619d2
                          let transformedMessages = self.transformEnqueueMessages(messages, silentPosting: effectiveSilentPosting, scheduleTime: scheduleTime, repeatPeriod: repeatPeriod)
                          
                          self.sendMessages(transformedMessages)
-@@ -770,7 +770,7 @@ extension ChatControllerImpl {
+@@ -280,8 +281,24 @@ extension ChatControllerImpl {
+             updatedAction = .preview
+         }
+         
++        // A release normally bypasses the draft. Stop first, then confirm the same preview used by Pause.
++        var confirmPreview: XGramMediaOnce?
++        if case let .send(viewOnce) = updatedAction {
++            let kind: XGramMediaKind = self.audioRecorderValue != nil ? .voice : .round
++            if XGramExperiments.enabled(kind.option) {
++                updatedAction = .preview
++                confirmPreview = XGramMediaOnce { [weak self] in
++                    guard let self, XGramExperiments.enabled(kind.option) else { return }
++                    if self.presentationInterfaceState.sendPaidMessageStars != nil {
++                        self.interfaceInteraction?.sendRecordedMedia(false, viewOnce)
++                    } else {
++                        self.sendMediaRecording(viewOnce: viewOnce)
++                    }
++                }
++            }
++        }
+         var sendImmediately = false
+-        if let _ = self.presentationInterfaceState.sendPaidMessageStars, case .send = action {
++        if confirmPreview == nil, let _ = self.presentationInterfaceState.sendPaidMessageStars, case .send = action {
+             updatedAction = .preview
+             sendImmediately = true
+         }
+@@ -356,6 +373,7 @@ extension ChatControllerImpl {
+                                     strongSelf.recorderFeedback = nil
+                                     strongSelf.updateDownButtonVisibility()
+                                     
++                                    confirmPreview?.run()
+                                     if sendImmediately {
+                                         strongSelf.interfaceInteraction?.sendRecordedMedia(false, false)
+                                     }
+@@ -439,7 +457,7 @@ extension ChatControllerImpl {
+                 switch updatedAction {
+                 case .preview, .pause:
+                     if videoRecorderValue.stopVideoRecording() {
+-                        self.recorderDataDisposable.set((videoRecorderValue.takenRecordedData()
++                        self.recorderDataDisposable.set((videoRecorderValue.takenRecordedData(includePlaceholder: confirmPreview == nil)
+                         |> deliverOnMainQueue).startStrict(next: { [weak self] data in
+                             if let strongSelf = self, let data = data {
+                                 if data.duration < 1.0 {
+@@ -469,6 +487,7 @@ extension ChatControllerImpl {
+                                     })
+                                     strongSelf.recorderFeedback = nil
+                                     strongSelf.updateDownButtonVisibility()
++                                    confirmPreview?.run()
+                                 }
+                             }
+                         }))
+@@ -709,9 +728,49 @@ extension ChatControllerImpl {
+         viewOnce: Bool = false,
+         messageEffect: ChatSendMessageEffect? = nil,
+         postpone: Bool = false
++    ) {
++        guard let draft = self.presentationInterfaceState.interfaceState.mediaDraftState else {
++            return
++        }
++        let kind: XGramMediaKind
++        switch draft {
++        case .audio: kind = .voice
++        case .video: kind = .round
++        }
++        guard XGramExperiments.enabled(kind.option) else {
++            self.sendConfirmedMediaRecording(silentPosting: silentPosting, scheduleTime: scheduleTime, repeatPeriod: repeatPeriod, viewOnce: viewOnce, messageEffect: messageEffect, postpone: postpone)
++            return
++        }
++        let recorder = self.videoRecorderValue
++        if viewOnce {
++            // The input panel resets its switch after invoking Send. Keep it armed until approval.
++            DispatchQueue.main.async { [weak self] in
++                guard let self, self.presentationInterfaceState.interfaceState.mediaDraftState == draft,
++                      let panel = self.chatDisplayNode.inputPanelNode as? ChatTextInputPanelNode else { return }
++                panel.viewOnce = true
++                panel.viewOnceButton.update(isSelected: true)
++            }
++        }
++        self.xgramConfirmMedia(kind) { [weak self, weak recorder] in
++            guard let self, self.videoRecorderValue === recorder else { return }
++            if kind == .voice && self.presentationInterfaceState.interfaceState.mediaDraftState != draft { return }
++            if viewOnce, let panel = self.chatDisplayNode.inputPanelNode as? ChatTextInputPanelNode {
++                panel.viewOnce = false
++            }
++            self.sendConfirmedMediaRecording(silentPosting: silentPosting, scheduleTime: scheduleTime, repeatPeriod: repeatPeriod, viewOnce: viewOnce, messageEffect: messageEffect, postpone: postpone)
++        }
++    }
++
++    private func sendConfirmedMediaRecording(
++        silentPosting: Bool?,
++        scheduleTime: Int32?,
++        repeatPeriod: Int32?,
++        viewOnce: Bool,
++        messageEffect: ChatSendMessageEffect?,
++        postpone: Bool
+     ) {
+         self.chatDisplayNode.updateRecordedMediaDeleted(false)
+-        
++
+         guard let recordedMediaPreview = self.presentationInterfaceState.interfaceState.mediaDraftState else {
+             return
+         }
+@@ -770,7 +829,7 @@ extension ChatControllerImpl {
              
              let messages: [EnqueueMessage] = [.message(text: "", attributes: attributes, inlineStickers: [:], mediaReference: .standalone(media: TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.LocalFile, id: Int64.random(in: Int64.min ... Int64.max)), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "audio/ogg", size: Int64(audio.fileSize), attributes: [.Audio(isVoice: true, duration: finalDuration, title: nil, performer: nil, waveform: waveformBuffer)], alternativeRepresentations: [])), threadId: self.chatLocation.threadId, replyToMessageId: self.presentationInterfaceState.interfaceState.replyMessageSubject?.subjectModel, replyToStoryId: nil, localGroupingKey: nil, correlationId: nil, bubbleUpEmojiOrStickersets: [])]
              
@@ -30869,6 +31091,56 @@ index 0000000000000000000000000000000000000000..9d1f473e58248aafe0062137bd096f08
 +            let text = self.xgramMessageActionsUseRussian ? "Не удалось подготовить копию. Проверьте соединение и откройте публикацию заново." : "Couldn't prepare a copy. Check your connection and reopen the post."
 +            self.controllerInteraction?.displayUndo(.copy(text: text))
 +        }))
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMediaConfirmation.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMediaConfirmation.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..f65dadd845fbb7c932c7bada718f07a30c6a9674
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMediaConfirmation.swift
+@@ -0,0 +1,44 @@
++import AccountContext
++import AlertUI
++import ChatPresentationInterfaceState
++import Display
++import PresentationDataUtils
++import TelegramCore
++import TelegramPresentationData
++
++extension ChatControllerImpl {
++    // False means pending: a sticker pack or search panel must not be discarded on Cancel.
++    @discardableResult
++    func xgramConfirmMedia(_ kind: XGramMediaKind, send: @escaping () -> Void) -> Bool {
++        guard XGramExperiments.enabled(kind.option) else {
++            send()
++            return true
++        }
++        guard self.xgramPendingMediaConfirmation == nil else { return false }
++        let peer = self.chatLocation.peerId
++        let thread = self.chatLocation.threadId
++        let once = XGramMediaOnce { [weak self] in
++            guard let self, XGramExperiments.enabled(kind.option),
++                  self.chatLocation.peerId == peer, self.chatLocation.threadId == thread,
++                  canSendMessagesToChat(self.presentationInterfaceState) else {
++                return
++            }
++            send()
++        }
++        let russian = self.xgramMessageActionsUseRussian
++        let alert = textAlertController(context: self.context, updatedPresentationData: self.updatedPresentationData, title: nil, text: kind.prompt(russian: russian), actions: [
++            TextAlertAction(type: .genericAction, title: self.presentationData.strings.Common_Cancel, action: { once.cancel() }),
++            TextAlertAction(type: .defaultAction, title: russian ? "Отправить" : "Send", action: { once.run() })
++        ])
++        self.xgramPendingMediaConfirmation = alert
++        self.present(alert, in: .window(.root))
++        return false
++    }
++
++    func xgramConfirmPaidMedia(_ kind: XGramMediaKind, completion: @escaping (Bool) -> Void) -> Bool {
++        return self.xgramConfirmMedia(kind) { [weak self] in
++            guard let self else { return }
++            self.presentPaidMessageAlertIfNeeded(completion: completion)
++        }
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
@@ -33054,6 +33326,54 @@ index 0000000000000000000000000000000000000000..545b6436a0bda2007f488a6e7163aa46
 +        }))]
 +    }
 +}
+diff --git a/submodules/TelegramUI/Sources/Chat/XGramMediaConfirmation.swift b/submodules/TelegramUI/Sources/Chat/XGramMediaConfirmation.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..be22cc7c63dffe449927e4659d8c102e925b5d68
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/XGramMediaConfirmation.swift
+@@ -0,0 +1,42 @@
++enum XGramMediaKind: String, CaseIterable {
++    case sticker, gif, voice, round
++
++    var option: String { "A10." + self.rawValue }
++
++    init?(inlineType: String) {
++        switch inlineType {
++        case "gif": self = .gif
++        case "sticker": self = .sticker
++        case "voice": self = .voice
++        default: return nil
++        }
++    }
++
++    func prompt(russian: Bool) -> String {
++        switch self {
++        case .sticker: return russian ? "Отправить стикер?" : "Send this sticker?"
++        case .gif: return russian ? "Отправить GIF?" : "Send this GIF?"
++        case .voice: return russian ? "Отправить голосовое сообщение?" : "Send this voice message?"
++        case .round: return russian ? "Отправить кружочек?" : "Send this video message?"
++        }
++    }
++}
++
++/// Main-thread callback. Consume before invoking, including reentrant button and preview updates.
++final class XGramMediaOnce {
++    private var action: (() -> Void)?
++
++    init(_ action: @escaping () -> Void) {
++        self.action = action
++    }
++
++    func run() {
++        let action = self.action
++        self.action = nil
++        action?()
++    }
++
++    func cancel() {
++        self.action = nil
++    }
++}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift b/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..8badf5fb185a2d52238335b42e3cbda5e196e8e5
@@ -33630,7 +33950,7 @@ index 0000000000000000000000000000000000000000..fb2fe70283cd15b69a6903c059ea62de
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
-index 51ea8df48173b5d055124954a6daafd2b450f026..9899714a3861a9f1d7deba13c3ead9daa18a705f 100644
+index 51ea8df48173b5d055124954a6daafd2b450f026..467d49b01867e56e6728dd43b3028ce0837284b4 100644
 --- a/submodules/TelegramUI/Sources/ChatController.swift
 +++ b/submodules/TelegramUI/Sources/ChatController.swift
 @@ -293,6 +293,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
@@ -33641,7 +33961,14 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..9899714a3861a9f1d7deba13c3ead9da
  
      let wallpaperReady = Promise<Bool>()
      let presentationReady = Promise<Bool>()
-@@ -370,6 +371,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -364,12 +365,14 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+     weak var failedPaidMessageTopUpController: ViewController?
+     let sentPeerMediaMessageEventsDisposable = MetaDisposable()
+     weak var currentFailedMessagesAlertController: ViewController?
++    weak var xgramPendingMediaConfirmation: ViewController?
+     let messageActionCallbackDisposable = MetaDisposable()
+     let messageActionUrlAuthDisposable = MetaDisposable()
+     let editMessageDisposable = MetaDisposable()
      let editMessageErrorsDisposable = MetaDisposable()
      let enqueueMediaMessageDisposable = MetaDisposable()
      var resolvePeerByNameDisposable: MetaDisposable?
@@ -33649,7 +33976,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..9899714a3861a9f1d7deba13c3ead9da
      var shareStatusDisposable: MetaDisposable?
      var clearCacheDisposable: MetaDisposable?
      var bankCardDisposable: MetaDisposable?
-@@ -2000,6 +2002,23 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -2000,6 +2003,23 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
              if Namespaces.Message.allEphemeral.contains(message.id.namespace) {
                  return
              }
@@ -33673,7 +34000,7 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..9899714a3861a9f1d7deba13c3ead9da
              if case .default = reaction, strongSelf.chatLocation.peerId == strongSelf.context.account.peerId {
                  return
              }
-@@ -2483,7 +2502,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -2483,7 +2503,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                  }
              }
  
@@ -33682,7 +34009,16 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..9899714a3861a9f1d7deba13c3ead9da
              let pinchController = makePinchController(sourceNode: sourceNode, disableScreenshots: isSecret, getContentAreaInScreenSpace: {
                  guard let strongSelf = self else {
                      return CGRect()
-@@ -2631,7 +2650,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -2622,7 +2642,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+                 shouldAnimateMessageTransition = true
+             }
+             
+-            strongSelf.presentPaidMessageAlertIfNeeded(completion: { [weak strongSelf] postpone in
++            return strongSelf.xgramConfirmPaidMedia(.sticker, completion: { [weak strongSelf] postpone in
+                 guard let strongSelf else {
+                     return
+                 }
+@@ -2631,7 +2651,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                      guard let strongSelf = self else {
                          return
                      }
@@ -33691,6 +34027,23 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..9899714a3861a9f1d7deba13c3ead9da
                          if let sourceNode = sourceView?.asyncdisplaykit_node as? ChatMediaInputStickerGridItemNode {
                              strongSelf.chatDisplayNode.messageTransitionNode.add(correlationId: correlationId, source: .stickerMediaInput(input: .inputPanel(itemNode: sourceNode), replyPanel: replyPanel), initiated: {
                                  guard let strongSelf = self else {
+@@ -2825,7 +2845,6 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+                     }
+                 }
+             })
+-            return true
+         }, sendEmoji: { [weak self] text, attribute, immediately in
+             if let strongSelf = self {
+                 if immediately {
+@@ -2878,7 +2897,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+                     }
+                 }
+                 
+-                strongSelf.presentPaidMessageAlertIfNeeded(completion: { [weak self] postpone in
++                return strongSelf.xgramConfirmPaidMedia(.gif, completion: { [weak self] postpone in
+                     guard let strongSelf = self else {
+                         return
+                     }
 @@ -6049,6 +6068,24 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          controllerInteraction.enableFullTranslucency = context.sharedContext.energyUsageSettings.fullTranslucency
          
@@ -33880,16 +34233,27 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..9899714a3861a9f1d7deba13c3ead9da
                  let replyMessageSubject = replyToSubject ?? strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject
                  
                  var targetThreadId: Int64?
-@@ -9557,7 +9689,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9557,7 +9689,18 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }))
      }
  
 -    func enqueueChatContextResult(_ results: ChatContextResultCollection, _ result: ChatContextResult, hideVia: Bool = false, closeMediaInput: Bool = false, silentPosting: Bool = false, scheduleTime: Int32? = nil, resetTextInputState: Bool = true, postpone: Bool = false) {
 +    func enqueueChatContextResult(_ results: ChatContextResultCollection, _ result: ChatContextResult, hideVia: Bool = false, closeMediaInput: Bool = false, silentPosting: Bool? = nil, scheduleTime: Int32? = nil, resetTextInputState: Bool = true, postpone: Bool = false) {
++        let kind: XGramMediaKind? = closeMediaInput ? .gif : XGramMediaKind(inlineType: result.type)
++        if let kind, XGramExperiments.enabled(kind.option) {
++            self.xgramConfirmMedia(kind) { [weak self] in
++                self?.enqueueConfirmedChatContextResult(results, result, hideVia: hideVia, silentPosting: silentPosting, scheduleTime: scheduleTime, resetTextInputState: resetTextInputState, postpone: postpone)
++            }
++        } else {
++            self.enqueueConfirmedChatContextResult(results, result, hideVia: hideVia, silentPosting: silentPosting, scheduleTime: scheduleTime, resetTextInputState: resetTextInputState, postpone: postpone)
++        }
++    }
++
++    private func enqueueConfirmedChatContextResult(_ results: ChatContextResultCollection, _ result: ChatContextResult, hideVia: Bool, silentPosting: Bool?, scheduleTime: Int32?, resetTextInputState: Bool, postpone: Bool) {
          if !canSendMessagesToChat(self.presentationInterfaceState) {
              return
          }
-@@ -9608,13 +9740,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+@@ -9608,13 +9751,13 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
          }
          
          if let scheduleTime {
