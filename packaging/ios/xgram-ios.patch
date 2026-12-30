@@ -9580,10 +9580,10 @@ index 0000000000000000000000000000000000000000..90765a1f71c3ec05b86e4d19100f0964
 +        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
 diff --git a/build-system/xgram/test_history_load.py b/build-system/xgram/test_history_load.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b17b91c10a9ae2eec079fa53730658abe6a3fc7a
+index 0000000000000000000000000000000000000000..dcf5fbe53088dca967d26229ef3a537a3bdbacd6
 --- /dev/null
 +++ b/build-system/xgram/test_history_load.py
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,197 @@
 +"""Run production filter code with inert identifiers and a disposable preferences suite."""
 +from pathlib import Path
 +import platform
@@ -9687,7 +9687,11 @@ index 0000000000000000000000000000000000000000..b17b91c10a9ae2eec079fa53730658ab
 +        hits += values.filter(check).count
 +        samples.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
 +    }
-+    precondition(hits >= 3900 && hits <= 4000 && warmup >= 190)
++    if name == "48" {
++        precondition(hits >= 3900 && hits <= 4000 && warmup >= 190)
++    } else {
++        precondition(hits == 4000 && warmup == 200)
++    }
 +    print("XGRAM_HISTORY", name, "20x1000", "hits", hits, "median_ms", samples.sorted()[10], "peak_warm_bytes", before, "peak_end_bytes", rss())
 +}
 +bench("48", baseline.matches)
@@ -24680,10 +24684,10 @@ index 0000000000000000000000000000000000000000..68419697a81b413af7d244e9dda6eb5d
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..2ab13bee1b6d53fe14f8126b8d429b5618c4a1b5
+index 0000000000000000000000000000000000000000..bddd1dbd7e76f40b420ae6f3bf95e569ad78159f
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,268 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -24694,6 +24698,7 @@ index 0000000000000000000000000000000000000000..2ab13bee1b6d53fe14f8126b8d429b56
 +    }
 +
 +    private let expression: NSRegularExpression
++    private let fixedString: String?
 +
 +    public init(pattern: String, ignoreCase: Bool = false) throws {
 +        guard !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -24701,6 +24706,9 @@ index 0000000000000000000000000000000000000000..2ab13bee1b6d53fe14f8126b8d429b56
 +            throw ValidationError.invalidLength
 +        }
 +        self.expression = try NSRegularExpression(pattern: pattern, options: ignoreCase ? [.caseInsensitive] : [])
++        // Exact, case-sensitive strings have no backtracking. They need no regex
++        // progress callback that could expire while a worker is descheduled.
++        self.fixedString = !ignoreCase && NSRegularExpression.escapedPattern(for: pattern) == pattern ? pattern : nil
 +    }
 +
 +    public func matches(_ text: String) -> Bool {
@@ -24709,13 +24717,16 @@ index 0000000000000000000000000000000000000000..2ab13bee1b6d53fe14f8126b8d429b56
 +
 +    fileprivate func evaluate(_ text: String, deadline: TimeInterval) -> Bool? {
 +        guard !text.isEmpty else { return false }
-+        guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
 +        let length = min(text.utf16.count, 4096)
 +        var range = NSRange(location: 0, length: length)
 +        if length == 4096 {
 +            let code = (text as NSString).character(at: length - 1)
 +            if (0xd800...0xdbff).contains(code) { range.length -= 1 }
 +        }
++        if let fixedString {
++            return (text as NSString).range(of: fixedString, options: .literal, range: range).location != NSNotFound
++        }
++        guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
 +        var timedOut = false
 +        var matches = false
 +        self.expression.enumerateMatches(in: text, options: [.reportProgress], range: range) { result, _, stop in
