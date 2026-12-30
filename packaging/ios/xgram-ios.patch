@@ -9109,10 +9109,10 @@ index 0000000000000000000000000000000000000000..ad9e4e2a8e4f0941d0b4c419e13f345b
 +            subprocess.run([exe], cwd=ROOT, timeout=30, check=True)
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b2eeb447a775ab7a78077d975386d627f0fc53f4
+index 0000000000000000000000000000000000000000..0c4e857824dd80251d79f8d7af300eefad74e197
 --- /dev/null
 +++ b/build-system/xgram/test_lab_privacy.py
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,176 @@
 +from pathlib import Path
 +import shutil
 +import subprocess
@@ -9275,6 +9275,20 @@ index 0000000000000000000000000000000000000000..b2eeb447a775ab7a78077d975386d627
 +        guard = fetch.index("guard !XGramBackgroundRequests.paused", local)
 +        self.assertLess(local, guard)
 +        self.assertLess(guard, fetch.index("mediaBox.fetchResource"))
++
++
++class ResetSettings(unittest.TestCase):
++    def test_explicit_scope_and_confirmation(self):
++        ui = source(SETTINGS / "XGramSettingsResetController.swift")
++        reset = source(CORE / "Settings/XGramSettingsReset.swift")
++        self.assertIn('XGramExperiments.enabled("A23")', ui)
++        self.assertLess(ui.index(".destructiveAction"), ui.index("xgramResetPreferences("))
++        for forbidden in ["removePersistentDomain", "clearXGramMessageArchive", "SecItemDelete", "logout", "removePeerChats", "resetStandardUserDefaults"]:
++            self.assertNotIn(forbidden, reset + ui)
++        for key in ["hideAllChats", "cryptoQuoteCoin", "lockBackground", "menuReactions", "monospaceFontFamily", "showPeerIdsInProfiles"]:
++            self.assertIn(key, reset)
++        self.assertIn("XGramExperiments.changed", ui)
++        self.assertIn("copyExceptions", source(CORE / "Settings/XGramGhostModeSettings.swift"))
 diff --git a/build-system/xgram/test_lab_rendering.py b/build-system/xgram/test_lab_rendering.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..a48b835b9aa5dd3a1fb4a1d49027a19975c741e0
@@ -17289,10 +17303,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..45767d25c3fd6f7c4ac6a0566c93c26899dddd12
+index 0000000000000000000000000000000000000000..2204537ee448370ac3b474cfafd0caafed33484f
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,85 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -17374,6 +17388,7 @@ index 0000000000000000000000000000000000000000..45767d25c3fd6f7c4ac6a0566c93c268
 +        ]),
 +        ("Инструменты", "Tools", [
 +            .init("A22", "Отключить фоновые запросы курсов и догрузку архива", "Stop background quotes and archive downloads"),
++            .init("A23", "Разрешить сброс настроек XGram", "Allow resetting XGram settings"),
 +        ])
 +    ]
 +}
@@ -18068,10 +18083,10 @@ index 0000000000000000000000000000000000000000..d907ab2311f655591f826695e07ca0ba
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b39fa5e012f289fbeaeb2c4e922bc4bde1884722
+index 0000000000000000000000000000000000000000..24ed3537706433625ed214fb7c91bf9a28d9eb24
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,823 @@
+@@ -0,0 +1,833 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -18119,6 +18134,7 @@ index 0000000000000000000000000000000000000000..b39fa5e012f289fbeaeb2c4e922bc4bd
 +    case endSearch
 +    case flag(String)
 +    case lab
++    case resetXGram
 +    case quickSlot(Int)
 +    case choose(String, String, [Int], [String], Int)
 +    case chooseValue(Int)
@@ -18369,6 +18385,8 @@ index 0000000000000000000000000000000000000000..b39fa5e012f289fbeaeb2c4e922bc4bd
 +                }
 +                switch option.key {
 +                case "A21.button": addChoice(russian ? "Действие в каналах" : "Channel action", "A21.mode", [0, 1, 2], russian ? ["Уведомления", "Обсуждение", "Скрыть"] : ["Notifications", "Discussion", "Hide"], 0)
++                case "A23":
++                    lab.append(XGramSettingsEntry(section: id, stableId: key + 1, title: russian ? "Сбросить настройки XGram…" : "Reset XGram settings…", content: .disclosure(label: nil), command: .resetXGram))
 +                default: break // XGram choices
 +                }
 +            }
@@ -18488,6 +18506,13 @@ index 0000000000000000000000000000000000000000..b39fa5e012f289fbeaeb2c4e922bc4bd
 +        case let .subtool(name):
 +            controller.view.endEditing(true)
 +            controller.push(xgramToolsSettingsController(context: context, focus: name))
++        case .resetXGram:
++            guard XGramExperiments.enabled("A23") else { return }
++            xgramConfirmSettingsReset(context: context, completed: { [weak controller] in
++                searchText = ""
++                refresh()
++                controller?.dismiss()
++            })
 +        case let .choose(title, key, values, labels, fallback):
 +            controller.push(xgramValueController(context: context, title: title, key: key, values: values, labels: labels, fallback: fallback, refresh: refresh))
 +        case .chooseValue:
@@ -18894,6 +18919,53 @@ index 0000000000000000000000000000000000000000..b39fa5e012f289fbeaeb2c4e922bc4bd
 +    let controller = ItemListController(context: context, state: state)
 +    close = { [weak controller] in controller?.dismiss() }
 +    return controller
++}
+diff --git a/submodules/SettingsUI/Sources/XGramSettingsResetController.swift b/submodules/SettingsUI/Sources/XGramSettingsResetController.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..467aeec4125cd45fe86a305805cf600a0e2b3c38
+--- /dev/null
++++ b/submodules/SettingsUI/Sources/XGramSettingsResetController.swift
+@@ -0,0 +1,41 @@
++import AccountContext
++import AlertUI
++import Display
++import Foundation
++import PresentationDataUtils
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import TelegramUIPreferences
++
++func xgramConfirmSettingsReset(context: AccountContext, completed: @escaping () -> Void) {
++    guard XGramExperiments.enabled("A23") else { return }
++    let strings = context.sharedContext.currentPresentationData.with { $0.strings }
++    let ru = strings.baseLanguageCode.hasPrefix("ru")
++    let title = ru ? "Сбросить настройки XGram?" : "Reset XGram Settings?"
++    let notice = ru
++        ? "Сбросятся общие параметры устройства, включая эксперименты и режим стримера, и настройки этого аккаунта, включая режим призрака. Telegram снова сможет отправлять отметки. Переписки, архивы, журналы, шаблоны, правила и исключения сохранятся. Вы останетесь в аккаунтах."
++        : "This resets device options, including experiments and Streamer Mode, and this account’s settings, including Ghost Mode. Telegram may send receipts again. Chats, archives, journals, templates, rules and exceptions will be kept. You will stay signed in."
++    let confirm = TextAlertAction(type: .destructiveAction, title: ru ? "Сбросить настройки" : "Reset Settings", action: {
++        guard XGramExperiments.enabled("A23") else { return }
++        let _ = (context.account.xgramResetPreferences()
++        |> deliverOnMainQueue).startStandalone(next: { applied in
++            guard applied else { return }
++            let flags = XGramLabOption.groups.flatMap { $0.2.map { $0.key } }
++            // Update live signals before removing the persisted values.
++            XGramAppearancePreferences.streamerMode = false
++            XGramAppearancePreferences.hideSimilarChannelSuggestions = false
++            XGramAppearancePreferences.hideSimilarChannelsTab = false
++            XGramAppearancePreferences.hideChatFolderBadges = false
++            XGramSettingsReset.apply(defaults: .standard, accountId: context.account.id.int64, featureKeys: flags)
++            XGramAppearancePreferences.updateFolderLayout()
++            NotificationCenter.default.post(name: XGramExperiments.changed, object: "master")
++            NotificationCenter.default.post(name: Notification.Name("XGram.CryptoPreferencesDidChange"), object: nil)
++            completed()
++        })
++    })
++    let alert = textAlertController(context: context, title: title, text: notice, actions: [
++        TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {}), confirm
++    ], actionLayout: .vertical)
++    context.sharedContext.mainWindow?.present(alert, on: .root)
 +}
 diff --git a/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift b/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift
 index 7afc4185b67efb30d41ef8af83eb9a14e7978b69..8ced1334a6982efc4324e20ade3ceef480f9a254 100644
@@ -19642,10 +19714,10 @@ index 0000000000000000000000000000000000000000..be7bf763ee31d6955324cc6cef6431cd
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift b/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9f34efe288a69f5934c738078e0a37b8c5ec370d
+index 0000000000000000000000000000000000000000..82bd1d28d946834a0e49acc8a9b676f506cef39b
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,317 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -19912,6 +19984,25 @@ index 0000000000000000000000000000000000000000..9f34efe288a69f5934c738078e0a37b8
 +}
 +
 +public extension Account {
++    /// Drop this account's membership without altering any other member's
++    /// profile. Keep per-chat exceptions and the entire archive payload.
++    func xgramResetPreferences() -> Signal<Bool, NoError> {
++        return self.postbox.transaction { transaction in
++            guard XGramExperiments.enabled("A23") else { return false }
++            transaction.updatePreferencesEntry(key: xgramGhostModeSettingsKey, { current in
++                var defaults = XGramGhostModeSettings()
++                if let original = current?.get(XGramGhostModeSettings.self) {
++                    defaults.copyExceptions(from: original)
++                } else if current != nil {
++                    return current
++                }
++                return PreferencesEntry(defaults)
++            })
++            updateXGramMessageArchiveSettings(transaction: transaction) { $0 = XGramMessageArchiveSettings() }
++            return true
++        }
++    }
++
 +    func xgramUseSharedGhostProfile(_ useShared: Bool) -> Signal<Void, NoError> {
 +        return self.postbox.transaction { transaction in
 +            guard XGramExperiments.enabled("B09") else { return }
@@ -21993,6 +22084,54 @@ index 0000000000000000000000000000000000000000..48710834bff766c4bf857a62ad25e1c4
 +
 +    public static func shouldSendQuietly(settings: XGramGhostModeSettings, accountId: AccountRecordId) -> Bool {
 +        return self.quietMode(settings: settings, accountId: accountId).applies(isGhostModeEnabled: settings.isEnabled)
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramSettingsReset.swift b/submodules/TelegramCore/Sources/Settings/XGramSettingsReset.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..615f63cc4116248598946067caa585ff38a3d4e4
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramSettingsReset.swift
+@@ -0,0 +1,42 @@
++import Foundation
++
++/// Reset only known UI settings and this account's enable switches. In particular
++/// no prefix wipe: filter expressions, watch lists, shared profiles and templates
++/// are user data, and new keys may belong to another account.
++public enum XGramSettingsReset {
++    private static let options = [
++        "hideAllChats", "compactFolderNames", "rememberFolder", "oneLineChat", "disableDeleteSwipe",
++        "disableRightSwipe", "disableLeftSwipe", "disableNextChannel", "disableNextTopic", "hubSearchMessages",
++        "disableDust", "hidePhoneInSettings", "disableStoryCameraSwipe", "builtInVoiceMic", "confirmStories",
++        "confirmCalls", "rearVideoCamera", "pauseGalleryCamera", "lockBackground", "hideGalleryCamera",
++        "outgoingDoubleTap", "quickTranslate", "disablePaperclipTools", "hideMessageTools", "hidePrivateReply",
++        "hideMessageDetails", "hideMessageScreenshot", "hideRepeatMessage", "hideRecordButton", "hideSendAs",
++        "menuReply", "menuCopy", "menuPin", "menuEdit", "menuForward", "menuSelect", "menuSave", "menuTranslate",
++        "menuReactions", "menuSaveMedia", "menuSpeak", "forceContactsTab", "hideContactsTab", "hideCallsTab",
++        "hideNewsTab", "hideChannelReactions", "hideGroupReactions", "hidePrivateChatReactions", "hideQuickShare",
++        "hidePhotoWallpapers", "removeMessageTails", "monospaceFontFamily", "showPeerIdsInProfiles",
++        "cryptoQuoteCoin", "cryptoQuoteStyle", "cryptoQuotesEnabled", "hideHubQuote", "hideAccountHub",
++        "hideSimilarChannelSuggestions", "hideSimilarChannelsTab", "hideChatFolderBadges", "hideStoryStrip",
++        "showMessageSeconds", "streamerMode", "localPremium", "hideSponsoredMessages", "hideDefaultGreetingStickers"
++    ]
++    private static let parameters = [
++        "master", "A01", "order", "A20.recent", "A21.admin", "A21.button", "A21.mode", "B08.blocked",
++        "B12.bot", "B13.space", "B13.radius", "B13.sticker", "B13.round", "B13.quote", "B13.forwards",
++        "B14.deleted", "B14.edited", "B14.alpha", "B15.avatar", "B15.forum", "B15.premium", "B15.all", "B17.mode"
++    ]
++
++    public static func apply(defaults: UserDefaults, accountId: Int64, featureKeys: [String] = []) {
++        for option in self.options { defaults.removeObject(forKey: "XGram." + option) }
++        for option in self.parameters + featureKeys { defaults.removeObject(forKey: "XGram.test." + option) }
++        defaults.removeObject(forKey: "XGram.sendQuietByDefault.\(accountId)")
++        defaults.removeObject(forKey: "XGram.folder.\(accountId)")
++        let prefix = "XGram.messageFilter.\(accountId)."
++        defaults.removeObject(forKey: prefix + "enabled")
++        let peerPrefix = prefix + "peer."
++        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(peerPrefix) && key.hasSuffix(".enabled") {
++            if Int64(key.dropFirst(peerPrefix.count).dropLast(".enabled".count)) != nil {
++                defaults.removeObject(forKey: key)
++            }
++        }
 +    }
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramStickerHistory.swift b/submodules/TelegramCore/Sources/Settings/XGramStickerHistory.swift
@@ -24604,6 +24743,38 @@ index 0000000000000000000000000000000000000000..d82da3452adb694cffb9886ba17c49c3
 +            XCTAssertTrue(xgramApplyReadThrough(transaction: transaction, stateManager: self.stateManager, id: id, enabled: true))
 +        }
 +        XCTAssertEqual(self.fixture.combinedReadState(peer)?.count, 1)
++    }
++}
+diff --git a/submodules/TelegramCore/Tests/StateSync/XGramSettingsResetTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramSettingsResetTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..5282da40aeebb60d0acbb94680f62186252dc24c
+--- /dev/null
++++ b/submodules/TelegramCore/Tests/StateSync/XGramSettingsResetTests.swift
+@@ -0,0 +1,26 @@
++import Foundation
++import XCTest
++@testable import TelegramCore
++
++final class XGramSettingsResetTests: XCTestCase {
++    func testResetLeavesContentOtherAccountsAndUnknownKeysUntouched() throws {
++        let suite = UUID().uuidString
++        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
++        defer { store.removePersistentDomain(forName: suite) }
++        let keep = [
++            "Telegram.session", "XGram.test.data", "XGram.test.ghost.options",
++            "XGram.archive", "XGram.template", "XGram.messageFilter.8.pattern",
++            "XGram.messageFilter.8.peer.12.pattern", "XGram.messageFilter.18.enabled",
++            "XGram.messageFilter.18.peer.12.enabled", "XGram.sendQuietByDefault.18"
++        ]
++        let remove = [
++            "XGram.cryptoQuoteCoin", "XGram.test.master", "XGram.test.A01", "XGram.test.B12.bot",
++            "XGram.messageFilter.8.enabled", "XGram.messageFilter.8.peer.12.enabled",
++            "XGram.sendQuietByDefault.8", "XGram.folder.8"
++        ]
++        for key in keep + remove { store.set("sample", forKey: key) }
++        XGramSettingsReset.apply(defaults: store, accountId: 8)
++        for key in keep { XCTAssertEqual(store.string(forKey: key), "sample", key) }
++        for key in remove { XCTAssertNil(store.object(forKey: key), key) }
 +    }
 +}
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramSharedProfileTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramSharedProfileTests.swift
