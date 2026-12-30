@@ -8252,6 +8252,26 @@ index 0000000000000000000000000000000000000000..e948de83331792146ab33bfacf912063
 +            binary = Path(work) / 'lab'
 +            subprocess.run(['swiftc', str(CORE / 'XGramExperiments.swift'), str(runner), '-o', str(binary)], check=True)
 +            subprocess.run([str(binary)], check=True)
+diff --git a/build-system/xgram/test_lab_b02.py b/build-system/xgram/test_lab_b02.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ba26657a597591c72fa98c8c4ee1fef3d707a05
+--- /dev/null
++++ b/build-system/xgram/test_lab_b02.py
+@@ -0,0 +1,14 @@
++from pathlib import Path
++import unittest
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++class Wiring(unittest.TestCase):
++    def test_b02_entry_points(self):
++        content = (ROOT / "submodules/ChatListUI/Sources/XGramAccountHub.swift").read_text(encoding='utf-8')
++        self.assertIn("self.previewSource.shouldBegin", content)
++        self.assertIn("XGramExperiments.enabled(\"B02\")", content)
++        content = (ROOT / "submodules/ChatListUI/Sources/Node/ChatListItem.swift").read_text(encoding='utf-8')
++        self.assertIn("avatarContainerNode.view.convert(location", content)
++        self.assertIn("XGramExperiments.enabled(\"B02\")", content)
 diff --git a/build-system/xgram/test_profile_metadata.py b/build-system/xgram/test_profile_metadata.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..9c37a586f65fee6108f2fda8d98fb6b9d6804a82
@@ -9301,10 +9321,33 @@ index 5f8dc87126a9dd905f0f63dd4325875fa573800c..87ca246d31e77ac3b6da5096fee68420
              
              let items = (0 ..< 2).map { _ -> ChatListItem in
 diff --git a/submodules/ChatListUI/Sources/Node/ChatListItem.swift b/submodules/ChatListUI/Sources/Node/ChatListItem.swift
-index fda06c0cf362cda89da209587540aed9b5c87523..bd4a46082566517e3550c5cd0b7f00030bfef9b3 100644
+index fda06c0cf362cda89da209587540aed9b5c87523..0efa8178dc800fd7c00129207d2f346bdf3c4b43 100644
 --- a/submodules/ChatListUI/Sources/Node/ChatListItem.swift
 +++ b/submodules/ChatListUI/Sources/Node/ChatListItem.swift
-@@ -4221,7 +4221,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
+@@ -2046,6 +2046,13 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
+                 return false
+             }
+             
++            if item.editing {
++                guard XGramExperiments.enabled("B02"), case .peer = item.content else { return false }
++                let locationInAvatar = strongSelf.avatarContainerNode.view.convert(location, from: strongSelf.contextContainer.view)
++                guard strongSelf.avatarContainerNode.bounds.contains(locationInAvatar) else { return false }
++                strongSelf.contextContainer.targetNodeForActivationProgress = strongSelf.avatarContainerNode
++                return true
++            }
+             strongSelf.contextContainer.additionalActivationProgressLayer = nil
+             if let inlineNavigationLocation = item.interaction.inlineNavigationLocation {
+                 if case let .peer(peerId) = inlineNavigationLocation.location {
+@@ -2407,7 +2414,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
+             }
+         }
+         
+-        self.contextContainer.isGestureEnabled = enablePreview && !item.editing
++        self.contextContainer.isGestureEnabled = enablePreview && (!item.editing || XGramExperiments.enabled("B02"))
+     }
+     
+     override public func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, neighbors: ListViewItemNeighbors) {
+@@ -4221,7 +4228,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
              let textArguments = TextNodeLayoutArguments(
                  attributedString: tintedText.text,
                  backgroundColor: nil,
@@ -9313,7 +9356,7 @@ index fda06c0cf362cda89da209587540aed9b5c87523..bd4a46082566517e3550c5cd0b7f0003
                  truncationType: .end,
                  constrainedSize: CGSize(width: textMaxWidth, height: .greatestFiniteMagnitude),
                  alignment: .natural,
-@@ -4441,6 +4441,16 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
+@@ -4441,6 +4448,16 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
                      peerLeftRevealOptions = []
              }
              
@@ -9373,10 +9416,10 @@ index ab60a3b2be1443a836aa864ec0ac8539e939a530..82f759bf415ddd21b53fe7611cdd91cc
      // The rows' unread counters are on screen while the list is in a window: a screen pushed over it, another tab or a
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..35917111860f5f7124046fbe8d9b04eb7c4b5af5
+index 0000000000000000000000000000000000000000..376f68b18e478751d5527736b534dc2486db48b5
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1350 @@
+@@ -0,0 +1,1356 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -9514,8 +9557,14 @@ index 0000000000000000000000000000000000000000..35917111860f5f7124046fbe8d9b04eb
 +        super.init(style: style, reuseIdentifier: reuseIdentifier)
 +        self.selectionStyle = .none
 +        self.contentView.addSubview(self.previewSource.view)
++        self.previewSource.shouldBegin = { [weak self] point in
++            guard let self, let node = self.node else { return false }
++            if self.item?.editing != true { return true }
++            let avatar = node.avatarContainerNode.view
++            return XGramExperiments.enabled("B02") && avatar.bounds.contains(avatar.convert(point, from: self.previewSource.view))
++        }
 +        self.previewSource.activated = { [weak self] gesture, _ in
-+            guard let self, let key = self.key, let preview = self.preview, self.item?.editing == false else {
++            guard let self, let key = self.key, let preview = self.preview, self.item?.editing == false || XGramExperiments.enabled("B02") else {
 +                gesture.cancel()
 +                return
 +            }
@@ -9560,7 +9609,7 @@ index 0000000000000000000000000000000000000000..35917111860f5f7124046fbe8d9b04eb
 +            self.node = node
 +        }
 +        if self.key != key { self.previewSource.contextGesture?.cancel() }
-+        self.previewSource.isGestureEnabled = !item.editing
++        self.previewSource.isGestureEnabled = !item.editing || XGramExperiments.enabled("B02")
 +        self.key = key
 +        self.item = item
 +        self.nextIsPinned = nextIsPinned
@@ -10485,7 +10534,7 @@ index 0000000000000000000000000000000000000000..35917111860f5f7124046fbe8d9b04eb
 +    }
 +
 +    private func previewChat(_ key: XGramAccountHubChatKey, node: ASDisplayNode, gesture: ContextGesture) {
-+        guard !self.isSelecting, let owner = self.accounts[key.accountId], let row = self.rows[key],
++        guard !self.isSelecting || XGramExperiments.enabled("B02"), let owner = self.accounts[key.accountId], let row = self.rows[key],
 +              let peer = row.item.renderedPeer.peer, node.view.window != nil else {
 +            gesture.cancel()
 +            return
@@ -10502,8 +10551,8 @@ index 0000000000000000000000000000000000000000..35917111860f5f7124046fbe8d9b04eb
 +            if let action = media as? TelegramMediaAction, action.action == .peerJoined { return true }
 +            return false
 +        }) ?? false
-+        let items = chatContextMenuItems(context: owner, peerId: key.peerId, promoInfo: nil, source: .chatList(filter: nil), presenter: self, joined: joined, hub: actions)
-+        |> map { ContextController.Items(content: .list($0)) }
++        let items: Signal<ContextController.Items, NoError> = self.isSelecting ? .single(ContextController.Items(content: .list([]))) : (chatContextMenuItems(context: owner, peerId: key.peerId, promoInfo: nil, source: .chatList(filter: nil), presenter: self, joined: joined, hub: actions)
++        |> map { ContextController.Items(content: .list($0)) })
 +        let preview: ViewController
 +        var dismissPreview: ((Bool) -> (() -> Void))?
 +        if case let .channel(channel) = peer, channel.isForum {
@@ -14953,10 +15002,10 @@ index 0000000000000000000000000000000000000000..52d03889a33ddd060b9c6900932ac9f6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..deb43747f082d11f92bc44bfc0408ce404387aca
+index 0000000000000000000000000000000000000000..afcf7dcc40a622db5db802c14bbb75b212a1df23
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,35 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -14976,6 +15025,7 @@ index 0000000000000000000000000000000000000000..deb43747f082d11f92bc44bfc0408ce4
 +        ]),
 +        ("Профили и чаты", "Profiles and chats", [
 +            .init("B01", "Расширенные фильтры подарков", "Advanced gift filters", "коллекция модель фон символ nft collection model backdrop symbol"),
++            .init("B02", "Предпросмотр по аватару при выделении", "Hold avatar to preview during selection", "чаты хаб выбор hub chats"),
 +        ]),
 +        ("Сообщения", "Messages", [
 +        ]),
