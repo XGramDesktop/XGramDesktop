@@ -7494,10 +7494,10 @@ index 0000000000000000000000000000000000000000..877294171fd02e2d0710dfb72be2390c
 +}
 diff --git a/build-system/xgram/LabRoundChecks.swift b/build-system/xgram/LabRoundChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d2a2793ff09a0c1a6a88b12f6b9a5a76a376ae61
+index 0000000000000000000000000000000000000000..e1add1539afcacc56b7b8e9e39de3f99119a3bb4
 --- /dev/null
 +++ b/build-system/xgram/LabRoundChecks.swift
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,92 @@
 +import AVFoundation
 +import CoreGraphics
 +import Foundation
@@ -7576,6 +7576,7 @@ index 0000000000000000000000000000000000000000..d2a2793ff09a0c1a6a88b12f6b9a5a76
 +        crop.scale(to: 1.7)
 +        crop.pan(dx: -200, dy: 100)
 +        let output = folder.appendingPathComponent(UUID().uuidString + ".mp4")
++        precondition(source.includesAudio(slice: slice, mute: mute) == expectAudio)
 +        let session = try source.export(slice: slice, crop: crop, mute: mute, output: output)!
 +        await session.export()
 +        precondition(session.status == .completed)
@@ -9320,10 +9321,10 @@ index 0000000000000000000000000000000000000000..4db050a58774f6c6c071bc5521af2a28
 +            subprocess.run([executable], check=True, timeout=30)
 diff --git a/build-system/xgram/test_lab_media.py b/build-system/xgram/test_lab_media.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3c92e01d2da570cf5bef6edfa78d12aa573249b9
+index 0000000000000000000000000000000000000000..7daf70da9ba5fc3a9b6827045aeda9815383e53c
 --- /dev/null
 +++ b/build-system/xgram/test_lab_media.py
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,135 @@
 +from pathlib import Path
 +import platform
 +import subprocess
@@ -9345,6 +9346,7 @@ index 0000000000000000000000000000000000000000..3c92e01d2da570cf5bef6edfa78d12aa
 +        attachment = read(CHAT.parent / "ChatControllerOpenAttachmentMenu.swift")
 +        self.assertIn("xgramSingleAssetActions[.video]", attachment)
 +        self.assertIn("xgramOfferRoundVideo", attachment)
++        self.assertNotIn('enabled("A02")', attachment)
 +        entry = read(CHAT / "ChatControllerXGramRoundVideo.swift")
 +        self.assertIn("sendAsFile()", entry)
 +        self.assertIn("cancelled:", entry)
@@ -9354,6 +9356,9 @@ index 0000000000000000000000000000000000000000..3c92e01d2da570cf5bef6edfa78d12aa
 +                      "self.mute.isOn", ".instantRoundVideo", '"video/mp4"', "self.player.pause()"):
 +            self.assertIn(value, editor)
 +        self.assertNotIn(".Animated", editor)
++        self.assertIn("expectedAudio == !audio.isEmpty", editor)
++        self.assertIn("self.mediaTask?.cancel()", editor)
++        self.assertIn("cancelPendingSeeks()", editor)
 +        model = read(CHAT / "XGramRoundExport.swift")
 +        self.assertIn("try await asset.load(.hasProtectedContent)", model)
 +        self.assertIn("guard !protected, playable, exportable", model)
@@ -9371,12 +9376,21 @@ index 0000000000000000000000000000000000000000..3c92e01d2da570cf5bef6edfa78d12aa
 +                      "timer(for: item)", "adjustments(for: item)", "isEdited(uniqueId)", "xgramSingleAssetActions[asset.mediaType]"):
 +            self.assertIn(value, picker)
 +        self.assertIn("mediaPicker.xgramSingleAssetActions = strongSelf.xgramSingleAssetActions", picker)
++        self.assertIn("xgramPerformAction(for: identifier)", picker)
++        self.assertIn("current.id == id", picker)
++        self.assertIn("editing.price(for: item) == nil", picker)
++        self.assertIn("!editing.spoiler(for: item)", picker)
 +        entry = read(CHAT / "ChatControllerXGramLocalMedia.swift")
 +        for value in ("self.chatLocation == location", ".banSendInstantVideos", ".banSendStickers", "voiceMessagesAvailable",
 +                      "sendPaidMessageStars == nil", "state.slowmodeState == nil", "self.sendMessages(", "silentPostingOverride:"):
 +            self.assertIn(value, entry)
 +        base = read(CHAT / "XGramLocalMediaController.swift")
 +        self.assertIn("XGramExperiments.changed", base)
++        self.assertNotIn("kind.feature", base)
++        self.assertIn("self.staging?.cancel()", base)
++        self.assertIn("completedResourceData(id: id)", base)
++        self.assertIn("self.originalPrimary == primary", base)
++        self.assertIn("self.scheduleTimeout(180)", base)
 +        self.assertIn("cancelImageRequest", base)
 +        self.assertIn("cancelWork()", base)
 +        self.assertIn("XGramExperiments.enabled(self.confirmationKey)", base)
@@ -9384,11 +9398,13 @@ index 0000000000000000000000000000000000000000..3c92e01d2da570cf5bef6edfa78d12aa
 +    def test_a24_static_sticker_and_verified_pack(self):
 +        attachment = read(CHAT.parent / "ChatControllerOpenAttachmentMenu.swift")
 +        self.assertIn("xgramSingleAssetActions[.image]", attachment)
++        self.assertNotIn('enabled("A24")', attachment)
 +        sticker = read(CHAT / "XGramStickerController.swift")
 +        for value in ("WebP.convert(toWebP:", "XGramStickerPolicy.isValid", ".ImageSize(", ".Sticker(", '"image/webp"'):
 +            self.assertIn(value, sticker)
 +        pack = read(ROOT / "submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift")
-+        block = pack.split('if XGramExperiments.enabled("A24")')[1].split('if let (info, packItems')[0]
++        self.assertNotIn('enabled("A24")', pack)
++        block = pack.split('if self.currentStickerPacks.count <= 1,')[1].split('if let (info, packItems')[0]
 +        self.assertIn("info.flags.contains(.isCreator)", block)
 +        self.assertIn("UIPasteboard.general.string = packId", block)
 +        self.assertNotIn("accessHash", block)
@@ -15700,7 +15716,7 @@ index c791a193775090bd1314f95aeeb2546c7e3a3478..4988b093a1416538e265a67327da2f0d
              // Read when the item gets focus, after the view loads, so the caption panel opens in this position.
              editableItem.editingContext?.setCaptionAbove(true)
 diff --git a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift b/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
-index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..c189d6f19c56b8e5340f96804bdba1dda5de31cf 100644
+index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..467e6dbb651bf2522c8fb368a025add1f4819a8b 100644
 --- a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
 +++ b/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
 @@ -369,6 +369,9 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
@@ -15778,7 +15794,57 @@ index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..c189d6f19c56b8e5340f96804bdba1dd
                  var story = false
                  var qrCode = false
                  if let subject = self.controller?.subject {
-@@ -3753,6 +3761,7 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
+@@ -3365,6 +3373,25 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
+         })
+     }
+     
++    /// Re-evaluate the exact asset at tap time. Price, timer, caption, edits or
++    /// the selection can change while the More menu or a nested album is open.
++    private func xgramCurrentAction() -> (id: String, kind: PHAssetMediaType, action: SingleAssetAction)? {
++        guard !self.xgramSingleAssetActions.isEmpty, self.selectionCount == 1,
++              let selected = self.interaction?.selectionState?.selectedItems(), selected.count == 1,
++              let item = selected.first as? TGMediaAsset, let asset = item.backingAsset, let uniqueId = item.uniqueIdentifier,
++              let editing = self.interaction?.editingState, editing.timer(for: item) == nil,
++              editing.price(for: item) == nil, !editing.spoiler(for: item), !editing.isForcedCaption(),
++              editing.adjustments(for: item) == nil, (editing.caption(for: item)?.length ?? 0) == 0,
++              self.chatMediaEditorItemStore?.isEdited(uniqueId) != true,
++              let action = self.xgramSingleAssetActions[asset.mediaType]?(asset) else { return nil }
++        return (uniqueId, asset.mediaType, action)
++    }
++
++    private func xgramPerformAction(for id: String) {
++        guard let current = self.xgramCurrentAction(), current.id == id else { return }
++        current.action.perform()
++    }
++
+     fileprivate var selectionCount: Int32 = 0
+     fileprivate func updateSelectionState(count: Int32, transition: ContainedViewLayoutTransition = .animated(duration: 0.25, curve: .easeInOut)) {
+         self.selectionCount = count
+@@ -3546,8 +3573,22 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
+                     ), at: 0)
+                 }
+             }
++            if !hasLivePhoto, !self.hasSelectButton, let current = self.xgramCurrentAction() {
++                let ru = self.presentationData.strings.baseLanguageCode.hasPrefix("ru")
++                let title = current.kind == .video ? (ru ? "Кружочек" : "Round video") : (ru ? "Стикер" : "Sticker")
++                let leftEdge = max(72 + layout.safeInsets.left, self.selectedButtonNode.frame.maxX)
++                let needed = ceil((title as NSString).size(withAttributes: [.font: UIFont.boldSystemFont(ofSize: 17)]).width) + 108
++                if layout.size.width - layout.safeInsets.right - leftEdge >= needed {
++                    let identifier = current.id
++                    rightControlItems.insert(GlassControlGroupComponent.Item(
++                        id: AnyHashable("xgram-attachment-" + identifier),
++                        content: .text(title),
++                        action: { [weak self] in self?.xgramPerformAction(for: identifier) }
++                    ), at: 0)
++                }
++            }
+         }
+-        
++
+         if let buttons = self.buttons {
+             if buttons.view == nil {
+                 buttonTransition = .immediate
+@@ -3753,6 +3794,7 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
                  mediaPicker.legacyCompletion = strongSelf.legacyCompletion
                  mediaPicker.preparedCompletion = strongSelf.preparedCompletion
                  mediaPicker.customSelection = strongSelf.customSelection
@@ -15786,22 +15852,19 @@ index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..c189d6f19c56b8e5340f96804bdba1dd
                  mediaPicker.dismissAll = { [weak self] in
                      self?.dismiss(animated: true, completion: nil)
                  }
-@@ -3909,6 +3918,20 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
+@@ -3909,6 +3951,17 @@ public final class MediaPickerScreenImpl: ViewController, MediaPickerScreen, Att
                          return ContextController.Items(content: .list([]))
                      }
                      var items: [ContextMenuItem] = []
-+                    if !self.xgramSingleAssetActions.isEmpty, selectionCount == 1, price == nil, !hasSpoilers, !isCaptionAboveMediaAvailable,
-+                       let selected = self.interaction?.selectionState?.selectedItems(), selected.count == 1,
-+                       let item = selected.first as? TGMediaAsset, let asset = item.backingAsset, let uniqueId = item.uniqueIdentifier,
-+                       let editing = self.interaction?.editingState, editing.timer(for: item) == nil,
-+                       editing.adjustments(for: item) == nil, (editing.caption(for: item)?.length ?? 0) == 0,
-+                       self.chatMediaEditorItemStore?.isEdited(uniqueId) != true,
-+                       let action = self.xgramSingleAssetActions[asset.mediaType]?(asset) {
++                    if selectionCount == 1, price == nil, !hasSpoilers, !isCaptionAboveMediaAvailable,
++                       let current = self.xgramCurrentAction() {
++                        let action = current.action
++                        let identifier = current.id
 +                        items.append(.action(ContextMenuActionItem(text: action.title, icon: { theme in
 +                            return generateTintedImage(image: UIImage(systemName: action.icon), color: theme.contextMenu.primaryColor)
-+                        }, action: { _, dismiss in
++                        }, action: { [weak self] _, dismiss in
 +                            dismiss(.default)
-+                            action.perform()
++                            self?.xgramPerformAction(for: identifier)
 +                        })))
 +                    }
                      if !hasSpoilers && price == nil {
@@ -19978,15 +20041,15 @@ index 0000000000000000000000000000000000000000..467aeec4125cd45fe86a305805cf600a
 +    context.sharedContext.mainWindow?.present(alert, on: .root)
 +}
 diff --git a/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift b/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift
-index 7afc4185b67efb30d41ef8af83eb9a14e7978b69..8ced1334a6982efc4324e20ade3ceef480f9a254 100644
+index 7afc4185b67efb30d41ef8af83eb9a14e7978b69..b5588b9975562abeb1e1e39de00d814abed3bd5b 100644
 --- a/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift
 +++ b/submodules/StickerPackPreviewUI/Sources/StickerPackScreen.swift
-@@ -1172,6 +1172,24 @@ private final class StickerPackContainer: ASDisplayNode {
+@@ -1172,6 +1172,25 @@ private final class StickerPackContainer: ASDisplayNode {
              }
          })))
          
-+        if XGramExperiments.enabled("A24"), self.currentStickerPacks.count <= 1,
-+           let info = self.currentStickerPacks.first?.0 ?? self.currentStickerPack?.0 {
++        if self.currentStickerPacks.count <= 1,
++           let info = self.currentStickerPacks.first?.0 ?? self.currentStickerPack?.0, info.id.id > 0 {
 +            let code = strings.baseLanguageCode
 +            let russian = code == "ru" || code.hasPrefix("ru-")
 +            let packId = String(info.id.id)
@@ -19996,7 +20059,8 @@ index 7afc4185b67efb30d41ef8af83eb9a14e7978b69..8ced1334a6982efc4324e20ade3ceef4
 +                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Copy"), color: theme.contextMenu.primaryColor)
 +            }, action: { [weak self] _, dismiss in
 +                dismiss(.default)
-+                guard let self, XGramExperiments.enabled("A24") else { return }
++                guard let self, self.currentStickerPacks.count <= 1,
++                      (self.currentStickerPacks.first?.0 ?? self.currentStickerPack?.0)?.id == info.id else { return }
 +                UIPasteboard.general.string = packId
 +                let message = russian ? "ID набора скопирован" : "Pack ID copied"
 +                self.controller?.present(UndoOverlayController(presentationData: self.presentationData, content: .linkCopied(title: nil, text: message), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), in: .window(.root))
@@ -35150,7 +35214,7 @@ index 0000000000000000000000000000000000000000..2e2ce9f146b5f472074f26bb7911e2ca
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramLocalMedia.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramLocalMedia.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..53a953cb20c3fc169995cbc6e49222f429010851
+index 0000000000000000000000000000000000000000..33e0bc2fa89b2d9e0f6ed32b5e062b3024d7dcc1
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramLocalMedia.swift
 @@ -0,0 +1,75 @@
@@ -35165,7 +35229,6 @@ index 0000000000000000000000000000000000000000..53a953cb20c3fc169995cbc6e49222f4
 +enum XGramLocalMedia {
 +    case round, sticker
 +
-+    var feature: String { self == .round ? "A02" : "A24" }
 +    var confirmation: String { self == .round ? "A10.round" : "A10.sticker" }
 +
 +    func title(russian: Bool) -> String {
@@ -35181,7 +35244,7 @@ index 0000000000000000000000000000000000000000..53a953cb20c3fc169995cbc6e49222f4
 +    func xgramCanSendLocalMedia(_ kind: XGramLocalMedia, to location: ChatLocation) -> Bool {
 +        let state = self.presentationInterfaceState
 +        if case .pinnedMessages = state.subject { return false }
-+        guard XGramExperiments.enabled(kind.feature), self.chatLocation == location,
++        guard self.chatLocation == location,
 +              let peerId = location.peerId, peerId.namespace != Namespaces.Peer.SecretChat,
 +              !self.context.isFrozen, !state.isNotAccessible, !state.peerIsBlocked,
 +              !state.isPremiumRequiredForMessaging, state.sendPaidMessageStars == nil,
@@ -35204,8 +35267,9 @@ index 0000000000000000000000000000000000000000..53a953cb20c3fc169995cbc6e49222f4
 +        let kind = editor.kind
 +        guard self.xgramCanSendLocalMedia(kind, to: location) else { return }
 +        let reply = self.presentationInterfaceState.interfaceState.replyMessageSubject
-+        editor.submit = { [weak self] file, silent in
-+            guard let self, self.xgramCanSendLocalMedia(kind, to: location),
++        editor.submit = { [weak self, weak editor] file, silent in
++            guard let self, let editor, self.context === editor.context, self.navigationController != nil,
++                  self.xgramCanSendLocalMedia(kind, to: location),
 +                  self.presentationInterfaceState.interfaceState.replyMessageSubject == reply else {
 +                return false
 +            }
@@ -37888,13 +37952,14 @@ index 0000000000000000000000000000000000000000..fc35b2d41bc32454a2e576ae58e8d7fd
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramLocalMediaController.swift b/submodules/TelegramUI/Sources/Chat/XGramLocalMediaController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..1f5498eb1dfa0787f674a8e0bb05753da8ede5b6
+index 0000000000000000000000000000000000000000..a80621e93e17739973b2f3a26b5333300444a6d4
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramLocalMediaController.swift
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,299 @@
 +import AccountContext
 +import Foundation
 +import Photos
++import SwiftSignalKit
 +import TelegramCore
 +import TelegramPresentationData
 +import UIKit
@@ -37907,19 +37972,21 @@ index 0000000000000000000000000000000000000000..1f5498eb1dfa0787f674a8e0bb05753d
 +    var silent: Bool?
 +
 +    // Run on a worker. Only enqueue when the complete file is available in this account's media box.
-+    func store(context: AccountContext) -> TelegramMediaFile? {
++    func store(context: AccountContext, batch: XGramCopyBatch) -> TelegramMediaFile? {
 +        let resources = context.engine.resources
 +        let resource = LocalFileMediaResource(fileId: Int64.random(in: .min ... .max), size: Int64(self.data.count))
 +        let id = EngineMediaResource.Id(resource.id)
++        guard !self.data.isEmpty, batch.isOpen else { return nil }
 +        resources.storeResourceData(id: id, data: self.data, synchronous: true)
-+        guard !self.data.isEmpty, let path = resources.completedResourcePath(id: id),
-+              let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber,
-+              size.intValue == self.data.count else { return nil }
++        guard batch.register(id), resources.completedResourceData(id: id)?.availableSize == Int64(self.data.count) else { return nil }
 +
 +        var previews: [TelegramMediaImageRepresentation] = []
 +        if let preview = self.preview {
 +            let thumb = LocalFileMediaResource(fileId: Int64.random(in: .min ... .max))
-+            resources.storeResourceData(id: EngineMediaResource.Id(thumb.id), data: preview.data)
++            let previewId = EngineMediaResource.Id(thumb.id)
++            guard batch.isOpen else { return nil }
++            resources.storeResourceData(id: previewId, data: preview.data, synchronous: true)
++            guard batch.register(previewId), resources.completedResourceData(id: previewId)?.availableSize == Int64(preview.data.count) else { return nil }
 +            previews.append(TelegramMediaImageRepresentation(dimensions: preview.dimensions, resource: thumb, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false))
 +        }
 +        return TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.LocalFile, id: Int64.random(in: .min ... .max)), partialReference: nil, resource: resource, previewRepresentations: previews, videoThumbnails: [], immediateThumbnailData: nil, mimeType: self.mimeType, size: Int64(self.data.count), attributes: self.attributes, alternativeRepresentations: [])
@@ -37936,6 +38003,10 @@ index 0000000000000000000000000000000000000000..1f5498eb1dfa0787f674a8e0bb05753d
 +    private let scroll = UIScrollView()
 +    private let spinner = UIActivityIndicatorView(style: .large)
 +    private var settingsObserver: NSObjectProtocol?
++    private let accounts = MetaDisposable()
++    private var deadline: DispatchWorkItem?
++    private var staging: XGramCopyBatch?
++    private var originalPrimary: AccountRecordId?
 +    private var confirmationKey: String { self.kind.confirmation }
 +
 +    var submit: ((TelegramMediaFile, Bool?) -> Bool)?
@@ -37957,6 +38028,9 @@ index 0000000000000000000000000000000000000000..1f5498eb1dfa0787f674a8e0bb05753d
 +    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 +
 +    deinit {
++        self.deadline?.cancel()
++        self.staging?.cancel()
++        self.accounts.dispose()
 +        if let observer = self.settingsObserver { NotificationCenter.default.removeObserver(observer) }
 +        if let id = self.requestId { PHImageManager.default().cancelImageRequest(id) }
 +    }
@@ -37996,7 +38070,7 @@ index 0000000000000000000000000000000000000000..1f5498eb1dfa0787f674a8e0bb05753d
 +
 +        self.settingsObserver = NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: .main) { [weak self] notification in
 +            guard let self, !self.closed else { return }
-+            if !XGramExperiments.enabled(self.kind.feature) || notification.object as? String == self.confirmationKey {
++            if notification.object as? String == self.confirmationKey || notification.object == nil {
 +                self.finish(sent: false)
 +            }
 +        }
@@ -38005,25 +38079,61 @@ index 0000000000000000000000000000000000000000..1f5498eb1dfa0787f674a8e0bb05753d
 +    override func viewDidAppear(_ animated: Bool) {
 +        super.viewDidAppear(animated)
 +        self.navigationController?.presentationController?.delegate = self
-+        if self.generation == 0 { self.reload() }
++        guard self.generation == 0 else { return }
++        self.accounts.set((self.context.sharedContext.activeAccountContexts
++        |> deliverOnMainQueue).startStrict(next: { [weak self] logins in
++            guard let self, !self.closed else { return }
++            guard let primary = logins.primary?.account.id,
++                  self.originalPrimary == nil || self.originalPrimary == primary,
++                  logins.accounts.contains(where: { $0.1 === self.context }) else {
++                // A stale document picker must not be re-presented in a new login.
++                self.cancelled = nil
++                self.finish(sent: false)
++                return
++            }
++            self.originalPrimary = primary
++            if self.generation == 0 { self.reload() }
++        }))
 +    }
 +
 +    // Subclasses perform asynchronous work and discard stale completions via accepts(_:).
 +    func loadMedia() {}
 +    func prepare() {}
 +    func cancelWork() {}
++    func abortPreparation() {}
 +
 +    func accepts(_ generation: Int) -> Bool {
-+        return !self.closed && generation == self.generation && XGramExperiments.enabled(self.kind.feature)
++        return !self.closed && generation == self.generation
++    }
++
++    private func scheduleTimeout(_ seconds: TimeInterval) {
++        self.deadline?.cancel()
++        let generation = self.generation
++        let item = DispatchWorkItem { [weak self] in
++            guard let self, self.accepts(generation) else { return }
++            if self.processing {
++                self.abortPreparation()
++                self.failedToPrepare()
++            } else {
++                self.failedToLoad()
++            }
++        }
++        self.deadline = item
++        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
 +    }
 +
 +    private func reload() {
++        guard !self.closed else { return }
 +        self.generation += 1
 +        self.spinner.startAnimating()
++        self.scheduleTimeout(90)
 +        self.loadMedia()
 +    }
 +
 +    func ready() {
++        self.deadline?.cancel()
++        self.deadline = nil
++        self.navigationController?.isModalInPresentation = false
 +        self.requestId = nil
 +        self.spinner.stopAnimating()
 +        self.processing = false
@@ -38033,7 +38143,12 @@ index 0000000000000000000000000000000000000000..1f5498eb1dfa0787f674a8e0bb05753d
 +    }
 +
 +    func failedToLoad() {
++        guard !self.closed else { return }
++        self.generation += 1
++        self.deadline?.cancel()
++        if let id = self.requestId { PHImageManager.default().cancelImageRequest(id) }
 +        self.requestId = nil
++        self.cancelWork()
 +        self.spinner.stopAnimating()
 +        let alert = UIAlertController(title: nil, message: self.russian ? "Не удалось открыть вложение. Проверьте доступ к файлу и подключение к сети." : "Could not open this attachment. Check file access and your connection.", preferredStyle: .alert)
 +        alert.addAction(UIAlertAction(title: self.russian ? "Отмена" : "Cancel", style: .cancel, handler: { [weak self] _ in self?.cancel() }))
@@ -38042,7 +38157,7 @@ index 0000000000000000000000000000000000000000..1f5498eb1dfa0787f674a8e0bb05753d
 +    }
 +
 +    @objc private func confirm() {
-+        guard !self.closed && !self.processing else { return }
++        guard !self.closed, !self.processing, self.presentedViewController == nil else { return }
 +        guard XGramExperiments.enabled(self.confirmationKey) else {
 +            self.beginPreparing()
 +            return
@@ -38059,26 +38174,36 @@ index 0000000000000000000000000000000000000000..1f5498eb1dfa0787f674a8e0bb05753d
 +    }
 +
 +    private func beginPreparing() {
-+        guard !self.closed, !self.processing, XGramExperiments.enabled(self.kind.feature) else { return }
++        guard !self.closed, !self.processing, self.navigationController?.isBeingDismissed != true else { return }
++        self.navigationController?.isModalInPresentation = true
 +        self.processing = true
 +        self.generation += 1
 +        self.content.isUserInteractionEnabled = false
 +        self.content.alpha = 0.45
 +        self.spinner.startAnimating()
 +        self.navigationItem.rightBarButtonItem?.isEnabled = false
++        self.scheduleTimeout(180)
 +        self.prepare()
 +    }
 +
 +    func store(_ prepared: XGramPreparedLocalMedia) {
 +        let generation = self.generation
 +        let context = self.context
-+        let feature = self.kind.feature
++        let batch = XGramCopyBatch { ids in
++            let _ = context.engine.resources.removeCachedResources(ids: ids, force: true).startStandalone()
++        }
++        self.staging = batch
 +        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-+            guard XGramExperiments.enabled(feature) else { return }
-+            let file = prepared.store(context: context)
++            let file = prepared.store(context: context, batch: batch)
 +            DispatchQueue.main.async {
-+                guard let self, self.accepts(generation), self.processing else { return }
++                guard let self, self.accepts(generation), self.processing,
++                      self.staging === batch, batch.isOpen else { batch.cancel(); return }
++                guard self.viewIfLoaded?.window != nil, self.navigationController?.isBeingDismissed != true else {
++                    self.finish(sent: false)
++                    return
++                }
 +                if let file, self.submit?(file, prepared.silent) == true {
++                    _ = batch.commit()
 +                    self.finish(sent: true)
 +                } else {
 +                    self.failedToPrepare()
@@ -38088,6 +38213,10 @@ index 0000000000000000000000000000000000000000..1f5498eb1dfa0787f674a8e0bb05753d
 +    }
 +
 +    func failedToPrepare() {
++        guard !self.closed else { return }
++        self.generation += 1
++        self.staging?.cancel()
++        self.staging = nil
 +        self.ready()
 +        let alert = UIAlertController(title: nil, message: self.russian ? "Не удалось подготовить файл. Проверьте свободное место и права отправки, затем попробуйте ещё раз." : "Could not prepare this file. Check storage and chat permissions, then try again.", preferredStyle: .alert)
 +        alert.addAction(UIAlertAction(title: "OK", style: .default))
@@ -38101,6 +38230,10 @@ index 0000000000000000000000000000000000000000..1f5498eb1dfa0787f674a8e0bb05753d
 +    private func finish(sent: Bool, alreadyDismissed: Bool = false) {
 +        guard !self.closed else { return }
 +        self.closed = true
++        self.accounts.dispose()
++        self.deadline?.cancel()
++        self.staging?.cancel()
++        self.staging = nil
 +        self.generation += 1
 +        if let id = self.requestId {
 +            PHImageManager.default().cancelImageRequest(id)
@@ -38267,10 +38400,10 @@ index 0000000000000000000000000000000000000000..4b69c86d1d8b335b5e489f6a86b0d284
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramRoundExport.swift b/submodules/TelegramUI/Sources/Chat/XGramRoundExport.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c7428b63cba226e7dd9dfc95b7c3fc6a2232921d
+index 0000000000000000000000000000000000000000..fe651d894e7ffe4a9224203c7feae25e3e0455b4
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramRoundExport.swift
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,166 @@
 +import AVFoundation
 +import CoreGraphics
 +import Foundation
@@ -38281,7 +38414,7 @@ index 0000000000000000000000000000000000000000..c7428b63cba226e7dd9dfc95b7c3fc6a
 +    private(set) var length: Double
 +
 +    init?(duration: Double) {
-+        guard duration.isFinite, duration >= 0.5 else { return nil }
++        guard duration.isFinite, duration >= 0.5, duration < Double(Int32.max) else { return nil }
 +        self.total = duration
 +        self.length = min(60.0, duration)
 +    }
@@ -38394,6 +38527,12 @@ index 0000000000000000000000000000000000000000..c7428b63cba226e7dd9dfc95b7c3fc6a
 +        CMTimeAdd(self.timeRange.start, CMTime(seconds: seconds, preferredTimescale: 60000))
 +    }
 +
++    func includesAudio(slice: XGramRoundSlice, mute: Bool) -> Bool {
++        guard !mute, let audioTime = self.audioTime else { return false }
++        let range = CMTimeRange(start: self.time(slice.start), duration: CMTime(seconds: slice.length, preferredTimescale: 60000))
++        return overlap(overlap(self.timeRange, range), audioTime).duration.seconds > 0
++    }
++
 +    func export(slice: XGramRoundSlice, crop: XGramRoundCrop, mute: Bool, output: URL) throws -> AVAssetExportSession? {
 +        guard slice.total == self.initialSlice.total, crop.bounds == self.initialCrop.bounds else { return nil }
 +        let range = overlap(self.timeRange, CMTimeRange(start: self.time(slice.start), duration: CMTime(seconds: slice.length, preferredTimescale: 60000)))
@@ -38433,10 +38572,10 @@ index 0000000000000000000000000000000000000000..c7428b63cba226e7dd9dfc95b7c3fc6a
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramRoundVideoController.swift b/submodules/TelegramUI/Sources/Chat/XGramRoundVideoController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e4008d35023cc3498cef3d89b54cdd51ec409f15
+index 0000000000000000000000000000000000000000..a1d8c6eee0f6789cb65dd52f701419963b8576d6
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramRoundVideoController.swift
-@@ -0,0 +1,360 @@
+@@ -0,0 +1,398 @@
 +import AVFoundation
 +import AccountContext
 +import Foundation
@@ -38516,6 +38655,7 @@ index 0000000000000000000000000000000000000000..e4008d35023cc3498cef3d89b54cdd51
 +    private var source: XGramRoundSource?
 +    private var slice: XGramRoundSlice?
 +    private var session: AVAssetExportSession?
++    private var mediaTask: Task<Void, Never>?
 +    private var endObserver: NSObjectProtocol?
 +    private let player = AVPlayer()
 +    private let preview = XGramRoundPreview()
@@ -38538,6 +38678,7 @@ index 0000000000000000000000000000000000000000..e4008d35023cc3498cef3d89b54cdd51
 +
 +    deinit {
 +        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
++        self.mediaTask?.cancel()
 +        self.session?.cancelExport()
 +    }
 +
@@ -38570,7 +38711,7 @@ index 0000000000000000000000000000000000000000..e4008d35023cc3498cef3d89b54cdd51
 +
 +    private func inspect(_ asset: AVAsset) {
 +        let generation = self.generation
-+        Task { @MainActor [weak self, scope = self.scope] in
++        self.mediaTask = Task { @MainActor [weak self, scope = self.scope] in
 +            defer { withExtendedLifetime(scope) {} }
 +            let source = try? await XGramRoundSource(asset: asset)
 +            guard let self, self.accepts(generation) else { return }
@@ -38587,6 +38728,22 @@ index 0000000000000000000000000000000000000000..e4008d35023cc3498cef3d89b54cdd51
 +    private func configure(_ source: XGramRoundSource) {
 +        self.slice = source.initialSlice
 +        self.preview.crop = source.initialCrop
++        self.preview.isAccessibilityElement = true
++        self.preview.accessibilityLabel = self.russian ? "Круглый кадр" : "Video message crop"
++        self.preview.accessibilityTraits = .image
++        let directions: [(String, CGFloat, CGFloat)] = [
++            (self.russian ? "Сдвинуть влево" : "Move left", -1, 0),
++            (self.russian ? "Сдвинуть вправо" : "Move right", 1, 0),
++            (self.russian ? "Сдвинуть вверх" : "Move up", 0, -1),
++            (self.russian ? "Сдвинуть вниз" : "Move down", 0, 1)
++        ]
++        self.preview.accessibilityCustomActions = directions.map { title, x, y in
++            UIAccessibilityCustomAction(name: title) { [weak self] _ in
++                guard let self, let side = self.preview.crop?.side, !self.processing else { return false }
++                self.preview.crop?.pan(dx: x * side / 10, dy: y * side / 10)
++                return true
++            }
++        }
 +        self.preview.changed = { [weak self] value in self?.zoom.value = Float(value) }
 +        self.preview.playerLayer.player = self.player
 +        let item = AVPlayerItem(asset: source.asset)
@@ -38728,6 +38885,7 @@ index 0000000000000000000000000000000000000000..e4008d35023cc3498cef3d89b54cdd51
 +        guard let source = self.source, let slice = self.slice else { return }
 +        self.pause()
 +        self.player.currentItem?.forwardPlaybackEndTime = source.time(slice.end)
++        self.player.currentItem?.cancelPendingSeeks()
 +        self.player.seek(to: source.time(slice.start), toleranceBefore: .zero, toleranceAfter: .zero)
 +    }
 +
@@ -38741,20 +38899,20 @@ index 0000000000000000000000000000000000000000..e4008d35023cc3498cef3d89b54cdd51
 +        let generation = self.generation
 +        let silent = self.silent.isOn
 +        let mute = self.mute.isOn
-+        guard let session = try? source.export(slice: slice, crop: crop, mute: mute, output: output) else {
-+            self.failedToPrepare()
-+            return
-+        }
-+        self.session = session
-+        Task { @MainActor [weak self, scope = self.scope] in
++        self.mediaTask = Task { @MainActor [weak self, scope = self.scope] in
 +            defer {
 +                withExtendedLifetime(scope) {}
 +                try? FileManager.default.removeItem(at: output)
 +            }
++            let candidate = await xgramRoundSession(source: source, slice: slice, crop: crop, mute: mute, output: output)
++            guard self?.accepts(generation) == true, !Task.isCancelled else { return }
++            guard let session = candidate else { self?.failedToPrepare(); return }
++            self?.session = session
 +            await session.export()
-+            guard let self, self.accepts(generation), self.session === session else { return }
-+            let prepared = session.status == .completed ? await xgramPreparedRound(url: output, silent: silent, mute: mute) : nil
-+            guard self.accepts(generation), self.session === session else { return }
++            guard self?.accepts(generation) == true, self?.session === session, !Task.isCancelled else { return }
++            let expectedAudio = source.includesAudio(slice: slice, mute: mute)
++            let prepared = session.status == .completed ? await xgramPreparedRound(url: output, silent: silent, expectedAudio: expectedAudio) : nil
++            guard let self, self.accepts(generation), self.session === session, !Task.isCancelled else { return }
 +            self.session = nil
 +            guard let prepared else {
 +                self.failedToPrepare()
@@ -38764,16 +38922,33 @@ index 0000000000000000000000000000000000000000..e4008d35023cc3498cef3d89b54cdd51
 +        }
 +    }
 +
-+    override func cancelWork() {
-+        self.player.pause()
-+        self.player.replaceCurrentItem(with: nil)
++    override func abortPreparation() {
++        self.mediaTask?.cancel()
++        self.mediaTask = nil
 +        self.session?.cancelExport()
 +        self.session = nil
++    }
++
++    override func cancelWork() {
++        self.abortPreparation()
++        self.player.pause()
++        self.player.currentItem?.cancelPendingSeeks()
++        self.player.replaceCurrentItem(with: nil)
++        self.preview.playerLayer.player = nil
++        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
++        self.endObserver = nil
++        self.source = nil
 +        self.scope = nil
 +    }
 +}
 +
-+private func xgramPreparedRound(url: URL, silent: Bool, mute: Bool) async -> XGramPreparedLocalMedia? {
++// Composition setup may block on track metadata from an iCloud provider.
++private func xgramRoundSession(source: XGramRoundSource, slice: XGramRoundSlice, crop: XGramRoundCrop, mute: Bool, output: URL) async -> AVAssetExportSession? {
++    guard !Task.isCancelled else { return nil }
++    return try? source.export(slice: slice, crop: crop, mute: mute, output: output)
++}
++
++private func xgramPreparedRound(url: URL, silent: Bool, expectedAudio: Bool) async -> XGramPreparedLocalMedia? {
 +    let result = AVURLAsset(url: url)
 +    let side = XGramRoundSource.side
 +    guard let time = try? await result.load(.duration),
@@ -38781,9 +38956,11 @@ index 0000000000000000000000000000000000000000..e4008d35023cc3498cef3d89b54cdd51
 +          let dimensionsLoaded = try? await track.load(.naturalSize),
 +          let audio = try? await result.loadTracks(withMediaType: .audio) else { return nil }
 +    let duration = time.seconds
-+    guard dimensionsLoaded == CGSize(width: side, height: side), !mute || audio.isEmpty,
++    guard dimensionsLoaded == CGSize(width: side, height: side), expectedAudio == !audio.isEmpty, !Task.isCancelled,
 +          duration.isFinite, duration > 0, duration <= 60.0,
-+          let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return nil }
++          let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber,
++          bytes.int64Value > 0, bytes.int64Value <= 64 * 1024 * 1024,
++          let data = try? Data(contentsOf: url, options: .alwaysMapped), data.count == bytes.intValue else { return nil }
 +    let generator = AVAssetImageGenerator(asset: result)
 +    generator.maximumSize = CGSize(width: 320, height: 320)
 +    var preview: (data: Data, dimensions: PixelDimensions)?
@@ -39117,7 +39294,7 @@ index 0000000000000000000000000000000000000000..40e87eb26363f659b9ab0e7ca5aa5b8f
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramStickerController.swift b/submodules/TelegramUI/Sources/Chat/XGramStickerController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..eb47452f23d200e4d401a5c282584a76a36b21ee
+index 0000000000000000000000000000000000000000..feb6b26d4ee26b2da8c12956a01091d62c5ea0c9
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramStickerController.swift
 @@ -0,0 +1,107 @@
@@ -39161,11 +39338,12 @@ index 0000000000000000000000000000000000000000..eb47452f23d200e4d401a5c282584a76
 +        self.requestId = PHImageManager.default().requestImage(for: self.asset, targetSize: CGSize(width: 512, height: 512), contentMode: .aspectFit, options: options) { [weak self] image, info in
 +            if info?[PHImageResultIsDegradedKey] as? Bool == true { return }
 +            DispatchQueue.global(qos: .userInitiated).async {
-+                guard XGramExperiments.enabled("A24") else { return }
++                guard self != nil else { return }
 +                let sticker = image.flatMap(xgramPrepareSticker)
++                let rendered = sticker.flatMap { WebP.convert(fromWebP: $0.data) }
 +                DispatchQueue.main.async {
 +                    guard let self, self.accepts(generation), self.prepared == nil else { return }
-+                    guard let sticker, let rendered = WebP.convert(fromWebP: sticker.data) else {
++                    guard let sticker, let rendered else {
 +                        self.failedToLoad()
 +                        return
 +                    }
@@ -39213,7 +39391,6 @@ index 0000000000000000000000000000000000000000..eb47452f23d200e4d401a5c282584a76
 +    }
 +    let full = render(size: size)
 +    for quality: CGFloat in [94, 85, 72, 55, 35] {
-+        guard XGramExperiments.enabled("A24") else { return nil }
 +        if let data = try? WebP.convert(toWebP: full, quality: quality), XGramStickerPolicy.isValid(bytes: data.count) {
 +            var preview: (data: Data, dimensions: PixelDimensions)?
 +            if let thumb = try? WebP.convert(toWebP: render(size: small), quality: 80.0) {
@@ -39942,7 +40119,7 @@ index ea9b3ab668867a02f2bade8296db21b88cdae45c..ca21aa92918a4db492abbedf9acba6e2
                              
                              usedCorrelationId = correlationId
 diff --git a/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift b/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
-index 594020846426cc870a3713947cd68fd6683aeb99..7145d0ca265cbbfa5742e4355ab26371752b0ffa 100644
+index 594020846426cc870a3713947cd68fd6683aeb99..38725cd414e82eb6712cfae23b6469b10d5961c4 100644
 --- a/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
 +++ b/submodules/TelegramUI/Sources/ChatControllerOpenAttachmentMenu.swift
 @@ -428,6 +428,10 @@ extension ChatControllerImpl {
@@ -39956,14 +40133,19 @@ index 594020846426cc870a3713947cd68fd6683aeb99..7145d0ca265cbbfa5742e4355ab26371
                  }
                  
                  guard let initialButton = initialButton else {
-@@ -527,10 +531,26 @@ extension ChatControllerImpl {
+@@ -527,6 +531,19 @@ extension ChatControllerImpl {
                              })
                          }
                          strongSelf.presentMediaPicker(saveEditedPhotos: dataSettings.storeEditedPhotos, bannedSendPhotos: bannedSendPhotos, bannedSendVideos: bannedSendVideos, enableMultiselection: enableMultiselection, isEditingMessage: isEditingMessage, mainButton: editCurrentMediaButton, present: { controller, mediaPickerContext in
-+                            if !isEditingMessage && XGramExperiments.enabled("A02") {
++                            if !isEditingMessage {
 +                                let location = strongSelf.chatLocation
 +                                controller.xgramSingleAssetActions[.video] = { [weak self, weak attachmentController] asset in
 +                                    return self?.xgramRoundAction(asset: asset, location: location, sent: { [weak attachmentController] in
++                                        attachmentController?.dismiss(animated: true)
++                                    })
++                                }
++                                controller.xgramSingleAssetActions[.image] = { [weak self, weak attachmentController] asset in
++                                    return self?.xgramStickerAction(asset: asset, location: location, sent: { [weak attachmentController] in
 +                                        attachmentController?.dismiss(animated: true)
 +                                    })
 +                                }
@@ -39971,19 +40153,7 @@ index 594020846426cc870a3713947cd68fd6683aeb99..7145d0ca265cbbfa5742e4355ab26371
                              let _ = currentMediaController.swap(controller)
                              if !inputText.string.isEmpty {
                                  mediaPickerContext?.setCaption(inputText)
-                             }
-+                            if !isEditingMessage && XGramExperiments.enabled("A24") {
-+                                let location = strongSelf.chatLocation
-+                                controller.xgramSingleAssetActions[.image] = { [weak self, weak attachmentController] asset in
-+                                    return self?.xgramStickerAction(asset: asset, location: location, sent: { [weak attachmentController] in
-+                                        attachmentController?.dismiss(animated: true)
-+                                    })
-+                                }
-+                            }
-                             if isEditingMessage, let self, self.currentEditMessageMediaCaptionIsAbove() {
-                                 mediaPickerContext?.setCaptionIsAboveMedia(true)
-                             }
-@@ -1066,6 +1086,13 @@ extension ChatControllerImpl {
+@@ -1066,6 +1083,13 @@ extension ChatControllerImpl {
                              }
                          }
                          return true
@@ -39997,7 +40167,7 @@ index 594020846426cc870a3713947cd68fd6683aeb99..7145d0ca265cbbfa5742e4355ab26371
                      case .quickReply:
                          let _ = (strongSelf.context.sharedContext.makeQuickReplySetupScreenInitialData(context: strongSelf.context)
                                   |> take(1)
-@@ -1462,6 +1489,7 @@ extension ChatControllerImpl {
+@@ -1462,6 +1486,7 @@ extension ChatControllerImpl {
              let (accountPeer, limits, premiumLimits) = result
              let isPremium = accountPeer?.isPremium ?? false
  
@@ -40005,7 +40175,16 @@ index 594020846426cc870a3713947cd68fd6683aeb99..7145d0ca265cbbfa5742e4355ab26371
              strongSelf.present(legacyICloudFilePicker(theme: strongSelf.presentationData.theme, hasMultiselection: !editingMessage, documentTypes: documentTypes, completion: { [weak self] urls in
                  if let strongSelf = self, !urls.isEmpty {
                      var signals: [Signal<ICloudFileDescription?, NoError>] = []
-@@ -1543,21 +1571,28 @@ extension ChatControllerImpl {
+@@ -1470,7 +1495,7 @@ extension ChatControllerImpl {
+                     }
+                     strongSelf.enqueueMediaMessageDisposable.set((combineLatest(signals)
+                     |> deliverOnMainQueue).startStrict(next: { results in
+-                        if let strongSelf = self {
++                        if let strongSelf = self, strongSelf.chatLocation == attachmentLocation {
+                             let replyMessageSubject = strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject
+ 
+                             for item in results {
+@@ -1543,21 +1568,28 @@ extension ChatControllerImpl {
                                  if editingMessage {
                                      strongSelf.editMessageMediaWithMessages(messages)
                                  } else {
