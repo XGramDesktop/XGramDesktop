@@ -7684,10 +7684,10 @@ index 0000000000000000000000000000000000000000..b40aa5bb04dae59099182777c4dce474
 +}
 diff --git a/build-system/xgram/MusicChecks.swift b/build-system/xgram/MusicChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..873980d8a6677e021ca7928ce57455eba1bee93a
+index 0000000000000000000000000000000000000000..05a5d1f4a491187c2d976f618c2e31e4d633706a
 --- /dev/null
 +++ b/build-system/xgram/MusicChecks.swift
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,288 @@
 +import Foundation
 +#if canImport(Darwin)
 +import Darwin
@@ -7771,8 +7771,42 @@ index 0000000000000000000000000000000000000000..873980d8a6677e021ca7928ce57455eb
 +        precondition(XGramMusicFooter(busy: false, failed: false, more: false, manual: false, empty: false) == .finished)
 +
 +        checkDebounce()
++        #if canImport(Darwin)
++        checkIdleWakeups()
++        #endif
 +        benchmark()
 +    }
++
++    #if canImport(Darwin)
++    // Whole host process, including the wake that ends the observation window.
++    // Diagnostic only. This is not a measurement of battery use on iOS.
++    private static func checkIdleWakeups() {
++        func wakeups() -> UInt64? {
++            var info = task_power_info()
++            var count = mach_msg_type_number_t(MemoryLayout<task_power_info>.size / MemoryLayout<natural_t>.size)
++            let result = withUnsafeMutablePointer(to: &info) { pointer in
++                pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
++                    task_info(mach_task_self_, task_flavor_t(TASK_POWER_INFO), $0, &count)
++                }
++            }
++            guard result == KERN_SUCCESS else { return nil }
++            return info.task_interrupt_wakeups + info.task_platform_idle_wakeups
++        }
++        let owner = DispatchQueue(label: "MusicChecks.energy")
++        let gate = XGramMusicQueryGate()
++        owner.sync {
++            for _ in 0 ..< 200 {
++                gate.schedule(on: owner, delay: 0.15) { preconditionFailure("Hidden player requested a page") }
++            }
++            gate.cancel()
++        }
++        guard let before = wakeups() else { return }
++        Thread.sleep(forTimeInterval: 0.35)
++        owner.sync {}
++        guard let after = wakeups(), after >= before else { return }
++        print("XGRAM_MUSIC_WAKEUPS macOS_process=\(after - before) idle_ms=350 cancelled_tasks=200")
++    }
++    #endif
 +
 +    private struct Playlist: XGramMusicGrouping {
 +        let title: String
@@ -9702,10 +9736,10 @@ index 0000000000000000000000000000000000000000..fd55d558e7010c18145babe9d3890601
 +        subprocess.run([executable], check=True, timeout=60)
 diff --git a/build-system/xgram/test_lab_music.py b/build-system/xgram/test_lab_music.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d80d7f0b62f503c8fec5f70efa2216d437f6b645
+index 0000000000000000000000000000000000000000..c10869b78180e2bb923732d85501954f4a8a324b
 --- /dev/null
 +++ b/build-system/xgram/test_lab_music.py
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,126 @@
 +from pathlib import Path
 +import platform
 +import shutil
@@ -9812,6 +9846,9 @@ index 0000000000000000000000000000000000000000..d80d7f0b62f503c8fec5f70efa2216d4
 +                      'xgramCanReadMusic(transaction', 'song.fileId == media.fileId', 'disposable.dispose()',
 +                      'transaction.getMessage(id)', 'AlbumCoverResource(datacenterId: Int(datacenterId), file: nil'):
 +            self.assertIn(token, body)
++        images = (ROOT / "submodules/PhotoResources/Sources/PhotoResources.swift").read_text(encoding="utf-8")
++        self.assertEqual(images.count("fetchExternalMusicAlbumArtResource("), 1)
++        self.assertEqual(images.count("xgramCoverRequest("), 4)
 +        self.assertNotIn("file?.resourceReference", body)
 +        self.assertNotIn("URLSession", body)
 +
@@ -16406,6 +16443,53 @@ index 0000000000000000000000000000000000000000..700f52801f44d2dab50887e69e48cee7
 +    }
 +}
 +#endif
+diff --git a/submodules/PhotoResources/Sources/PhotoResources.swift b/submodules/PhotoResources/Sources/PhotoResources.swift
+index cee02dca80d7f677cc047ae2d5566c089867be4c..07e494db0ae963a4c776c5dc61a592647ed37a4d 100644
+--- a/submodules/PhotoResources/Sources/PhotoResources.swift
++++ b/submodules/PhotoResources/Sources/PhotoResources.swift
+@@ -2955,12 +2955,20 @@ public func chatWebFileImage(account: Account, file: TelegramMediaWebFile) -> Si
+ 
+ private let precomposedSmallAlbumArt = Atomic<UIImage?>(value: nil)
+ 
++// MediaBox waits for a representation when it receives a fetch closure. Pass
++// nil for cache-only reads so a missing cover immediately yields a placeholder.
++private func xgramCoverRequest(engine: TelegramEngine, file: FileMediaReference?, resource: ExternalMusicAlbumArtResource) -> EngineMediaResource.Fetch? {
++    guard XGramExperiments.enabled("musicCoverLookup"), !XGramExperiments.enabled("A22"),
++          case let .message(reference, _)? = file, reference.isSecret == false, reference.id?.namespace == Namespaces.Message.Cloud else { return nil }
++    return EngineMediaResource.Fetch {
++        return fetchExternalMusicAlbumArtResource(engine: engine, file: file, resource: resource)
++    }
++}
++
+ public func albumArtThumbnailData(engine: TelegramEngine, thumbnail: ExternalMusicAlbumArtResource, attemptSynchronously: Bool = false) -> Signal<Data?, NoError> {
+     return engine.resources.custom(
+         id: thumbnail.id.stringRepresentation,
+-        fetch: EngineMediaResource.Fetch {
+-            return fetchExternalMusicAlbumArtResource(engine: engine, file: thumbnail.file, resource: thumbnail)
+-        },
++        fetch: xgramCoverRequest(engine: engine, file: thumbnail.file, resource: thumbnail),
+         attemptSynchronously: attemptSynchronously
+     )
+     |> mapToSignal { data in
+@@ -2995,16 +3003,12 @@ private func albumArtFullSizeDatas(engine: TelegramEngine, file: FileMediaRefere
+             return combineLatest(
+                 engine.resources.custom(
+                     id: thumbnail.id.stringRepresentation,
+-                    fetch: EngineMediaResource.Fetch {
+-                        return fetchExternalMusicAlbumArtResource(engine: engine, file: file, resource: thumbnail)
+-                    },
++                    fetch: xgramCoverRequest(engine: engine, file: file, resource: thumbnail),
+                     attemptSynchronously: false
+                 ),
+                 engine.resources.custom(
+                     id: fullSize.id.stringRepresentation,
+-                    fetch: autoFetchFullSize ? EngineMediaResource.Fetch {
+-                        return fetchExternalMusicAlbumArtResource(engine: engine, file: file, resource: fullSize)
+-                    } : nil,
++                    fetch: autoFetchFullSize ? xgramCoverRequest(engine: engine, file: file, resource: fullSize) : nil,
+                     attemptSynchronously: false
+                 )
+             )
 diff --git a/submodules/PhotoResources/Sources/XGramProfileMusicArt.swift b/submodules/PhotoResources/Sources/XGramProfileMusicArt.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..88a38b30cfdc49a84dd09024ddedbdd3e18a4db0
@@ -43365,10 +43449,10 @@ index 66e74ffebe12e295a3f297687ff5eff0853a9bf4..167c072d5e0a800bb483f669dc607914
      }
 diff --git a/submodules/TelegramUI/Sources/XGramMusicController.swift b/submodules/TelegramUI/Sources/XGramMusicController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d49d90c35f1e246c702b706e64b7cb72b2f0162c
+index 0000000000000000000000000000000000000000..2a17ea49b5352d9d0af73167b6e4997d3bc9396b
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicController.swift
-@@ -0,0 +1,740 @@
+@@ -0,0 +1,741 @@
 +import UIKit
 +import AccountContext
 +import LocalizedPeerData
@@ -43580,7 +43664,7 @@ index 0000000000000000000000000000000000000000..d49d90c35f1e246c702b706e64b7cb72
 +                return
 +            }
 +            let changed = self.state?.playerIndex != state.playerIndex || !areSharedMediaPlaylistItemIdsEqual(self.state?.item.id, state.item.id)
-+            let timingChanged = self.state?.status.status != state.status.status || self.state?.status.seekId != state.status.seekId || self.state?.status.baseRate != state.status.baseRate
++            let timingChanged = self.state?.status.status != state.status.status || self.state?.status.seekId != state.status.seekId || self.state?.status.baseRate != state.status.baseRate || (self.state?.status.generationTimestamp == 0 && state.status.generationTimestamp > 0)
 +            self.state = state
 +            if changed { self.nowPlaying = XGramMusicTrack.from(state.item) }
 +            let playing: Bool
@@ -43877,7 +43961,8 @@ index 0000000000000000000000000000000000000000..d49d90c35f1e246c702b706e64b7cb72
 +        let colors = self.data.theme.list
 +        label.textProperties.color = colors.itemPrimaryTextColor
 +        label.secondaryTextProperties.color = colors.itemSecondaryTextColor
-+        label.textProperties.numberOfLines = 2
++        label.textProperties.numberOfLines = self.traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
++        label.secondaryTextProperties.numberOfLines = 0
 +        cell.backgroundColor = colors.itemModalBlocksBackgroundColor
 +        cell.accessoryView = nil
 +        cell.accessoryType = .none
@@ -44944,7 +45029,7 @@ index 0000000000000000000000000000000000000000..7a2931dce5ab7b68e4bbedc7cde60e92
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicText.swift b/submodules/TelegramUI/Sources/XGramMusicText.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..91641728714a20da89dd58023f420cfbdfbcd511
+index 0000000000000000000000000000000000000000..3dac63797640d6af2e9e252fd13acb8d95d47919
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicText.swift
 @@ -0,0 +1,90 @@
@@ -45012,7 +45097,7 @@ index 0000000000000000000000000000000000000000..91641728714a20da89dd58023f420cfb
 +        let fields = tag.split(separator: ":", omittingEmptySubsequences: false)
 +        guard fields.count == 2, let minutes = Int(fields[0]), (0 ... 9999).contains(minutes) else { return nil }
 +        let parts = fields[1].split(separator: ".", omittingEmptySubsequences: false)
-+        guard parts.count <= 2, let seconds = Int(parts[0]), (0 ..< 60).contains(seconds) else { return nil }
++        guard (1 ... 2).contains(parts.count), let seconds = Int(parts[0]), (0 ..< 60).contains(seconds) else { return nil }
 +        var fraction = 0
 +        if parts.count == 2 {
 +            guard (1 ... 3).contains(parts[1].count), parts[1].allSatisfy(\.isNumber), let value = Int(parts[1]) else { return nil }
