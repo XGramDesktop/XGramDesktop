@@ -8518,10 +8518,10 @@ index 0000000000000000000000000000000000000000..8e26e5c6f0170a82b620d52a9899cae0
 +        self.assertIn("XGramNumericSearch", content)
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b8094ba4558c9675b17327f2e4fb9c70bda747a3
+index 0000000000000000000000000000000000000000..d5401b56568f8763acd2a4b910da277d82200866
 --- /dev/null
 +++ b/build-system/xgram/test_lab_privacy.py
-@@ -0,0 +1,46 @@
+@@ -0,0 +1,59 @@
 +from pathlib import Path
 +import unittest
 +
@@ -8568,6 +8568,19 @@ index 0000000000000000000000000000000000000000..b8094ba4558c9675b17327f2e4fb9c70
 +        ghost = source(CORE / "Settings/XGramGhostModeSettings.swift")
 +        self.assertIn("settings.shouldReadAfterAction", ghost)
 +        self.assertIn("index: message.index", ghost)
++
++
++class StoryChoice(unittest.TestCase):
++    def test_receipt_not_sent_before_choice(self):
++        alert = source(LIST / "XGramStoryChoice.swift")
++        self.assertIn('XGramExperiments.enabled("B10")', alert)
++        self.assertNotIn("markStoryAsSeen", alert)
++        self.assertIn("settings.suppressStoryViewReceipts = true", alert)
++        self.assertIn("settings.isEnabled = true", alert)
++        self.assertLess(alert.index("updateXGramGhostMode"), alert.index("take(1)"))
++        self.assertIn("startStandalone(next:", alert)
++        self.assertIn("xgramConfirmStoryView", source(LIST / "ChatListController.swift"))
++        self.assertIn('UserDefaults.standard.bool(forKey: "XGram.confirmStories")', source(LIST / "ChatListController.swift"))
 diff --git a/build-system/xgram/test_profile_metadata.py b/build-system/xgram/test_profile_metadata.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..9c37a586f65fee6108f2fda8d98fb6b9d6804a82
@@ -9142,7 +9155,7 @@ index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..d665d5fa35231f947c97acab4de01ac1
                                      f(.default)
                                  })))
 diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
-index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d91759385a 100644
+index 044aa75575c1c99de0ccec2c298fe2c91223b199..b391f69977afa895e99520b2f98bb35030bc92d1 100644
 --- a/submodules/ChatListUI/Sources/ChatListController.swift
 +++ b/submodules/ChatListUI/Sources/ChatListController.swift
 @@ -65,6 +65,10 @@ import AlertComponent
@@ -9189,9 +9202,15 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
          self.openMessageFromSearchDisposable.dispose()
          self.sideListTopicIconsDisposable?.dispose()
          self.badgeDisposable?.dispose()
-@@ -1880,7 +1896,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -1878,9 +1894,15 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+             
+             switch subject {
              case .archive:
-                 StoryContainerScreen.openArchivedStories(context: self.context, parentController: self, avatarNode: itemNode.avatarNode, sharedProgressDisposable: self.sharedOpenStoryProgressDisposable)
+-                StoryContainerScreen.openArchivedStories(context: self.context, parentController: self, avatarNode: itemNode.avatarNode, sharedProgressDisposable: self.sharedOpenStoryProgressDisposable)
++                xgramConfirmStoryView(context: self.context, peerId: nil, parent: self) { [weak self, weak itemNode] in
++                    guard let self, let itemNode else { return }
++                    StoryContainerScreen.openArchivedStories(context: self.context, parentController: self, avatarNode: itemNode.avatarNode, sharedProgressDisposable: self.sharedOpenStoryProgressDisposable)
++                }
              case let .peer(peerId):
 -                StoryContainerScreen.openPeerStories(context: self.context, peerId: peerId, parentController: self, avatarNode: itemNode.avatarNode, sharedProgressDisposable: self.sharedOpenStoryProgressDisposable)
 +                self.xgramConfirmStory(peerId: peerId) { [weak self, weak itemNode] in
@@ -9201,7 +9220,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
              }
          }
          
-@@ -2260,6 +2279,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -2260,6 +2282,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      override public func viewDidAppear(_ animated: Bool) {
          super.viewDidAppear(animated)
          if case .chatList(.root) = self.location, !self.previewing, !self.isSideList {
@@ -9214,7 +9233,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
              self.isOnScreenForListViews = true
              if self.inForegroundDisposable == nil {
                  self.inForegroundDisposable = (self.context.sharedContext.applicationBindings.applicationInForeground
-@@ -2757,6 +2782,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -2757,6 +2785,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      
      override public func viewWillDisappear(_ animated: Bool) {
          super.viewWillDisappear(animated)
@@ -9224,7 +9243,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
          self.isOnScreenForListViews = false
          self.updateListViewsNode()
          
-@@ -2826,7 +2854,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -2826,7 +2857,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
          
          return (primaryContent, secondaryContent)
      }
@@ -9233,7 +9252,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
      override public func updateNavigationBarLayout(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
          super.updateNavigationBarLayout(layout, transition: transition)
      }
-@@ -3625,6 +3653,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3625,6 +3656,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          return nil
                      }
                  })
@@ -9247,7 +9266,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
                  return updatedFilters
              }
              |> deliverOnMainQueue).startStandalone(completed: { [weak self] in
-@@ -3948,9 +3983,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3948,9 +3986,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
          self.filterDisposable.set((combineLatest(queue: .mainQueue(),
              filterItems,
              self.context.account.postbox.peerView(id: self.context.account.peerId),
@@ -9261,7 +9280,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
              guard let strongSelf = self else {
                  return
              }
-@@ -3958,7 +3995,21 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3958,7 +3998,21 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
              let isPremium = peerView.peers[peerView.peerId]?.isPremium
              strongSelf.isPremium = isPremium ?? false
              
@@ -9284,7 +9303,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
              var filterItems: [ChatListFilterTabEntry] = []
              
              for (filter, unreadCount, hasUnmutedUnread) in items {
-@@ -3980,7 +4031,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3980,7 +4034,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                  resolvedItems = []
              }
              
@@ -9293,7 +9312,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
              let firstItemEntryId: ChatListFilterTabEntryId
              switch firstItem {
                  case .allChats:
-@@ -3990,13 +4041,20 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3990,13 +4044,20 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
              }
              
              var selectedEntryId = !strongSelf.initializedFilters ? firstItemEntryId : strongSelf.chatListDisplayNode.mainContainerNode.currentItemFilter
@@ -9315,7 +9334,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
                              if resolvedItems.contains(where: { $0.id == tabContainerData.0[i].id }) {
                                  selectedEntryId = tabContainerData.0[i].id
                                  found = true
-@@ -4005,10 +4063,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4005,10 +4066,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          }
                      }
                      if !found {
@@ -9328,7 +9347,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
                  }
              }
              let filtersLimit = isPremium == false ? limits.maxFoldersCount : nil
-@@ -4028,7 +4086,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4028,7 +4089,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          availableFilters.append(.filter(item.0))
                  }
              }
@@ -9337,7 +9356,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
                  availableFilters.insert(.all, at: 0)
              }
              strongSelf.chatListDisplayNode.mainContainerNode.updateAvailableFilters(availableFilters, limit: filtersLimit)
-@@ -4062,8 +4120,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4062,8 +4123,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                  firstUpdate?()
              }
              
@@ -9348,7 +9367,20 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
              }
          }))
      }
-@@ -4293,6 +4351,24 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4230,6 +4291,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+     }
+     
+     public func openStoriesFromNotification(peerId: EnginePeer.Id, storyId: Int32) {
++        xgramConfirmStoryView(context: self.context, peerId: peerId, parent: self) { [weak self] in
++            self?.xgramOpenStoryNotification(peerId: peerId, storyId: storyId)
++        }
++    }
++
++    private func xgramOpenStoryNotification(peerId: EnginePeer.Id, storyId: Int32) {
+         let presentationData = self.presentationData
+         let progressSignal = Signal<Never, NoError> { [weak self] subscriber in
+             let controller = OverlayStatusController(theme: presentationData.theme, type: .loading(cancelled: nil))
+@@ -4293,6 +4360,28 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      }
      
      public func openStories(peerId: EnginePeer.Id, completion: @escaping (StoryContainerScreen) -> Void = { _ in }) {
@@ -9358,6 +9390,10 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
 +    }
 +
 +    private func xgramConfirmStory(peerId: EnginePeer.Id, proceed: @escaping () -> Void) {
++        if XGramExperiments.enabled("B10") {
++            xgramConfirmStoryView(context: self.context, peerId: peerId, parent: self, proceed: proceed)
++            return
++        }
 +        if peerId != self.context.account.peerId, UserDefaults.standard.bool(forKey: "XGram.confirmStories") {
 +            let ru = self.presentationData.strings.baseLanguageCode.hasPrefix("ru")
 +            self.present(textAlertController(context: self.context, title: ru ? "Открыть историю?" : "Open story?", text: ru ? "Автор может увидеть ваш просмотр." : "The author may see that you viewed this story.", actions: [
@@ -9373,7 +9409,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
          if let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View {
              if navigationBarView.storiesUnlocked {
                  self.shouldFixStorySubscriptionOrder = true
-@@ -5058,8 +5134,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5058,8 +5147,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      var havePrivateChats = false
                      var haveNonPrivateChats = false
@@ -9388,7 +9424,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
                              switch peer {
                              case .user, .secretChat:
                                  havePrivateChats = true
-@@ -5217,11 +5299,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5217,11 +5312,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          actions.append(AlertScreen.Action(title: self.presentationData.strings.Common_Cancel))
                      }
                      
@@ -9409,7 +9445,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
                          actions: actions
                      )
                      self.present(alertScreen, in: .window(.root))
-@@ -5589,15 +5678,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5589,15 +5691,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      if canStop {
                          actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.DialogList_DeleteBotConversationConfirmation, type: .destructive, action: {
@@ -9426,7 +9462,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..af4504156b30e5bc2963ccdee27625d9
                          }))
                      }
                      
-@@ -6725,7 +6806,7 @@ public func presentChatListTabBarMenu(
+@@ -6725,7 +6819,7 @@ public func presentChatListTabBarMenu(
              })
          })))
          
@@ -12005,6 +12041,59 @@ index 0000000000000000000000000000000000000000..b9cc14d879fa6fc4dcfea60d771bd49a
 +        }.navigationViewStyle(.stack)
 +    }
 +}
+diff --git a/submodules/ChatListUI/Sources/XGramStoryChoice.swift b/submodules/ChatListUI/Sources/XGramStoryChoice.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..b472f96e83410a10b69b23af588e307ab70ab26f
+--- /dev/null
++++ b/submodules/ChatListUI/Sources/XGramStoryChoice.swift
+@@ -0,0 +1,47 @@
++import AccountContext
++import AlertUI
++import Display
++import PresentationDataUtils
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++
++func xgramOfferStoryGhost(_ settings: XGramGhostModeSettings) -> Bool {
++    return !settings.isEnabled || !settings.suppressStoryViewReceipts
++}
++
++/// The caller does not even create the story viewer until the user chooses.
++public func xgramConfirmStoryView(context: AccountContext, peerId: EnginePeer.Id?, parent: ViewController, proceed: @escaping () -> Void) {
++    guard peerId != context.account.peerId, XGramExperiments.enabled("B10") else {
++        proceed()
++        return
++    }
++    let strings = context.sharedContext.currentPresentationData.with { $0.strings }
++    let ru = strings.baseLanguageCode.hasPrefix("ru")
++    let ghost = context.account.immediateXGramGhostMode
++    var warning = ru ? "Автор может увидеть ваш просмотр. Режим призрака не гарантирует анонимность." : "The author may see your view. Ghost Mode does not guarantee anonymity."
++    var actions = [
++        TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {}),
++        TextAlertAction(type: .genericAction, title: ru ? "Открыть" : "Open", action: proceed)
++    ]
++    if xgramOfferStoryGhost(ghost) {
++        if ghost.usesSharedProfile && XGramExperiments.enabled("B09") {
++            warning += ru ? " Включение изменит общий профиль." : " Enabling it will change the shared profile."
++        }
++        let title = ru ? "Включить режим призрака и открыть" : "Enable Ghost Mode and Open"
++        actions.append(TextAlertAction(type: .genericAction, title: title, action: {
++            guard XGramExperiments.enabled("B10") else { return }
++            let _ = (context.account.updateXGramGhostMode { settings in
++                guard XGramExperiments.enabled("B10") else { return }
++                settings.isEnabled = true
++                settings.suppressStoryViewReceipts = true
++            }
++            |> mapToSignal { _ in context.account.xgramGhostMode |> take(1) }
++            |> deliverOnMainQueue).startStandalone(next: { updated in
++                guard XGramExperiments.enabled("B10"), !xgramOfferStoryGhost(updated) else { return }
++                proceed()
++            })
++        }))
++    }
++    parent.present(textAlertController(context: context, title: ru ? "Открыть историю?" : "Open story?", text: warning, actions: actions, actionLayout: .vertical), in: .window(.root))
++}
 diff --git a/submodules/ChatListUI/Tests/XGramAccountHubTests.swift b/submodules/ChatListUI/Tests/XGramAccountHubTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..6cf057af3a41b537918c2724147a10c88b2b8a62
@@ -12110,6 +12199,26 @@ index 0000000000000000000000000000000000000000..b6bb273123c779997cfc78d895fbd814
 +
 +        XCTAssertGreaterThan(XGramCryptoQuotePill.font(for: .accessibilityExtraExtraExtraLarge).pointSize, XGramCryptoQuotePill.font(for: .large).pointSize)
 +        XCTAssertEqual(tapCount, 6)
++    }
++}
+diff --git a/submodules/ChatListUI/Tests/XGramStoryChoiceTests.swift b/submodules/ChatListUI/Tests/XGramStoryChoiceTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..34f687e56e1a05e47e76d39fa523c8f886771d4e
+--- /dev/null
++++ b/submodules/ChatListUI/Tests/XGramStoryChoiceTests.swift
+@@ -0,0 +1,14 @@
++import TelegramCore
++import XCTest
++@testable import ChatListUI
++
++final class XGramStoryChoiceTests: XCTestCase {
++    func testOfferRequiresBothSettings() {
++        var settings = XGramGhostModeSettings()
++        XCTAssertTrue(xgramOfferStoryGhost(settings))
++        settings.isEnabled = true
++        XCTAssertFalse(xgramOfferStoryGhost(settings))
++        settings.suppressStoryViewReceipts = false
++        XCTAssertTrue(xgramOfferStoryGhost(settings))
 +    }
 +}
 diff --git a/submodules/ChatMessageBackground/Sources/ChatMessageBackground.swift b/submodules/ChatMessageBackground/Sources/ChatMessageBackground.swift
@@ -15563,10 +15672,10 @@ index 0000000000000000000000000000000000000000..52d03889a33ddd060b9c6900932ac9f6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..43ee3510e84d9d8cf29abfb750be3bf90a9cfeaf
+index 0000000000000000000000000000000000000000..826ef1674c9119c63d6a2b9b713e75d84a25808a
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,63 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -15622,6 +15731,7 @@ index 0000000000000000000000000000000000000000..43ee3510e84d9d8cf29abfb750be3bf9
 +            .init("A26", "Отметка просмотра одноразового медиа", "Mark view-once media as viewed"),
 +            .init("A13", "Прочитать до сообщения в режиме призрака", "Read through message in Ghost Mode"),
 +            .init("B09", "Дополнительные настройки режима призрака", "Additional Ghost Mode settings"),
++            .init("B10", "Подтверждение перед просмотром историй", "Confirm before viewing stories"),
 +        ]),
 +        ("Внешний вид", "Appearance", [
 +        ]),
@@ -23294,7 +23404,7 @@ index 6f76a9ca897126f5a9f22f9ab7979550572cd949..a0e07ed6786b5356a8fb4269eba9ce10
                          accessibilityValue = presentationData.strings.VoiceOver_Chat_UnreadMessages(Int32(clamping: unread.value))
                      }
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenRowActions.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenRowActions.swift
-index 97e2f26e69a9054412a514f80ab3f27a8211ce58..1195a66b87dc86844a6fdba1b865570e6adae318 100644
+index 97e2f26e69a9054412a514f80ab3f27a8211ce58..1914396992637c75984ead51f87ee85c00b5bf72 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenRowActions.swift
 +++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenRowActions.swift
 @@ -32,6 +32,24 @@ extension ChatListV2Screen {
@@ -23322,6 +23432,54 @@ index 97e2f26e69a9054412a514f80ab3f27a8211ce58..1195a66b87dc86844a6fdba1b865570e
          host.openCommunity = { [weak self] communityId in
              guard let self else {
                  return
+@@ -429,9 +447,15 @@ extension ChatListV2Screen {
+             
+             switch subject {
+             case .archive:
+-                StoryContainerScreen.openArchivedStories(context: self.context, parentController: self, avatarNode: itemNode.avatarNode, sharedProgressDisposable: self.sharedOpenStoryProgressDisposable)
++                xgramConfirmStoryView(context: self.context, peerId: nil, parent: self) { [weak self, weak itemNode] in
++                    guard let self, let itemNode else { return }
++                    StoryContainerScreen.openArchivedStories(context: self.context, parentController: self, avatarNode: itemNode.avatarNode, sharedProgressDisposable: self.sharedOpenStoryProgressDisposable)
++                }
+             case let .peer(peerId):
+-                StoryContainerScreen.openPeerStories(context: self.context, peerId: peerId, parentController: self, avatarNode: itemNode.avatarNode, sharedProgressDisposable: self.sharedOpenStoryProgressDisposable)
++                xgramConfirmStoryView(context: self.context, peerId: peerId, parent: self) { [weak self, weak itemNode] in
++                    guard let self, let itemNode else { return }
++                    StoryContainerScreen.openPeerStories(context: self.context, peerId: peerId, parentController: self, avatarNode: itemNode.avatarNode, sharedProgressDisposable: self.sharedOpenStoryProgressDisposable)
++                }
+             }
+         }
+         
+diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenStories.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenStories.swift
+index 2e1ee6eb8b848b7d7165ab9f31ca9561cabbf182..15462ca8ace269c73e6f0f1a91c9ee33b761407d 100644
+--- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenStories.swift
++++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenStories.swift
+@@ -802,6 +802,12 @@ extension ChatListV2Screen {
+     }
+ 
+     public func openStoriesFromNotification(peerId: EnginePeer.Id, storyId: Int32) {
++        xgramConfirmStoryView(context: self.context, peerId: peerId, parent: self) { [weak self] in
++            self?.xgramOpenStoryNotification(peerId: peerId, storyId: storyId)
++        }
++    }
++
++    private func xgramOpenStoryNotification(peerId: EnginePeer.Id, storyId: Int32) {
+         let presentationData = self.presentationData
+         let progressSignal = Signal<Never, NoError> { [weak self] subscriber in
+             let controller = OverlayStatusController(theme: presentationData.theme, type: .loading(cancelled: nil))
+@@ -921,6 +927,12 @@ extension ChatListV2Screen {
+     }
+ 
+     public func openStories(peerId: EnginePeer.Id, completion: @escaping (StoryContainerScreen) -> Void = { _ in }) {
++        xgramConfirmStoryView(context: self.context, peerId: peerId, parent: self) { [weak self] in
++            self?.xgramOpenStories(peerId: peerId, completion: completion)
++        }
++    }
++
++    private func xgramOpenStories(peerId: EnginePeer.Id, completion: @escaping (StoryContainerScreen) -> Void) {
+         // Opened from the expanded strip, the strip keeps its order while the stories are viewed (CLC:4264-4268).
+         if self.componentView?.headerHost?.headerView?.storiesUnlocked == true {
+             self.shared.shouldFixStoryOrder = true
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2SelectionPan.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2SelectionPan.swift
 index 5311b3c3fa33c58c5f1dfaecfb87e202569cd6cb..d5278a4c129c4780124f2e5c4b825385c4726ade 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2SelectionPan.swift
