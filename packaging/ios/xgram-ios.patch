@@ -9770,12 +9770,15 @@ index 0000000000000000000000000000000000000000..24008a1e78ee6063c2594c2d354e14ad
 +            subprocess.run(['swift', str(runner)], check=True)
 diff --git a/build-system/xgram/test_lab_b11.py b/build-system/xgram/test_lab_b11.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8e26e5c6f0170a82b620d52a9899cae0cc93f54b
+index 0000000000000000000000000000000000000000..14b697ffe802582a76b680402785b9a206bb0baa
 --- /dev/null
 +++ b/build-system/xgram/test_lab_b11.py
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,53 @@
 +from pathlib import Path
 +import unittest
++import tempfile
++import shutil
++import subprocess
 +
 +ROOT = Path(__file__).resolve().parents[2]
 +
@@ -9790,6 +9793,40 @@ index 0000000000000000000000000000000000000000..8e26e5c6f0170a82b620d52a9899cae0
 +        self.assertIn("creationDate", content)
 +        content = (ROOT / "submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift").read_text(encoding='utf-8')
 +        self.assertIn("XGramNumericSearch", content)
++
++    @unittest.skipUnless(shutil.which("swiftc"), "Swift host")
++    def test_numeric_query_forms(self):
++        path = ROOT / "submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift"
++        source = path.read_text(encoding="utf-8")
++        parser = source[source.index("public enum XGramNumericSearch"):source.index("public extension TelegramEngine")]
++        with tempfile.TemporaryDirectory() as work:
++            runner = Path(work) / "main.swift"
++            runner.write_text('''
++import Foundation
++public struct PeerId: Equatable {
++    typealias Namespace = Int
++    let namespace: Int
++    let id: Int64
++}
++extension Int64 {
++    static func _internalFromInt64Value(_ value: Int64) -> Int64 { value }
++}
++public enum EnginePeer { public typealias Id = PeerId }
++enum Namespaces { enum Peer { static let CloudUser = 0, CloudGroup = 1, CloudChannel = 2 } }
++''' + parser + '''
++for text in ["12345", "id:12345", " ID 12345 ", "id: 12345"] {
++    let ids = XGramNumericSearch.ids(text)
++    precondition(ids.count == 3 && ids.allSatisfy { $0.id == 12345 })
++}
++for text in ["-1000000012345", "-10012345"] {
++    precondition(XGramNumericSearch.ids(text) == [PeerId(namespace: 2, id: 12345)])
++}
++precondition(XGramNumericSearch.ids("-12345") == [PeerId(namespace: 1, id: 12345)])
++for text in ["id:", "0", "1.5", "💡", "1234k", "999999999999999999999", "+12345"] {
++    precondition(XGramNumericSearch.ids(text).isEmpty)
++}
++''', encoding="utf-8")
++            subprocess.run(["swift", str(runner)], check=True, timeout=90)
 diff --git a/build-system/xgram/test_lab_b17.py b/build-system/xgram/test_lab_b17.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..26ee4074075850cd321a0c270380f07a32ecf60f
@@ -12350,10 +12387,10 @@ index 5c7f1190b2dabfd3981a25c262510f1645f46448..44ed0da34b8e147cb72acd669f5a95f6
      public let theme: PresentationTheme
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d12625586c4d9331187bd62362fccd0a0ab8dfa2
+index 0000000000000000000000000000000000000000..53eaaa42bb99372959f0adf7baf7846e67558d48
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1366 @@
+@@ -0,0 +1,1367 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -12975,12 +13012,13 @@ index 0000000000000000000000000000000000000000..d12625586c4d9331187bd62362fccd0a
 +        let query = self.searchBar.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 +        let username = query.hasPrefix("@") ? String(query.dropFirst()) : query
 +        let searchMessages = !query.isEmpty && UserDefaults.standard.bool(forKey: "XGram.hubSearchMessages")
++        let exactIds = XGramNumericSearch.ids(query)
 +        let terms = query.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
 +        let keys = self.orderedKeys.filter { key in
 +            guard self.filteredAccount == nil || self.filteredAccount == key.accountId,
 +                  let row = self.rows[key],
 +                  self.folder.includes(archived: row.archived, unread: row.item.readCounters?.isUnread == true, searching: !query.isEmpty) else { return false }
-+            guard !query.isEmpty else { return true }
++            guard !query.isEmpty, !exactIds.contains(key.peerId) else { return true }
 +            let peer = row.item.renderedPeer.chatMainPeer
 +            if searchMessages, let owner = self.accounts[key.accountId] {
 +                let preview = self.messagePreview(for: row, owner: owner, presentation: self.currentPresentationData)
@@ -25181,19 +25219,19 @@ index 2a769ef0188e7d4a4921d1720012552642b1305e..b891f6af31d07c5abf8449f70810d5ef
  }
  
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
-index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..fc538f48f9a6fa5adaa66a6881e0433b9cc07b93 100644
+index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..f63896368f92c07e3f8e6b4f2246cff443d3feae 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
 @@ -2,6 +2,25 @@ import Foundation
  import SwiftSignalKit
  import Postbox
  
-+private enum XGramNumericSearch {
-+    static func ids(_ raw: String) -> [PeerId] {
++public enum XGramNumericSearch {
++    public static func ids(_ raw: String) -> [EnginePeer.Id] {
 +        var query = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
 +        if query.hasPrefix("id:") || query.hasPrefix("id ") { query = String(query.dropFirst(3)).trimmingCharacters(in: .whitespaces) }
 +        let digits = query.hasPrefix("-") ? query.dropFirst() : query[...]
-+        guard digits.count >= 5, digits.count <= 16, digits.utf8.allSatisfy({ (48 ... 57).contains($0) }),
++        guard !digits.isEmpty, digits.utf8.count <= 16, digits.utf8.allSatisfy({ (48 ... 57).contains($0) }),
 +              let n = Int64(digits), n > 0 && n < 4_503_599_627_370_496 else { return [] }
 +        func peer(_ ns: PeerId.Namespace, _ number: Int64) -> PeerId {
 +            return PeerId(namespace: ns, id: ._internalFromInt64Value(number))
