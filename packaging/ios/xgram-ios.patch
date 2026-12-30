@@ -8518,11 +8518,14 @@ index 0000000000000000000000000000000000000000..8e26e5c6f0170a82b620d52a9899cae0
 +        self.assertIn("XGramNumericSearch", content)
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d5401b56568f8763acd2a4b910da277d82200866
+index 0000000000000000000000000000000000000000..67eef338021f8f17aaaee02a564d6bf7f14251a7
 --- /dev/null
 +++ b/build-system/xgram/test_lab_privacy.py
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,123 @@
 +from pathlib import Path
++import shutil
++import subprocess
++import tempfile
 +import unittest
 +
 +ROOT = Path(__file__).resolve().parents[2]
@@ -8581,6 +8584,67 @@ index 0000000000000000000000000000000000000000..d5401b56568f8763acd2a4b910da277d
 +        self.assertIn("startStandalone(next:", alert)
 +        self.assertIn("xgramConfirmStoryView", source(LIST / "ChatListController.swift"))
 +        self.assertIn('UserDefaults.standard.bool(forKey: "XGram.confirmStories")', source(LIST / "ChatListController.swift"))
++
++
++class Journals(unittest.TestCase):
++    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler required")
++    def test_journal_model(self):
++        with tempfile.TemporaryDirectory() as work:
++            runner = Path(work) / "main.swift"
++            runner.write_text("""
++var sample = XGramPresenceBaseline()
++precondition(!sample.receive(online: true, until: 30, now: 10))
++precondition(sample.receive(online: false, until: 0, now: 20))
++precondition(!sample.receive(online: nil, until: 0, now: 22))
++precondition(!sample.receive(online: true, until: 30, now: 25))
++precondition(!sample.receive(online: false, until: 0, now: 31))
++let noticed = XGramJournalEvent(messageId: 1, observed: 110, telegram: nil, online: nil)
++let exact = XGramJournalEvent(messageId: 1, observed: nil, telegram: 100, online: nil)
++let result = noticed.merging(exact)
++precondition(result.observed == 110 && result.telegram == 100)
++precondition(result == exact.merging(noticed))
++for days in [7, 30, 90] {
++    let deadline = Int64(days) * 86400 + 110
++    precondition(result.retained(days: days, now: deadline))
++    precondition(!result.retained(days: days, now: deadline + 1))
++    precondition(result.retained(days: 0, now: deadline + 1))
++}
++""", encoding="utf-8")
++            binary = Path(work) / "journal"
++            subprocess.run(["swiftc", str(CORE / "Settings/XGramJournalModel.swift"), str(runner), "-o", str(binary)], check=True)
++            subprocess.run([str(binary)], check=True)
++
++    def test_isolated_encrypted_storage(self):
++        vault = source(CORE / "Settings/XGramJournalStore.swift")
++        for guard in ["kSecAttrAccessibleWhenUnlockedThisDeviceOnly", "AES.GCM.open", "AES.GCM.seal",
++                      "transaction.getPreferencesEntry", "transaction.setPreferencesEntry",
++                      "case reads", "case activity", "case clear", "case watch", "case retention"]:
++            self.assertIn(guard, vault)
++        for forbidden in ["UserDefaults", ".synchronize(", "URLSession", "Timer(", ".network", ".request("]:
++            self.assertNotIn(forbidden, vault)
++
++    def test_live_updates_only(self):
++        capture = source(CORE / "Settings/XGramJournalCapture.swift")
++        for guard in ['XGramExperiments.enabled("A11")', 'XGramExperiments.enabled("A12")',
++                      "isPeerContact", "readDatesPrivate", "message.author?.id", "message.isSelfExpiring",
++                      ".ReadOutbox(", ".MergePeerPresences(", "explicit", ".userStatusOnline", ".userStatusOffline"]:
++            self.assertIn(guard, capture)
++        for token in ["Timer(", "getDifference(", ".network", "fetch(", "getOutboxReadDate("]:
++            self.assertNotIn(token, capture)
++        stats = source(CORE / "TelegramEngine/Messages/MessageReadStats.swift")
++        self.assertEqual(stats.count("getOutboxReadDate("), 1)
++        self.assertIn("xgramJournalExactRead", stats)
++        self.assertEqual(source(CORE / "State/Core/SyncCoreExecutors.swift").count("xgramLive: true"), 1)
++        self.assertEqual(source(CORE / "State/AccountStateManager+ProcessBatch.swift").count("xgramLive: true"), 1)
++        self.assertNotIn("xgramLive: true", source(CORE / "State/Sync/DifferencePolicy.swift"))
++
++    def test_manage_from_privacy(self):
++        menu = source(SETTINGS / "XGramPrivacySettingsController.swift")
++        self.assertIn("xgramJournalController", menu)
++        ui = source(SETTINGS / "XGramJournalController.swift")
++        for code in ["Telegram", "observed", "онлайн", "makeContactSelectionController", ".watch(",
++                     ".clear(", ".retention(", "ItemListController", "textAlertController"]:
++            self.assertIn(code, ui)
 diff --git a/build-system/xgram/test_profile_metadata.py b/build-system/xgram/test_profile_metadata.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..9c37a586f65fee6108f2fda8d98fb6b9d6804a82
@@ -8895,12 +8959,19 @@ index 0000000000000000000000000000000000000000..e9de07c9a1b2be02fbb007bf79cbfe02
 +if __name__ == "__main__":
 +    main()
 diff --git a/docs/state-sync.md b/docs/state-sync.md
-index 13f4df681756ee547fff35508c9311b77e815ff3..5c6c74ff8505035777d35f924abd19c7045fb876 100644
+index 13f4df681756ee547fff35508c9311b77e815ff3..cad1a27be2066a23937fa694b7b84a90c76dc3ac 100644
 --- a/docs/state-sync.md
 +++ b/docs/state-sync.md
-@@ -1,5 +1,13 @@
+@@ -1,5 +1,20 @@
  # Account state sync (TelegramCore)
  
++XGram Test can journal advancing private outbox reads and explicit contact status changes.
++Only the two pushed-batch entry points pass `xgramLive` to `FinalStateReplayer`. Capture reads
++the pre-replay maxima and persists events only for accepted transactions. Difference requests,
++prebuilt and rejected states break activity continuity. The first visible status establishes a
++baseline. Exact read times come from the normal per-message stats response. No journal requests
++are scheduled. The encrypted indices and pages belong to this account's Postbox.
++
 +XGram uses the replay's account-specific archive batch for cloud deletions and view-once expiry. A remote
 +content read, an in-order expired replacement or an edit can replace the original before the local autoclear
 +timer runs. Each path captures the original before replacement. The local timer commits its own batch.
@@ -15670,12 +15741,219 @@ index 0000000000000000000000000000000000000000..52d03889a33ddd060b9c6900932ac9f6
 +        return .single(xgramArchivedAttachmentImage(data).map { .image($0) } ?? .unavailable)
 +    }
 +}
+diff --git a/submodules/SettingsUI/Sources/XGramJournalController.swift b/submodules/SettingsUI/Sources/XGramJournalController.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830fb4e9710
+--- /dev/null
++++ b/submodules/SettingsUI/Sources/XGramJournalController.swift
+@@ -0,0 +1,201 @@
++import AccountContext
++import AlertUI
++import Display
++import ItemListUI
++import PresentationDataUtils
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import UIKit
++
++func xgramJournalTitle(_ kind: XGramJournalKind, ru: Bool) -> String {
++    switch kind {
++    case .reads: return ru ? "Журнал прочтений" : "Read Receipts"
++    case .activity: return ru ? "Журнал видимой активности" : "Visible Activity"
++    }
++}
++
++private func xgramRetentionLabel(_ days: Int, ru: Bool) -> String {
++    if days == 0 { return ru ? "Без ограничения" : "Forever" }
++    return ru ? "\(days) дней" : "\(days) days"
++}
++
++private enum JournalAction: Equatable {
++    case note
++    case retention(Int)
++    case chooseContact
++    case watch(Bool)
++    case person(EnginePeer.Id, String)
++    case more
++    case clear
++    case retry
++}
++
++private struct JournalEntry: ItemListNodeEntry {
++    let presentation: ItemListPresentationData
++    let section: ItemListSectionId
++    let stableId: String
++    let position: Int
++    let text: String
++    let label: String
++    let action: JournalAction
++
++    static func < (lhs: Self, rhs: Self) -> Bool { lhs.position < rhs.position }
++
++    func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
++        let run = arguments as! (JournalAction) -> Void
++        switch self.action {
++        case .note:
++            return ItemListTextItem(presentationData: presentationData, text: .plain(self.text), sectionId: self.section)
++        case .retention, .person:
++            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: self.text, label: self.label, sectionId: self.section, style: .blocks, action: { run(self.action) })
++        case let .watch(value):
++            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: self.text, value: value, maximumNumberOfLines: 0, sectionId: self.section, style: .blocks, updated: { run(.watch($0)) })
++        case .chooseContact, .more, .clear, .retry:
++            return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: self.text, kind: self.action == .clear ? .destructive : .generic, alignment: .natural, sectionId: self.section, style: .blocks, action: { run(self.action) })
++        }
++    }
++}
++
++func xgramJournalController(context: AccountContext, kind: XGramJournalKind, person: (EnginePeer.Id, String)? = nil) -> ViewController {
++    var push: ((ViewController) -> Void)?
++    var present: ((ViewController) -> Void)?
++    var limit = 80
++    let window = ValuePromise<Int>(limit)
++    let change: (XGramJournalChange) -> Void = { change in
++        let _ = (context.account.xgramChangeJournal(kind, change)
++        |> deliverOnMainQueue).startStandalone(next: { ok in
++            guard !ok, kind.enabled else { return }
++            let strings = context.sharedContext.currentPresentationData.with { $0.strings }
++            let ru = strings.baseLanguageCode.hasPrefix("ru")
++            var notice = ru ? "Не удалось изменить журнал. Проверьте доступ к защищённым данным." : "Could not update the journal. Make sure protected data is accessible."
++            if case .watch(_, true) = change {
++                notice += ru ? " Можно выбрать только контакт Telegram." : " Only Telegram contacts are eligible."
++            }
++            window.set(limit)
++            present?(textAlertController(context: context, title: xgramJournalTitle(kind, ru: ru), text: notice, actions: [TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})]))
++        })
++    }
++    let run: (JournalAction) -> Void = { action in
++        guard kind.enabled else { return }
++        let data = context.sharedContext.currentPresentationData.with { $0 }
++        let ru = data.strings.baseLanguageCode.hasPrefix("ru")
++        switch action {
++        case .note:
++            break
++        case let .retention(current):
++            let sheet = ActionSheetController(presentationData: data)
++            let choices: [ActionSheetItem] = [7, 30, 90, 0].map { days in
++                return ActionSheetCheckboxItem(title: xgramRetentionLabel(days, ru: ru), label: "", value: current == days, style: .alignRight, action: { [weak sheet] _ in
++                    sheet?.dismissAnimated()
++                    if current != days { change(.retention(days)) }
++                })
++            }
++            sheet.setItemGroups([ActionSheetItemGroup(items: choices), ActionSheetItemGroup(items: [
++                ActionSheetButtonItem(title: data.strings.Common_Cancel, action: { [weak sheet] in sheet?.dismissAnimated() })
++            ])])
++            present?(sheet)
++        case .chooseContact:
++            let picker = context.sharedContext.makeContactSelectionController(ContactSelectionControllerParams(context: context, style: .glass, title: { _ in
++                return ru ? "Выберите контакт" : "Select Contact"
++            }, isPeerEnabled: { contact in
++                guard case let .peer(peer, global, _) = contact, case let .user(user) = peer else { return false }
++                return !global && user.botInfo == nil && user.id != context.account.peerId
++            }))
++            let _ = (picker.result |> take(1) |> deliverOnMainQueue).startStandalone(next: { result in
++                guard let (peers, _, _, _, _, _) = result, let first = peers.first,
++                      case let .peer(peer, _, _) = first else { return }
++                change(.watch(peer.id, true))
++            })
++            push?(picker)
++        case let .watch(value):
++            if let person { change(.watch(person.0, value)) }
++        case let .person(id, name):
++            push?(xgramJournalController(context: context, kind: kind, person: (id, name)))
++        case .more:
++            limit += 80
++            window.set(limit)
++        case .retry:
++            window.set(limit)
++        case .clear:
++            let title = person?.1 ?? xgramJournalTitle(kind, ru: ru)
++            let notice = ru ? "Удалить локальные записи? Выбор контактов и сообщения сохранятся." : "Delete local entries? Messages and contact selection will be kept."
++            present?(textAlertController(context: context, title: title, text: notice, actions: [
++                TextAlertAction(type: .defaultAction, title: data.strings.Common_Cancel, action: {}),
++                TextAlertAction(type: .destructiveAction, title: data.strings.Common_Delete, action: { change(.clear(person?.0)) })
++            ]))
++        }
++    }
++    let journal = window.get() |> mapToSignal { limit in
++        return context.account.xgramJournal(kind, peer: person?.0, limit: limit)
++    }
++    let signal = combineLatest(context.sharedContext.presentationData, journal)
++    |> deliverOnMainQueue
++    |> map { presentation, view -> (ItemListControllerState, (ItemListNodeState, Any)) in
++        let ru = presentation.strings.baseLanguageCode.hasPrefix("ru")
++        let data = ItemListPresentationData(presentation)
++        var entries: [JournalEntry] = []
++        func row(_ section: Int32, _ id: String, _ text: String, _ action: JournalAction = .note, _ label: String = "") {
++            entries.append(JournalEntry(presentation: data, section: section, stableId: id, position: entries.count, text: text, label: label, action: action))
++        }
++        let title = xgramJournalTitle(kind, ru: ru)
++        if !kind.enabled {
++            row(0, "disabled", ru ? "Журнал выключен." : "Journal disabled.")
++        } else {
++            if view.failed {
++                row(0, "error", ru ? "Не удалось прочитать или сохранить часть записей. Разблокируйте устройство и повторите." : "Some entries could not be read or saved. Unlock your device and try again.")
++                row(0, "retry", ru ? "Повторить" : "Retry", .retry)
++            }
++            if person == nil {
++                if kind == .reads {
++                    row(1, "about", ru ? "Только ваши исходящие в личных чатах. «Замечено» — момент получения отметки. Точное время появится, если Telegram вернёт его при открытии сведений о прочтении." : "Your outgoing private messages only. Observed is when the app received the read update. Telegram may return the exact time when you open read details.")
++                } else {
++                    row(1, "about", ru ? "Только видимые изменения статуса выбранных контактов. Первый статус задаёт точку отсчёта. Пропуски не восстанавливаются." : "Only visible changes for selected contacts. The first status sets a baseline. Gaps are never filled.")
++                    row(1, "add", ru ? "Выбрать контакт" : "Select Contact", .chooseContact)
++                }
++                row(1, "retention", ru ? "Хранить записи" : "Keep Entries", .retention(view.days), xgramRetentionLabel(view.days, ru: ru))
++                row(1, "expiry", ru ? "При сокращении срока старые записи удаляются сразу." : "Shortening the period removes older entries immediately.")
++                if view.people.isEmpty && !view.failed { row(2, "empty", ru ? "Записей пока нет." : "No entries yet.") }
++                for peer in view.people {
++                    let prefix = peer.watched ? "✓ " : ""
++                    row(2, "peer.\(peer.id.toInt64())", peer.title, .person(peer.id, peer.title), prefix + String(peer.count))
++                }
++            } else {
++                if kind == .activity {
++                    row(1, "watch", ru ? "Сохранять изменения статуса" : "Save Status Changes", .watch(view.watched))
++                }
++                let formatter = DateFormatter()
++                formatter.locale = Locale(identifier: ru ? "ru_RU" : "en_US")
++                formatter.dateStyle = .medium
++                formatter.timeStyle = .medium
++                func date(_ seconds: Int64) -> String { formatter.string(from: Date(timeIntervalSince1970: TimeInterval(seconds))) }
++                if view.events.isEmpty && !view.failed { row(2, "empty", ru ? "Записей пока нет." : "No entries yet.") }
++                for (i, event) in view.events.enumerated() {
++                    var lines: [String] = []
++                    if let id = event.messageId { lines.append((ru ? "Сообщение №" : "Message #") + String(id)) }
++                    if let time = event.telegram { lines.append("Telegram · " + date(time)) }
++                    if let observed = event.observed {
++                        var label = ru ? "Замечено" : "Observed"
++                        if let online = event.online {
++                            label = ru ? (online ? "онлайн" : "офлайн") : (online ? "Online" : "Offline")
++                        }
++                        lines.append(label + " · " + date(observed))
++                    }
++                    row(2, "event.\(i)", lines.joined(separator: "\n"))
++                }
++                if view.hasMore { row(2, "more", ru ? "Показать ещё" : "Show More", .more) }
++            }
++            if !view.events.isEmpty || view.people.contains(where: { $0.count > 0 }) {
++                let clear = person == nil ? (ru ? "Очистить журнал" : "Clear Journal") : (ru ? "Очистить записи чата" : "Clear Chat Entries")
++                row(3, "clear", clear, .clear)
++            }
++        }
++        let state = ItemListControllerState(presentationData: data, title: .text(kind.enabled ? (person?.1 ?? title) : title), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
++        let list = ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled)
++        return (state, (list, run))
++    }
++    let controller = ItemListController(context: context, state: signal)
++    push = { [weak controller] in controller?.push($0) }
++    present = { [weak controller] in controller?.present($0, in: .window(.root)) }
++    return controller
++}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..826ef1674c9119c63d6a2b9b713e75d84a25808a
+index 0000000000000000000000000000000000000000..d04f5a1367ffa44148dfbd91c3b5efcd62f669ba
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,65 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -15732,6 +16010,8 @@ index 0000000000000000000000000000000000000000..826ef1674c9119c63d6a2b9b713e75d8
 +            .init("A13", "Прочитать до сообщения в режиме призрака", "Read through message in Ghost Mode"),
 +            .init("B09", "Дополнительные настройки режима призрака", "Additional Ghost Mode settings"),
 +            .init("B10", "Подтверждение перед просмотром историй", "Confirm before viewing stories"),
++            .init("A11", "Локальный журнал прочтений", "Local read journal"),
++            .init("A12", "Журнал видимой активности контактов", "Visible contact activity journal"),
 +        ]),
 +        ("Внешний вид", "Appearance", [
 +        ]),
@@ -16146,10 +16426,10 @@ index 0000000000000000000000000000000000000000..0bc49278534b03549159d292b5ddb5a5
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift b/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..20a63c349ef314fa70c0d6a74f0e5a340b953cf9
+index 0000000000000000000000000000000000000000..d907ab2311f655591f826695e07ca0ba7f8de2da
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramPrivacySettingsController.swift
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,278 @@
 +import AccountContext
 +import AlertUI
 +import Display
@@ -16288,6 +16568,7 @@ index 0000000000000000000000000000000000000000..20a63c349ef314fa70c0d6a74f0e5a34
 +        case exception(XGramPrivacyOption, String)
 +        case chatExceptions
 +        case sharedProfile(Bool)
++        case journal(XGramJournalKind)
 +    }
 +
 +    var presentation: ItemListPresentationData
@@ -16303,6 +16584,8 @@ index 0000000000000000000000000000000000000000..20a63c349ef314fa70c0d6a74f0e5a34
 +    func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
 +        let actions = arguments as! XGramPrivacyActions
 +        switch self.content {
++        case let .journal(kind):
++            return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: self.text, label: "", sectionId: self.section, style: .blocks, action: { actions.journal(kind) })
 +        case let .sharedProfile(value):
 +            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: self.text, value: value, maximumNumberOfLines: 0, sectionId: self.section, style: .blocks, updated: { updatedValue in
 +                let _ = actions.account.xgramUseSharedGhostProfile(updatedValue).startStandalone()
@@ -16324,6 +16607,7 @@ index 0000000000000000000000000000000000000000..20a63c349ef314fa70c0d6a74f0e5a34
 +
 +private struct XGramPrivacyActions {
 +    let account: Account
++    let journal: (XGramJournalKind) -> Void
 +    let chooseChat: () -> Void
 +    let chooseValue: (XGramPrivacyOption) -> Void
 +}
@@ -16343,7 +16627,9 @@ index 0000000000000000000000000000000000000000..20a63c349ef314fa70c0d6a74f0e5a34
 +private func xgramPrivacySettingsController(context: AccountContext, peer: EnginePeer?) -> ViewController {
 +    var push: ((ViewController) -> Void)?
 +    var present: ((ViewController) -> Void)?
-+    let actions = XGramPrivacyActions(account: context.account, chooseChat: {
++    let actions = XGramPrivacyActions(account: context.account, journal: { kind in
++        if kind.enabled { push?(xgramJournalController(context: context, kind: kind)) }
++    }, chooseChat: {
 +        let strings = context.sharedContext.currentPresentationData.with { $0.strings }
 +        let isRussian = strings.baseLanguageCode == "ru" || strings.baseLanguageCode.hasPrefix("ru-")
 +        let picker = context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: context, filter: [.excludeSecretChats, .excludeSavedMessages, .doNotSearchMessages], hasContactSelector: false, title: isRussian ? "Исключения для чатов" : "Chat Exceptions"))
@@ -16407,6 +16693,9 @@ index 0000000000000000000000000000000000000000..20a63c349ef314fa70c0d6a74f0e5a34
 +                    ? "Включите на каждом нужном аккаунте. Первый создаст профиль. Все изменения режима призрака будут общими, кроме исключений чатов. Выключите, чтобы вернуть личные настройки."
 +                    : "Enable on each account you choose. The first creates the profile. Changes to Ghost Mode will apply to all of them, except chat overrides. Turn off to restore individual settings."
 +                entries.append(XGramPrivacyEntry(presentation: presentation, section: section + 1, stableId: 21, text: note, content: .text))
++            }
++            for kind in XGramJournalKind.allCases where kind.enabled {
++                entries.append(XGramPrivacyEntry(presentation: presentation, section: section + 2, stableId: kind == .reads ? 22 : 23, text: xgramJournalTitle(kind, ru: isRussian), content: .journal(kind)))
 +            }
 +        }
 +        let title = peer?.debugDisplayTitle ?? (isRussian ? "Дополнительно" : "Advanced Ghost Mode")
@@ -18190,6 +18479,527 @@ index 0000000000000000000000000000000000000000..9f34efe288a69f5934c738078e0a37b8
 +        }
 +    }
 +}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramJournalCapture.swift b/submodules/TelegramCore/Sources/Settings/XGramJournalCapture.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..127a8ee31968574a6f3ee189076fd561d0431bb5
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramJournalCapture.swift
+@@ -0,0 +1,155 @@
++import Foundation
++import Postbox
++internal import TelegramApi
++
++func xgramJournalPersonal(_ transaction: Transaction, account: PeerId, peer: PeerId) -> Bool {
++    guard peer != account, peer.namespace == Namespaces.Peer.CloudUser,
++          let user = transaction.getPeer(peer) as? TelegramUser,
++          !user.isDeleted, user.botInfo == nil, !user.flags.contains(.isSupport), !isServicePeer(user) else { return false }
++    return true
++}
++
++private func xgramJournalOutgoing(_ transaction: Transaction, account: PeerId, id: MessageId) -> Message? {
++    guard id.namespace == Namespaces.Message.Cloud, id.id > 0,
++          xgramJournalPersonal(transaction, account: account, peer: id.peerId),
++          (transaction.getPeerCachedData(peerId: id.peerId) as? CachedUserData)?.flags.contains(.readDatesPrivate) != true,
++          let message = transaction.getMessage(id), message.author?.id == account,
++          !message.flags.contains(.Incoming), !message.isSelfExpiring, message.scheduleTime == nil,
++          !message.media.contains(where: { $0 is TelegramMediaAction || $0 is TelegramMediaPaidContent }) else { return nil }
++    return message
++}
++
++/// A request already in flight must not recreate a row after the user cleared it.
++func xgramJournalExactRead(transaction: Transaction, account: PeerId, id: MessageId, date: Int32, initial: Data?) {
++    guard XGramExperiments.enabled("A11"), date > 0,
++          transaction.getPreferencesEntry(key: XGramJournalKind.reads.revisionSlot)?.data == initial,
++          let message = xgramJournalOutgoing(transaction, account: account, id: id), date >= message.timestamp else { return }
++    do {
++        let now = Int64(Date().timeIntervalSince1970)
++        let store = try XGramJournalStore(transaction: transaction, kind: .reads)
++        try store.trim(now: now)
++        try store.record(.init(messageId: id.id, observed: nil, telegram: Int64(date), online: nil), peer: id.peerId, now: now)
++        try store.commit()
++    } catch {
++        xgramJournalError(transaction, .reads)
++    }
++}
++
++/// Lives with a single account manager. No timestamps from a prior process or
++/// a getDifference response are used as a baseline for a new live transition.
++final class XGramJournalSession {
++    private var revision: UUID?
++    private var states: [PeerId: XGramPresenceBaseline] = [:]
++    private var tokens: [NSObjectProtocol] = []
++    private let lock = NSLock()
++
++    deinit {
++        for token in self.tokens { NotificationCenter.default.removeObserver(token) }
++    }
++
++    func reset() {
++        self.lock.lock()
++        defer { self.lock.unlock() }
++        self.states.removeAll()
++    }
++
++    func receive(peer: PeerId, online: Bool?, until: Int64, now: Int64, revision: UUID) -> Bool {
++        self.lock.lock()
++        defer { self.lock.unlock() }
++        if self.tokens.isEmpty {
++            for name in [XGramExperiments.changed, Notification.Name("UIApplicationDidEnterBackgroundNotification")] {
++                self.tokens.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
++                    self?.reset()
++                })
++            }
++        }
++        if self.revision != revision {
++            self.states.removeAll()
++            self.revision = revision
++        }
++        return self.states[peer, default: XGramPresenceBaseline()].receive(online: online, until: until, now: now)
++    }
++}
++
++/// Capture only the pushed batch's explicit status operations and advancing
++/// outbox IDs. No side effects until replay has accepted this transaction.
++struct XGramLiveJournalBatch {
++    private var ranges: [PeerId: ClosedRange<Int32>] = [:]
++    private var statuses: [(PeerId, Api.UserStatus)] = []
++    private let session: XGramJournalSession
++
++    init?(_ finalState: AccountFinalState, transaction: Transaction, session: XGramJournalSession?) {
++        guard let session else { return nil }
++        let reads = XGramExperiments.enabled("A11")
++        let activity = XGramExperiments.enabled("A12") && transaction.getPreferencesEntry(key: XGramJournalKind.activity.slot) != nil
++        guard reads || activity else { return nil }
++        self.session = session
++        for operation in finalState.state.operations {
++            switch operation {
++            case let .ReadOutbox(id, _) where reads:
++                guard id.namespace == Namespaces.Message.Cloud, id.peerId.namespace == Namespaces.Peer.CloudUser,
++                      let state = transaction.getPeerReadStates(id.peerId)?.first(where: { $0.0 == Namespaces.Message.Cloud })?.1,
++                      case let .idBased(_, previous, _, _, _) = state, previous >= 0, id.id > previous else { continue }
++                let end = max(id.id, self.ranges[id.peerId]?.upperBound ?? id.id)
++                self.ranges[id.peerId] = (previous + 1) ... end
++            case let .MergePeerPresences(values, explicit) where activity && explicit:
++                for (id, value) in values where !value.isMin {
++                    self.statuses.append((id, value.status))
++                }
++            default:
++                break
++            }
++        }
++    }
++
++    func accepted(transaction: Transaction, account: PeerId) {
++        let now = Int64(Date().timeIntervalSince1970)
++        if !self.ranges.isEmpty && XGramExperiments.enabled("A11") {
++            do {
++                let store = try XGramJournalStore(transaction: transaction, kind: .reads)
++                try store.trim(now: now)
++                for (peer, range) in self.ranges where xgramJournalPersonal(transaction, account: account, peer: peer) {
++                    var first = range.lowerBound
++                    while first <= range.upperBound {
++                        let ids = transaction.messageIdsInRange(peerId: peer, namespace: Namespaces.Message.Cloud, range: first ... range.upperBound, limit: 128)
++                        for id in ids where xgramJournalOutgoing(transaction, account: account, id: id) != nil {
++                            try store.record(.init(messageId: id.id, observed: now, telegram: nil, online: nil), peer: peer, now: now)
++                        }
++                        guard let last = ids.last?.id, last >= first, last < range.upperBound, ids.count == 128 else { break }
++                        first = last + 1
++                    }
++                }
++                try store.commit()
++            } catch {
++                xgramJournalError(transaction, .reads)
++            }
++        }
++        guard !self.statuses.isEmpty, XGramExperiments.enabled("A12") else { return }
++        do {
++            let store = try XGramJournalStore(transaction: transaction, kind: .activity)
++            try store.trim(now: now)
++            for (id, status) in self.statuses where store.watches(id) {
++                var online: Bool?
++                var until: Int64 = 0
++                if transaction.isPeerContact(peerId: id), xgramJournalPersonal(transaction, account: account, peer: id) {
++                    switch status {
++                    case let .userStatusOnline(value):
++                        online = true
++                        until = Int64(value.expires)
++                    case let .userStatusOffline(value):
++                        if value.wasOnline > 0 { online = false }
++                    default:
++                        break
++                    }
++                }
++                if self.session.receive(peer: id, online: online, until: until, now: now, revision: store.revision), let online {
++                    try store.record(.init(messageId: nil, observed: now, telegram: nil, online: online), peer: id, now: now)
++                }
++            }
++            try store.commit()
++        } catch {
++            self.session.reset()
++            xgramJournalError(transaction, .activity)
++        }
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramJournalModel.swift b/submodules/TelegramCore/Sources/Settings/XGramJournalModel.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa7d3a7d5acc896d060c64659d08ff2a6464c3f3
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramJournalModel.swift
+@@ -0,0 +1,38 @@
++import Foundation
++
++/// A read update tells us when we noticed a read, not when it happened.
++/// Only Telegram's per-message response may populate the second timestamp.
++public struct XGramJournalEvent: Codable, Equatable {
++    public let messageId: Int32?
++    public let observed: Int64?
++    public let telegram: Int64?
++    public let online: Bool?
++
++    var time: Int64 { self.observed ?? self.telegram ?? 0 }
++
++    func retained(days: Int, now: Int64) -> Bool {
++        return days == 0 || self.time >= now - Int64(days) * 86_400
++    }
++
++    func merging(_ other: Self) -> Self {
++        return Self(messageId: self.messageId, observed: self.observed ?? other.observed, telegram: other.telegram ?? self.telegram, online: nil)
++    }
++}
++
++/// A first sample, a hidden status, a clock rollback and an expired online
++/// indication all break continuity. Expiry itself never generates an event.
++struct XGramPresenceBaseline {
++    private var online: Bool?
++    private var expires: Int64 = 0
++    private var last: Int64 = 0
++
++    mutating func receive(online: Bool?, until: Int64, now: Int64) -> Bool {
++        if self.last > now || (self.online == true && self.expires <= now) { self.online = nil }
++        let next = online == true && until <= now ? nil : online
++        let changed = self.online != nil && next != nil && self.online != next
++        self.online = next
++        self.expires = until
++        self.last = now
++        return changed
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift b/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..1866daf8189e9c3683cbd99796f0d8c1b76cecca
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift
+@@ -0,0 +1,310 @@
++import CryptoKit
++import Foundation
++import Postbox
++import Security
++import SwiftSignalKit
++
++public enum XGramJournalKind: String, CaseIterable {
++    case reads = "A11"
++    case activity = "A12"
++
++    public var enabled: Bool { XGramExperiments.enabled(self.rawValue) }
++    var slot: ValueBoxKey { ValueBoxKey("xgram.journal.v1." + self.rawValue) }
++    var revisionSlot: ValueBoxKey { ValueBoxKey("xgram.journal.rev.v1." + self.rawValue) }
++    var issue: ValueBoxKey { ValueBoxKey("xgram.journal.issue.v1." + self.rawValue) }
++}
++
++public enum XGramJournalChange {
++    case watch(EnginePeer.Id, Bool)
++    case clear(EnginePeer.Id?)
++    case retention(Int)
++}
++
++public struct XGramJournalView {
++    public struct Person {
++        public let id: EnginePeer.Id
++        public let title: String
++        public let watched: Bool
++        public let count: Int
++    }
++    public var days = 30
++    public var people: [Person] = []
++    public var events: [XGramJournalEvent] = []
++    public var hasMore = false
++    public var watched = false
++    public var failed = false
++}
++
++private enum JournalError: Error { case unavailable }
++
++private struct JournalPage: Codable, Equatable {
++    let id: String
++    let count: Int
++    let oldest: Int64
++    let newest: Int64
++    let minMessage: Int32?
++    let maxMessage: Int32?
++
++    init(id: String, rows: [XGramJournalEvent]) {
++        self.id = id
++        self.count = rows.count
++        self.oldest = rows.map(\.time).min() ?? 0
++        self.newest = rows.map(\.time).max() ?? 0
++        self.minMessage = rows.compactMap(\.messageId).min()
++        self.maxMessage = rows.compactMap(\.messageId).max()
++    }
++}
++
++private struct JournalIndex: Codable, Equatable {
++    var days = 30
++    var contacts: Set<Int64> = []
++    var pages: [Int64: [JournalPage]] = [:]
++    var revision = UUID()
++}
++
++private struct JournalEnvelope: Codable {
++    let id: String
++    let box: Data
++}
++
++/// Each account stores its own random Keychain reference per journal. The contact
++/// list and page index are encrypted too. Stage all writes until every seal succeeds.
++final class XGramJournalStore {
++    private let kind: XGramJournalKind
++    private let transaction: Transaction
++    private let key: SymmetricKey
++    private let keyId: String
++    private let newKey: Bool
++    private let original: JournalIndex
++    private var index: JournalIndex
++    private var staged: [String: [XGramJournalEvent]] = [:]
++    private var removed: Set<String> = []
++
++    var revision: UUID { self.index.revision }
++
++    private static func query(_ id: String) -> [String: Any] {
++        return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "XGram.PrivateJournal.v1", kSecAttrAccount as String: id]
++    }
++
++    private static func loadKey(_ id: String) throws -> SymmetricKey {
++        var query = self.query(id)
++        query[kSecReturnData as String] = true
++        query[kSecMatchLimit as String] = kSecMatchLimitOne
++        var item: CFTypeRef?
++        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let bytes = item as? Data, bytes.count == 32 else {
++            throw JournalError.unavailable
++        }
++        return SymmetricKey(data: bytes)
++    }
++
++    init(transaction: Transaction, kind: XGramJournalKind) throws {
++        self.transaction = transaction
++        self.kind = kind
++        if let record = transaction.getPreferencesEntry(key: kind.slot) {
++            let envelope = try JSONDecoder().decode(JournalEnvelope.self, from: record.data)
++            let key = try Self.loadKey(envelope.id)
++            let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: envelope.box), using: key, authenticating: Data(kind.rawValue.utf8))
++            let index = try JSONDecoder().decode(JournalIndex.self, from: bytes)
++            guard [0, 7, 30, 90].contains(index.days) else { throw JournalError.unavailable }
++            self.key = key
++            self.keyId = envelope.id
++            self.newKey = false
++            self.index = index
++            self.original = index
++        } else {
++            self.key = SymmetricKey(size: .bits256)
++            self.keyId = UUID().uuidString
++            self.newKey = true
++            let index = JournalIndex()
++            self.index = index
++            self.original = index
++        }
++    }
++
++    private func pageKey(_ id: String) -> ValueBoxKey { ValueBoxKey("xgram.journal.page.v1." + id) }
++
++    private func rows(_ page: JournalPage) throws -> [XGramJournalEvent] {
++        if let staged = self.staged[page.id] { return staged }
++        guard let record = self.transaction.getPreferencesEntry(key: self.pageKey(page.id)) else { throw JournalError.unavailable }
++        let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: record.data), using: self.key, authenticating: Data(page.id.utf8))
++        return try JSONDecoder().decode([XGramJournalEvent].self, from: bytes)
++    }
++
++    private func seal<T: Encodable>(_ value: T, label: String) throws -> Data {
++        guard let box = try AES.GCM.seal(JSONEncoder().encode(value), using: self.key, authenticating: Data(label.utf8)).combined else {
++            throw JournalError.unavailable
++        }
++        return box
++    }
++
++    func commit() throws {
++        guard self.index != self.original || !self.staged.isEmpty || !self.removed.isEmpty else { return }
++        let envelope = try JournalEnvelope(id: self.keyId, box: self.seal(self.index, label: self.kind.rawValue))
++        let index = try JSONEncoder().encode(envelope)
++        var pages: [String: Data] = [:]
++        for (id, rows) in self.staged where !self.removed.contains(id) {
++            pages[id] = try self.seal(rows, label: id)
++        }
++        guard self.kind.enabled else { return }
++        if self.newKey {
++            var attrs = Self.query(self.keyId)
++            attrs[kSecValueData as String] = self.key.withUnsafeBytes { Data($0) }
++            attrs[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
++            guard SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess else { throw JournalError.unavailable }
++        }
++        for id in self.removed { self.transaction.setPreferencesEntry(key: self.pageKey(id), value: nil) }
++        for (id, bytes) in pages { self.transaction.setPreferencesEntry(key: self.pageKey(id), value: PreferencesEntry(data: bytes)) }
++        self.transaction.setPreferencesEntry(key: self.kind.slot, value: PreferencesEntry(data: index))
++        if self.index.revision != self.original.revision {
++            self.transaction.setPreferencesEntry(key: self.kind.revisionSlot, value: PreferencesEntry(data: Data(self.index.revision.uuidString.utf8)))
++        }
++        self.transaction.setPreferencesEntry(key: self.kind.issue, value: nil)
++    }
++
++    func watches(_ peer: EnginePeer.Id) -> Bool { self.index.contacts.contains(peer.toInt64()) }
++
++    func record(_ event: XGramJournalEvent, peer: EnginePeer.Id, now: Int64) throws {
++        guard event.retained(days: self.index.days, now: now) else { return }
++        let id = peer.toInt64()
++        var pages = self.index.pages[id] ?? []
++        if let message = event.messageId {
++            for i in pages.indices.reversed() where message >= (pages[i].minMessage ?? .max) && message <= (pages[i].maxMessage ?? .min) {
++                var rows = try self.rows(pages[i])
++                if let j = rows.firstIndex(where: { $0.messageId == message }) {
++                    let updated = rows[j].merging(event)
++                    guard updated != rows[j] else { return }
++                    rows[j] = updated
++                    self.staged[pages[i].id] = rows
++                    pages[i] = JournalPage(id: pages[i].id, rows: rows)
++                    self.index.pages[id] = pages
++                    return
++                }
++            }
++        }
++        var rows: [XGramJournalEvent] = []
++        var pageId = UUID().uuidString
++        if let tail = pages.last, tail.count < 128 {
++            rows = try self.rows(tail)
++            pageId = tail.id
++            pages.removeLast()
++        }
++        rows.append(event)
++        self.staged[pageId] = rows
++        pages.append(JournalPage(id: pageId, rows: rows))
++        self.index.pages[id] = pages
++    }
++
++    func trim(now: Int64) throws {
++        guard self.index.days != 0 else { return }
++        let threshold = now - Int64(self.index.days) * 86_400
++        for (peer, pages) in self.index.pages where pages.contains(where: { $0.oldest < threshold }) {
++            var kept: [JournalPage] = []
++            for page in pages {
++                if page.newest < threshold {
++                    self.removed.insert(page.id)
++                } else if page.oldest < threshold {
++                    let rows = try self.rows(page).filter { $0.time >= threshold }
++                    self.staged[page.id] = rows
++                    kept.append(JournalPage(id: page.id, rows: rows))
++                } else {
++                    kept.append(page)
++                }
++            }
++            self.index.pages[peer] = kept.isEmpty ? nil : kept
++        }
++    }
++
++    func change(_ change: XGramJournalChange, accountPeerId: EnginePeer.Id) -> Bool {
++        switch change {
++        case let .watch(peer, enabled):
++            guard self.kind == .activity else { return false }
++            if enabled {
++                guard self.transaction.isPeerContact(peerId: peer),
++                      xgramJournalPersonal(self.transaction, account: accountPeerId, peer: peer) else { return false }
++                self.index.contacts.insert(peer.toInt64())
++            } else {
++                self.index.contacts.remove(peer.toInt64())
++            }
++        case let .clear(peer):
++            for (id, pages) in self.index.pages where peer == nil || id == peer?.toInt64() {
++                self.removed.formUnion(pages.map(\.id))
++                self.index.pages.removeValue(forKey: id)
++            }
++        case let .retention(days):
++            guard [0, 7, 30, 90].contains(days) else { return false }
++            self.index.days = days
++        }
++        self.index.revision = UUID()
++        return true
++    }
++
++    func view(peer: EnginePeer.Id?, limit: Int) throws -> XGramJournalView {
++        var view = XGramJournalView()
++        view.days = self.index.days
++        view.failed = self.transaction.getPreferencesEntry(key: self.kind.issue) != nil
++        if let peer {
++            view.watched = self.watches(peer)
++            let pages = self.index.pages[peer.toInt64()] ?? []
++            for page in pages.reversed() {
++                if view.events.count >= limit { break }
++                view.events.append(contentsOf: try self.rows(page).reversed())
++            }
++            view.hasMore = pages.reduce(0, { $0 + $1.count }) > limit
++            view.events = Array(view.events.prefix(limit))
++            return view
++        }
++        for id in self.index.contacts.union(self.index.pages.keys) {
++            let peerId = EnginePeer.Id(id)
++            let title = self.transaction.getPeer(peerId)?.debugDisplayTitle ?? String(id)
++            let count = self.index.pages[id]?.reduce(0, { $0 + $1.count }) ?? 0
++            view.people.append(.init(id: peerId, title: title.isEmpty ? String(id) : title, watched: self.index.contacts.contains(id), count: count))
++        }
++        view.people.sort { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
++        return view
++    }
++}
++
++func xgramJournalError(_ transaction: Transaction, _ kind: XGramJournalKind) {
++    if kind.enabled && transaction.getPreferencesEntry(key: kind.issue) == nil {
++        transaction.setPreferencesEntry(key: kind.issue, value: PreferencesEntry(data: Data([1])))
++    }
++}
++
++public extension Account {
++    func xgramJournal(_ kind: XGramJournalKind, peer: EnginePeer.Id?, limit: Int) -> Signal<XGramJournalView, NoError> {
++        return combineLatest(self.postbox.preferencesView(keys: [kind.slot, kind.issue]), xgramPrivacyChanges())
++        |> mapToSignal { _, _ -> Signal<XGramJournalView, NoError> in
++            guard kind.enabled else { return .single(XGramJournalView()) }
++            return self.postbox.transaction { transaction in
++                guard kind.enabled else { return XGramJournalView() }
++                do {
++                    let store = try XGramJournalStore(transaction: transaction, kind: kind)
++                    try store.trim(now: Int64(Date().timeIntervalSince1970))
++                    let view = try store.view(peer: peer, limit: limit)
++                    try store.commit()
++                    return view
++                } catch {
++                    return XGramJournalView(failed: true)
++                }
++            }
++        }
++    }
++
++    func xgramChangeJournal(_ kind: XGramJournalKind, _ change: XGramJournalChange) -> Signal<Bool, NoError> {
++        return self.postbox.transaction { transaction in
++            guard kind.enabled else { return false }
++            do {
++                let store = try XGramJournalStore(transaction: transaction, kind: kind)
++                let now = Int64(Date().timeIntervalSince1970)
++                try store.trim(now: now)
++                guard store.change(change, accountPeerId: self.peerId) else { return false }
++                try store.trim(now: now)
++                try store.commit()
++                return true
++            } catch {
++                xgramJournalError(transaction, kind)
++                return false
++            }
++        }
++    }
++}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..f0776626edd3fa45a9e71f139274354bf70c830a
@@ -19572,6 +20382,37 @@ index 0000000000000000000000000000000000000000..48710834bff766c4bf857a62ad25e1c4
 +        return self.quietMode(settings: settings, accountId: accountId).applies(isGhostModeEnabled: settings.isEnabled)
 +    }
 +}
+diff --git a/submodules/TelegramCore/Sources/State/AccountStateManager+ProcessBatch.swift b/submodules/TelegramCore/Sources/State/AccountStateManager+ProcessBatch.swift
+index 3b4b69877c42e85ba6ba459c20d9f814211495b5..5d492db8b2d94db0b36344673908328eb367e0cd 100644
+--- a/submodules/TelegramCore/Sources/State/AccountStateManager+ProcessBatch.swift
++++ b/submodules/TelegramCore/Sources/State/AccountStateManager+ProcessBatch.swift
+@@ -34,7 +34,7 @@ extension AccountStateManager.Impl {
+                     if finalState.followUp == .discard {
+                         return nil
+                     } else {
+-                        return replayer.applyReplay(finalState, policy: .verified, removePossiblyDeliveredMessagesUniqueIds: removePossiblyDeliveredMessagesUniqueIds, transaction: transaction)
++                        return replayer.applyReplay(finalState, policy: .verified, removePossiblyDeliveredMessagesUniqueIds: removePossiblyDeliveredMessagesUniqueIds, transaction: transaction, xgramLive: true)
+                     }
+                 }
+                 |> map({ ($0, finalState) })
+diff --git a/submodules/TelegramCore/Sources/State/AccountStateManager.swift b/submodules/TelegramCore/Sources/State/AccountStateManager.swift
+index c456728136cd1a7060e5543d729855aeda6eedd1..d79fb123aaa0c86c71c050d34b6b0cc8a7521a79 100644
+--- a/submodules/TelegramCore/Sources/State/AccountStateManager.swift
++++ b/submodules/TelegramCore/Sources/State/AccountStateManager.swift
+@@ -344,11 +344,12 @@ public final class AccountStateManager {
+         let storyReactionContext: StoryReactionContext
+         let storyRefreshContext: StoryRefreshContext
+         let storyViewRefreshContext: StoryViewRefreshContext
++        let xgramJournalSession = XGramJournalSession()
+ 
+         /// What every replay of this account's final states needs (seam 5, `FinalStateReplayer.applyReplay`). Built
+         /// from the constants above, so it is the same value whenever and wherever it is read.
+         var replayer: FinalStateReplayer {
+-            return FinalStateReplayer(accountManager: self.accountManager, postbox: self.postbox, accountPeerId: self.accountPeerId, encryptionProvider: self.network.encryptionProvider, auxiliaryMethods: self.auxiliaryMethods, messagesRemovedContext: self.messagesRemovedContext, storyReactionContext: self.storyReactionContext, storyRefreshContext: self.storyRefreshContext, storyViewRefreshContext: self.storyViewRefreshContext)
++            return FinalStateReplayer(accountManager: self.accountManager, postbox: self.postbox, accountPeerId: self.accountPeerId, encryptionProvider: self.network.encryptionProvider, auxiliaryMethods: self.auxiliaryMethods, messagesRemovedContext: self.messagesRemovedContext, storyReactionContext: self.storyReactionContext, storyRefreshContext: self.storyRefreshContext, storyViewRefreshContext: self.storyViewRefreshContext, xgramJournalSession: self.xgramJournalSession)
+         }
+         
+         fileprivate var storyUpdatesPipe: ValuePipe<[InternalStoryUpdate]> {
 diff --git a/submodules/TelegramCore/Sources/State/ApplyUpdateMessage.swift b/submodules/TelegramCore/Sources/State/ApplyUpdateMessage.swift
 index f99d09bd94c777e9f230ff1f3f83a3293cadd9f2..38dc0b4f40f4c31c783ae97a8404e4eec1fe638e 100644
 --- a/submodules/TelegramCore/Sources/State/ApplyUpdateMessage.swift
@@ -19617,6 +20458,19 @@ index acf9a30261493dbd8e032280bdaa7c8404fc13d6..491714c576533acc3705e8ac4e60cb51
  }
  
  func cloudChatAddClearHistoryOperation(transaction: Transaction, peerId: PeerId, threadId: Int64?, explicitTopMessageId: MessageId?, minTimestamp: Int32?, maxTimestamp: Int32?, type: CloudChatClearHistoryType) {
+diff --git a/submodules/TelegramCore/Sources/State/Core/SyncCoreExecutors.swift b/submodules/TelegramCore/Sources/State/Core/SyncCoreExecutors.swift
+index 1f246ca42eb5ee960b99006e99a70e36a7565839..12f95cc55714fa40a8a0a6688fe7184d62f269a6 100644
+--- a/submodules/TelegramCore/Sources/State/Core/SyncCoreExecutors.swift
++++ b/submodules/TelegramCore/Sources/State/Core/SyncCoreExecutors.swift
+@@ -315,7 +315,7 @@ extension AccountStateManager.Impl {
+                     if finalState.discard {
+                         return .discarded
+                     }
+-                    guard let replayedState = replayer.applyReplay(finalState, policy: .verified, removePossiblyDeliveredMessagesUniqueIds: removePossiblyDeliveredMessagesUniqueIds, transaction: transaction) else {
++                    guard let replayedState = replayer.applyReplay(finalState, policy: .verified, removePossiblyDeliveredMessagesUniqueIds: removePossiblyDeliveredMessagesUniqueIds, transaction: transaction, xgramLive: true) else {
+                         return .rejected(found: syncCoreStoredState(transaction))
+                     }
+                     syncCoreAuditCommit(plannedState: plannedState, transaction: transaction)
 diff --git a/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift b/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
 index 7256668bf953823b2c324642f04290174fbf3825..2a2905e9a7144db5784513eba3a89604087dd017 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
@@ -19889,6 +20743,38 @@ index a3ff5108901a495d75314db61d63960d94e3d4d1..bf96e1c0e2a0aa823b73e3e865bd0c98
                      if let message = messages.first, let context = strongSelf.peerSummaryContexts[message.id.peerId], !pendingMessagesDelivered.isEmpty {
                          for subscriber in context.messageDeliveredSubscribers.copyItems() {
                              subscriber(pendingMessagesDelivered)
+diff --git a/submodules/TelegramCore/Sources/State/Sync/FinalStateReplayer.swift b/submodules/TelegramCore/Sources/State/Sync/FinalStateReplayer.swift
+index 86d4401deb84aacd36ec4be5eeb8871f6f75264b..5ad841fc8052cbdf3b8b85c111a725d5afa08c74 100644
+--- a/submodules/TelegramCore/Sources/State/Sync/FinalStateReplayer.swift
++++ b/submodules/TelegramCore/Sources/State/Sync/FinalStateReplayer.swift
+@@ -16,6 +16,7 @@ struct FinalStateReplayer {
+     var storyReactionContext: StoryReactionContext? = nil
+     var storyRefreshContext: StoryRefreshContext? = nil
+     var storyViewRefreshContext: StoryViewRefreshContext? = nil
++    var xgramJournalSession: XGramJournalSession? = nil
+ 
+     #if DEBUG
+     /// Called with the policy of every replay, before it runs: `Tests/StateSync` (the core path never replays
+@@ -29,12 +30,18 @@ struct FinalStateReplayer {
+     /// them there. Every replay of a final state goes through here; whatever else a caller does in the same
+     /// transaction (the channel reset clears its invalidated-channel records first, a discarded batch replays
+     /// nothing) stays with the caller. nil: the replay was refused (`ReplayPolicy.verifiesTransaction`).
+-    func applyReplay(_ finalState: AccountFinalState, policy: ReplayPolicy, removePossiblyDeliveredMessagesUniqueIds: [Int64: PeerId], transaction: Transaction) -> AccountReplayedFinalState? {
++    func applyReplay(_ finalState: AccountFinalState, policy: ReplayPolicy, removePossiblyDeliveredMessagesUniqueIds: [Int64: PeerId], transaction: Transaction, xgramLive: Bool = false) -> AccountReplayedFinalState? {
+         #if DEBUG
+         FinalStateReplayer.replayPolicyObserverForTesting?(policy)
+         #endif
+         let startTime = CFAbsoluteTimeGetCurrent()
++        let journal = xgramLive ? XGramLiveJournalBatch(finalState, transaction: transaction, session: self.xgramJournalSession) : nil
+         let result = replayFinalState(accountManager: self.accountManager, postbox: self.postbox, accountPeerId: self.accountPeerId, mediaBox: self.postbox.mediaBox, encryptionProvider: self.encryptionProvider, transaction: transaction, auxiliaryMethods: self.auxiliaryMethods, finalState: finalState, removePossiblyDeliveredMessagesUniqueIds: removePossiblyDeliveredMessagesUniqueIds, policy: policy, storyReactionContext: self.storyReactionContext, storyRefreshContext: self.storyRefreshContext, storyViewRefreshContext: self.storyViewRefreshContext)
++        if result != nil && xgramLive {
++            journal?.accepted(transaction: transaction, account: self.accountPeerId)
++        } else {
++            self.xgramJournalSession?.reset()
++        }
+         let deltaTime = CFAbsoluteTimeGetCurrent() - startTime
+         if deltaTime > 1.0 {
+             Logger.shared.log("State", "replayFinalState took \(deltaTime)s")
 diff --git a/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift b/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
 index 5244f7b51f129609dabde94b66ae2766878c6915..00c1feada6004dee9add816d4b302170239646a2 100644
 --- a/submodules/TelegramCore/Sources/State/Sync/StateReplay+Messages.swift
@@ -20271,6 +21157,43 @@ index 5180a009d786fe348801e2bb39852b0fc9b79b7c..78cc3b89f98828a3311c3fe4654d7ccc
              transaction.updateMessage(message.id, update: { currentMessage in
                  var storeForwardInfo: StoreMessageForwardInfo?
                  if let forwardInfo = currentMessage.forwardInfo {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MessageReadStats.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/MessageReadStats.swift
+index 3df39c0ee570307e40ad3fa6e5678b5911cdf72c..9b1845c8d94ad9e7705d4d20b873e6f6cf5748ed 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MessageReadStats.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/MessageReadStats.swift
+@@ -1,3 +1,4 @@
++import Foundation
+ import Postbox
+ import SwiftSignalKit
+ internal import TelegramApi
+@@ -15,10 +16,12 @@ public final class MessageReadStats {
+ }
+ 
+ func _internal_messageReadStats(account: Account, id: MessageId) -> Signal<MessageReadStats?, NoError> {
+-    return account.postbox.transaction { transaction -> Peer? in
+-        return transaction.getPeer(id.peerId)
++    return account.postbox.transaction { transaction -> (Peer?, Bool, Data?) in
++        let journal = id.peerId.namespace == Namespaces.Peer.CloudUser && XGramExperiments.enabled("A11")
++        let revision = journal ? transaction.getPreferencesEntry(key: XGramJournalKind.reads.revisionSlot)?.data : nil
++        return (transaction.getPeer(id.peerId), journal, revision)
+     }
+-    |> mapToSignal { peer -> Signal<MessageReadStats?, NoError> in
++    |> mapToSignal { peer, journal, revision -> Signal<MessageReadStats?, NoError> in
+         guard let peer, let inputPeer = apiInputPeer(peer) else {
+             return .single(nil)
+         }
+@@ -39,6 +42,11 @@ func _internal_messageReadStats(account: Account, id: MessageId) -> Signal<Messa
+                 switch result {
+                 case let .outboxReadDate(outboxReadDateData):
+                     let date = outboxReadDateData.date
++                    if journal && XGramExperiments.enabled("A11") {
++                        let _ = account.postbox.transaction { transaction in
++                            xgramJournalExactRead(transaction: transaction, account: account.peerId, id: id, date: date, initial: revision)
++                        }.startStandalone()
++                    }
+                     return MessageReadStats(reactionCount: 0, peers: [EnginePeer(peer)], readTimestamps: [peer.id: date])
+                 }
+             }
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/Polls.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/Polls.swift
 index 18ce55eee649c40fdf5555bd83faf67118acba5c..5465b23b7b7b7c393427225dadb49330a47b6ff6 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/Polls.swift
@@ -21048,6 +21971,48 @@ index 0000000000000000000000000000000000000000..67c50922910b2ab1a185806d29cc5686
 +            XCTAssertNil(xgramReadIndexAfterConfirmedSend(transaction: transaction, original: original, delivered: delivered))
 +            let _ = transaction.addMessages([delivered], location: .Random)
 +            XCTAssertEqual(xgramReadIndexAfterConfirmedSend(transaction: transaction, original: original, delivered: delivered)?.id, cloudId)
++        }
++    }
++}
+diff --git a/submodules/TelegramCore/Tests/StateSync/XGramJournalTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramJournalTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..ffb88b8d13298dda63cfaf9fd33516cc031206a8
+--- /dev/null
++++ b/submodules/TelegramCore/Tests/StateSync/XGramJournalTests.swift
+@@ -0,0 +1,36 @@
++import Foundation
++import XCTest
++@testable import TelegramCore
++
++final class XGramJournalTests: XCTestCase {
++    func testVisibleTransitionsOnly() {
++        var state = XGramPresenceBaseline()
++        XCTAssertFalse(state.receive(online: true, until: 20, now: 10))
++        XCTAssertFalse(state.receive(online: true, until: 24, now: 12))
++        XCTAssertTrue(state.receive(online: false, until: 13, now: 14))
++        XCTAssertFalse(state.receive(online: nil, until: 0, now: 15))
++        XCTAssertFalse(state.receive(online: true, until: 20, now: 16))
++        XCTAssertFalse(state.receive(online: false, until: 21, now: 21))
++        XCTAssertTrue(state.receive(online: true, until: 50, now: 25))
++        XCTAssertFalse(state.receive(online: false, until: 19, now: 18))
++    }
++
++    func testExactTimeNeverBecomesAnObservation() {
++        let exact = XGramJournalEvent(messageId: 7, observed: nil, telegram: 100, online: nil)
++        let noticed = XGramJournalEvent(messageId: 7, observed: 110, telegram: nil, online: nil)
++        XCTAssertEqual(exact.merging(noticed), noticed.merging(exact))
++        XCTAssertEqual(noticed.merging(exact).observed, 110)
++        XCTAssertEqual(noticed.merging(exact).telegram, 100)
++        XCTAssertNil(exact.observed)
++    }
++
++    func testRetentionBoundary() {
++        let event = XGramJournalEvent(messageId: nil, observed: 100, telegram: nil, online: true)
++        for days in [7, 30, 90] {
++            let at = Int64(days) * 86400 + 100
++            XCTAssertTrue(event.retained(days: days, now: at))
++            XCTAssertFalse(event.retained(days: days, now: at + 1))
++            XCTAssertTrue(event.retained(days: 0, now: at + 1))
 +        }
 +    }
 +}
