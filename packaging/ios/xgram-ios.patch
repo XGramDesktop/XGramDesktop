@@ -7619,6 +7619,64 @@ index 0000000000000000000000000000000000000000..09a691986704ded3f4fbb2d1bf2e1618
 +        }
 +    }
 +}
+diff --git a/build-system/xgram/MediaTaskChecks.swift b/build-system/xgram/MediaTaskChecks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..b40aa5bb04dae59099182777c4dce4745e53b818
+--- /dev/null
++++ b/build-system/xgram/MediaTaskChecks.swift
+@@ -0,0 +1,52 @@
++import Foundation
++import Dispatch
++
++@main
++struct MediaTaskChecks {
++    static func main() {
++        for cycle in 0 ..< 20 {
++            var budget = XGramCopyBudget()
++            let limit: Int64 = 256 * 1024 * 1024
++            precondition(!budget.reserve(nil) && !budget.reserve(-1) && !budget.reserve(0))
++            precondition(budget.reserve(limit - 1))
++            precondition(!budget.reserve(2) && !budget.reserve(.max))
++            precondition(budget.remaining == 1 && budget.reserve(1))
++            precondition(!budget.reserve(1))
++
++            var discarded: [Int] = []
++            let failed = XGramStaging<Int> { discarded += $0 }
++            precondition(failed.register(cycle))
++            failed.cancel()
++            precondition(!failed.register(cycle + 1))
++            precondition(!failed.commit())
++            failed.cancel()
++            precondition(discarded == [cycle, cycle + 1])
++            let passed = XGramStaging<Int> { discarded += $0 }
++            precondition(passed.register(100))
++            precondition(passed.commit())
++            precondition(!passed.commit())
++            passed.cancel()
++            precondition(discarded == [cycle, cycle + 1])
++
++            let rendering = XGramRenderTasks()
++            let began = DispatchSemaphore(value: 0)
++            let proceed = DispatchSemaphore(value: 0)
++            let finished = DispatchSemaphore(value: 0)
++            rendering.replace { valid in
++                precondition(valid())
++                began.signal()
++                precondition(proceed.wait(timeout: .now() + 5) == .success)
++                precondition(!valid())
++            }
++            precondition(began.wait(timeout: .now() + 5) == .success)
++            rendering.replace { _ in preconditionFailure("superseded render started") }
++            rendering.cancel()
++            rendering.replace { valid in
++                precondition(valid())
++                finished.signal()
++            }
++            proceed.signal()
++            precondition(finished.wait(timeout: .now() + 5) == .success)
++        }
++    }
++}
 diff --git a/build-system/xgram/MusicChecks.swift b/build-system/xgram/MusicChecks.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..dde93518ce6440d973ce397e61d6f84399de1a39
@@ -8763,12 +8821,15 @@ index 0000000000000000000000000000000000000000..5d720af0d1a01106679a9ded58be267a
 +            subprocess.run([str(binary), str(Path(work) / 'test.txt')], check=True)
 diff --git a/build-system/xgram/test_lab_a08.py b/build-system/xgram/test_lab_a08.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f564b16d3509257d8310019b529bffb6e5d7290d
+index 0000000000000000000000000000000000000000..049cc521978e0c7791442c6420bf6eda91e8e8fe
 --- /dev/null
 +++ b/build-system/xgram/test_lab_a08.py
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,69 @@
 +from pathlib import Path
 +import unittest
++import shutil
++import subprocess
++import tempfile
 +
 +ROOT = Path(__file__).resolve().parents[2]
 +
@@ -8782,7 +8843,10 @@ index 0000000000000000000000000000000000000000..f564b16d3509257d8310019b529bffb6
 +        self.assertIn("SendPaidMessageStars", content)
 +        self.assertIn("threadId", content)
 +        self.assertIn("enqueueMessages(account: target.account", content)
-+        self.assertIn("256 * 1024 * 1024", content)
++        model = (ROOT / "submodules/TelegramUI/Sources/Chat/XGramMediaTasks.swift").read_text(encoding="utf-8")
++        self.assertIn("256 * 1024 * 1024", model)
++        self.assertIn("size <= remaining", model)
++        self.assertIn("remaining -= size", model)
 +        content = (ROOT / "submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift").read_text(encoding='utf-8')
 +        self.assertIn("xgramOtherAccount", content)
 +        content = (ROOT / "submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift").read_text(encoding='utf-8')
@@ -8792,14 +8856,44 @@ index 0000000000000000000000000000000000000000..f564b16d3509257d8310019b529bffb6
 +    def test_batch_is_queued_exactly_once(self):
 +        src = (ROOT / 'submodules/TelegramUI/Sources/Chat/XGramCrossAccount.swift').read_text(encoding="utf-8")
 +        self.assertEqual(src.count('enqueueMessages('), 1)
-+        for token in ['status.1 == nil', 'transfer.matches(latest)', 'outgoing.count == latest.count',
-+                      'target.account.id', 'self.context.account.id', 'transfer.permits(peer)']:
++        for token in ['status.1 == nil', 'transfer.matches(latest)', 'outgoing.count == transfer.source.count',
++                      'target.account.id', 'self.context.account.id', 'permits(peer)', 'batch.commit()', 'topic.isClosed', 'logins.primary?.account.id == primary']:
 +            self.assertLess(src.index(token), src.index('enqueueMessages('))
-+        self.assertIn("return combineLatest(preparation)", src)
++        self.assertIn("for part in preparation", src)
++        self.assertIn("previous + [$0]", src)
++        self.assertIn("batch?.cancel()", src)
++        self.assertIn("removeCachedResources(ids: ids", src)
++        self.assertIn("check() |> mapToSignal", src)
++        self.assertIn("return check() |> map", src)
 +        self.assertNotIn("retry(", src)
-+        self.assertIn("budget -= size", src)
-+        self.assertIn("size <= budget", src)
++        self.assertIn("budget.reserve(size)", src)
 +        self.assertIn("localGroupingKey: key", src)
++
++    def test_native_picker_and_no_protected_copy(self):
++        chat = ROOT / "submodules/TelegramUI/Sources/Chat"
++        actions = (chat / "XGramSelectionShot.swift").read_text(encoding="utf-8")
++        self.assertIn("controller.additionalForwardActions = actions", actions)
++        self.assertIn("xgramConfigureForwardActions(controller", (chat.parent / "ChatControllerForwardMessages.swift").read_text(encoding="utf-8"))
++        self.assertNotIn("xgramSelectionActions(", (chat / "ChatControllerLoadDisplayNode.swift").read_text(encoding="utf-8"))
++        self.assertNotIn("xgramChannelPostActions(", (chat / "ChatControllerOpenMessageContextMenu.swift").read_text(encoding="utf-8"))
++        copies = (chat / "ChatControllerXGramChannelPost.swift").read_text(encoding="utf-8")
++        self.assertIn("guard message.xgramCanExportMessage", copies)
++        self.assertIn("importResourceData", copies)
++        self.assertNotIn("Data(contentsOf:", copies)
++        policy = (ROOT / "submodules/TelegramCore/Sources/Utils/MessageUtils.swift").read_text(encoding="utf-8").split("var xgramCanExportMessage")[1].split("func xgramProtectsScreen")[0]
++        for restriction in ["PaidStarsMessageAttribute", "TelegramMediaPaidContent", "EphemeralMessageAttribute",
++                            "hasMediaViewTimer", "containsSecretMedia", "isCopyProtected()", "RestrictedContentMessageAttribute"]:
++            self.assertIn(restriction, policy)
++
++    @unittest.skipUnless(shutil.which("swiftc"), "Requires Swift")
++    def test_batch_and_render_cancellation_20_cycles(self):
++        with tempfile.TemporaryDirectory() as work:
++            runner = Path(work) / "media"
++            subprocess.run(["swiftc", "-swift-version", "5", "-warnings-as-errors",
++                            ROOT / "submodules/TelegramUI/Sources/Chat/XGramMediaTasks.swift",
++                            ROOT / "build-system/xgram/MediaTaskChecks.swift", "-o", runner],
++                           check=True, timeout=120)
++            subprocess.run([runner], check=True, timeout=60)
 diff --git a/build-system/xgram/test_lab_a09.py b/build-system/xgram/test_lab_a09.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..345facdbab7249f9e6c76ec3c3b31b2a072724eb
@@ -8943,10 +9037,10 @@ index 0000000000000000000000000000000000000000..ba0d65087c5b111c9f6846b2206a664c
 +        self.assertNotIn('enabled("B02")', content)
 diff --git a/build-system/xgram/test_lab_b03.py b/build-system/xgram/test_lab_b03.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b361b8382a055be3a899d611be8987a741b71910
+index 0000000000000000000000000000000000000000..1926097143fc9454da29cd05ad04bf94d0d91245
 --- /dev/null
 +++ b/build-system/xgram/test_lab_b03.py
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,24 @@
 +from pathlib import Path
 +import unittest
 +
@@ -8956,12 +9050,21 @@ index 0000000000000000000000000000000000000000..b361b8382a055be3a899d611be8987a7
 +class Wiring(unittest.TestCase):
 +    def test_b03_entry_points(self):
 +        content = (ROOT / "submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift").read_text(encoding='utf-8')
-+        self.assertIn("xgramSelectionActions", content)
++        self.assertNotIn("xgramSelectionActions", content)
++        self.assertIn("strongSelf.forwardMessages(messageIds: forwardMessageIds)", content)
 +        content = (ROOT / "submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift").read_text(encoding='utf-8')
 +        self.assertIn("canTakeXGramMessageScreenshot", content)
 +        self.assertIn("stableVersion", content)
 +        self.assertIn("PHPhotoLibrary", content)
 +        self.assertIn("height: CGFloat.greatestFiniteMagnitude", content)
++
++        self.assertIn("xgramPreviewSelection(ids, from: controller)", content)
++        self.assertIn("xgramCanOfferSnapshot(message)", content)
++        self.assertIn("callback(revisions(latest) == versions)", content)
++        self.assertIn("renders.cancel()", content)
++        self.assertIn("guard valid()", content)
++        self.assertIn("photo.lease", content)
++        self.assertNotIn('enabled("B03")', content)
 diff --git a/build-system/xgram/test_lab_b04.py b/build-system/xgram/test_lab_b04.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..005132c055a06991d837ef018758bf6942332a50
@@ -10139,6 +10242,19 @@ index 4079854fe96f1e29be9ce272696c16ccc2983440..cd344f9cd10aabef4a685b6e6333e882
          
          public init(quote: Quote? = nil, subject: EngineMessageReplyInnerSubject? = nil) {
              self.quote = quote
+diff --git a/submodules/AccountContext/Sources/PeerSelectionController.swift b/submodules/AccountContext/Sources/PeerSelectionController.swift
+index 06c1ea9e984aad61fdb6587002a23d0d4ed33687..ac9083eb55304292b4a2e23877a700c143ebb47c 100644
+--- a/submodules/AccountContext/Sources/PeerSelectionController.swift
++++ b/submodules/AccountContext/Sources/PeerSelectionController.swift
+@@ -167,6 +167,8 @@ public enum AttachmentTextInputPanelSendMode {
+ }
+ 
+ public protocol PeerSelectionController: ViewController {
++    /// Optional commands below the forward picker's search and folders.
++    var additionalForwardActions: [(title: String, icon: String, perform: () -> Void)] { get set }
+     var peerSelected: ((EnginePeer, Int64?) -> Void)? { get set }
+     var multiplePeersSelected: (([EnginePeer], [EnginePeer.Id: EnginePeer], NSAttributedString, AttachmentTextInputPanelSendMode, ChatInterfaceForwardOptionsState?, ChatSendMessageActionSheetController.SendParameters?) -> Void)? { get set }
+     var inProgress: Bool { get set }
 diff --git a/submodules/AccountContext/Sources/ShareController.swift b/submodules/AccountContext/Sources/ShareController.swift
 index 6c349ab17ac864bc7465cc1523a764d410fcf544..0924d444484aa5638545b44f0182b1a69be2d515 100644
 --- a/submodules/AccountContext/Sources/ShareController.swift
@@ -24724,6 +24840,37 @@ index 254ca438519ad1dcc40037a8a44dff8e4752a443..605500f42b39f0db6dd6d40d12357560
 +        }
 +    }
 +}
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Resources/TelegramEngineResources.swift b/submodules/TelegramCore/Sources/TelegramEngine/Resources/TelegramEngineResources.swift
+index 93b93e43bd165dbb1be02f0cb2ee035c1a360db9..ed832558ba8c36fd319516c975c17093d8be8ff4 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Resources/TelegramEngineResources.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Resources/TelegramEngineResources.swift
+@@ -638,6 +638,26 @@ public extension TelegramEngine {
+             self.account.postbox.mediaBox.copyResourceData(MediaResourceId(id.stringRepresentation), fromTempPath: fromTempPath)
+         }
+ 
++        /// Synchronous local lookup for worker queues. The physical file size may
++        /// include the media box encryption header.
++        public func completedResourceData(id: EngineMediaResource.Id) -> EngineMediaResource.ResourceData? {
++            guard let path = self.completedResourceStoragePath(id: id),
++                  let reader = MediaBoxContent.reader(path: path) else { return nil }
++            return EngineMediaResource.ResourceData(path: path, availableSize: reader.contentSize, isComplete: true)
++        }
++
++        /// Import a temporary plaintext file through the receiving media box's own
++        /// storage and encryption policy. Keep the lease alive until the copy returns.
++        public func importResourceData(id: EngineMediaResource.Id, from source: EngineMediaResource.ResourceData) -> Bool {
++            guard source.isComplete, source.availableSize > 0,
++                  let lease = source.lease(fileName: "attachment") else { return false }
++            defer { lease.release() }
++            let local = MediaResourceId(id.stringRepresentation)
++            guard self.account.postbox.mediaBox.copyResourceData(local, fromTempPath: lease.path, synchronous: true),
++                  let path = self.completedResourceStoragePath(id: id) else { return false }
++            return MediaBoxContent.reader(path: path)?.contentSize == source.availableSize
++        }
++
+         public func copyResourceData(from: EngineMediaResource.Id, to: EngineMediaResource.Id, synchronous: Bool = false) {
+             self.account.postbox.mediaBox.copyResourceData(from: MediaResourceId(from.stringRepresentation), to: MediaResourceId(to.stringRepresentation), synchronous: synchronous)
+         }
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Stickers/TelegramEngineStickers.swift b/submodules/TelegramCore/Sources/TelegramEngine/Stickers/TelegramEngineStickers.swift
 index a451472989ad663b370605cd6c410c7e0f5ee0a0..f7a1274bc028e89edb30f16817971a9dc434144f 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Stickers/TelegramEngineStickers.swift
@@ -24793,10 +24940,10 @@ index a451472989ad663b370605cd6c410c7e0f5ee0a0..f7a1274bc028e89edb30f16817971a9d
              }).start()
          }
 diff --git a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift b/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
-index 01bec102c62b823a0e6196cfe8c1b079c10d1211..3b0068033cf4dd22039a3c09ea620b9cc35251ab 100644
+index 01bec102c62b823a0e6196cfe8c1b079c10d1211..39e9487f0f57471be1d31b00758e4b4fbad35e4c 100644
 --- a/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
 +++ b/submodules/TelegramCore/Sources/Utils/MessageUtils.swift
-@@ -559,6 +559,27 @@ public extension Message {
+@@ -559,6 +559,49 @@ public extension Message {
          }
      }
      
@@ -24812,6 +24959,28 @@ index 01bec102c62b823a0e6196cfe8c1b079c10d1211..3b0068033cf4dd22039a3c09ea620b9c
 +        }
 +        return !self.attributes.contains { attribute in
 +            attribute is EphemeralMessageAttribute || attribute is EphemeralOutgoingMessageAttribute ||
++                attribute is GuestChatMessageAttribute || attribute is RestrictedContentMessageAttribute
++        }
++    }
++
++    /// Common lower bound for export tools. Callers must also check current chat
++    /// permissions, ownership, and their own allowlist of supported content.
++    var xgramCanExportMessage: Bool {
++        guard self.id.namespace == Namespaces.Message.Cloud, self.id.id > 0,
++              self.id.peerId.namespace != Namespaces.Peer.SecretChat, self.peers[self.id.peerId] != nil,
++              !self.id.peerId.isVerificationCodes, !self.id.peerId.isTelegramNotifications,
++              !self.flags.isSending, !self.flags.contains(.Failed), !self.isCopyProtected(),
++              !self.containsSecretMedia, !self.hasMediaViewTimer, self.paidContent == nil,
++              self.adAttribute == nil, self.activeEphemeralReplacementMessage == nil,
++              self.pendingProcessingAttribute == nil, self.richText == nil,
++              !self.media.contains(where: { $0 is TelegramMediaAction || $0 is TelegramMediaExpiredContent || $0 is TelegramMediaPaidContent }) else { return false }
++        return !self.attributes.contains { attribute in
++            if let entities = attribute as? TextEntitiesMessageAttribute {
++                return entities.entities.contains { $0.type == .Spoiler }
++            }
++            return attribute is PaidStarsMessageAttribute || attribute is MediaSpoilerMessageAttribute ||
++                attribute is AutoclearTimeoutMessageAttribute || attribute is AutoremoveTimeoutMessageAttribute ||
++                attribute is EphemeralMessageAttribute || attribute is EphemeralOutgoingMessageAttribute ||
 +                attribute is GuestChatMessageAttribute || attribute is RestrictedContentMessageAttribute
 +        }
 +    }
@@ -33508,6 +33677,94 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..050c0ff7b55500ebfa8df3c99422bb62
                  let usedIds = Set(rows.sections.flatMap { $0.rows.map(\.id) })
                  self.rowContents = contents.filter { usedIds.contains($0.key) }
                  self.rowActions = rows.actions
+diff --git a/submodules/TelegramUI/Components/PeerSelectionController/Sources/PeerSelectionController.swift b/submodules/TelegramUI/Components/PeerSelectionController/Sources/PeerSelectionController.swift
+index b196611a9a991ed3afb49ffb105f5f1c774b6009..3183b228eedf2ec45b4925a4f0a62cd5bbf3ee94 100644
+--- a/submodules/TelegramUI/Components/PeerSelectionController/Sources/PeerSelectionController.swift
++++ b/submodules/TelegramUI/Components/PeerSelectionController/Sources/PeerSelectionController.swift
+@@ -46,6 +46,41 @@ public final class PeerSelectionControllerImpl: ViewController, PeerSelectionCon
+         }
+     }
+     
++    private var forwardBar: UIStackView?
++    public var additionalForwardActions: [(title: String, icon: String, perform: () -> Void)] = [] {
++        didSet {
++            self.forwardBar?.removeFromSuperview()
++            self.forwardBar = nil
++            if !self.additionalForwardActions.isEmpty, let navigationBar = self.navigationBar {
++                let bar = UIStackView()
++                bar.distribution = .fillEqually
++                bar.spacing = 8
++                for item in self.additionalForwardActions {
++                    var configuration = UIButton.Configuration.tinted()
++                    configuration.title = item.title
++                    configuration.image = UIImage(systemName: item.icon)
++                    configuration.imagePadding = 6
++                    configuration.cornerStyle = .capsule
++                    configuration.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
++                    let button = UIButton(configuration: configuration)
++                    button.accessibilityLabel = item.title
++                    button.addAction(UIAction { _ in item.perform() }, for: .touchUpInside)
++                    bar.addArrangedSubview(button)
++                }
++                navigationBar.additionalContentNode.view.addSubview(bar)
++                self.forwardBar = bar
++            }
++            if let layout = self.validLayout {
++                self.containerLayoutUpdated(layout, transition: .immediate)
++            }
++        }
++    }
++
++    override public var additionalNavigationBarHeight: CGFloat {
++        guard self.forwardBar != nil else { return 0 }
++        return max(44, ceil(min(30, UIFont.preferredFont(forTextStyle: .body).pointSize) * 1.5) + 10) + 8
++    }
++
+     public var customDismiss: (() -> Void)?
+     public var didDisappear: (() -> Void)?
+     
+@@ -496,6 +531,33 @@ public final class PeerSelectionControllerImpl: ViewController, PeerSelectionCon
+         
+         super.containerLayoutUpdated(layout, transition: transition)
+         
++        if let bar = self.forwardBar, let navigationBar = self.navigationBar {
++            let band = peerSelectionTabBand(layout)
++            let inset = band.sideInset + 12
++            let width = max(0, band.width - 2 * inset)
++            let buttonWidth = (width - bar.spacing * CGFloat(bar.arrangedSubviews.count - 1)) / CGFloat(bar.arrangedSubviews.count)
++            for (item, view) in zip(self.additionalForwardActions, bar.arrangedSubviews) {
++                guard let button = view as? UIButton else { continue }
++                button.tintColor = self.presentationData.theme.list.itemAccentColor
++                let size = min(30, UIFont.preferredFont(forTextStyle: .body).pointSize)
++                let font = UIFont.systemFont(ofSize: size, weight: .medium)
++                let textWidth = ((button.accessibilityLabel ?? "") as NSString).size(withAttributes: [.font: font]).width
++                var configuration = button.configuration
++                configuration?.imagePlacement = .leading
++                configuration?.image = textWidth + 54 <= buttonWidth ? UIImage(systemName: item.icon) : nil
++                configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
++                    var result = incoming
++                    result.font = font
++                    return result
++                }
++                button.configuration = configuration
++                button.titleLabel?.adjustsFontSizeToFitWidth = true
++                button.titleLabel?.minimumScaleFactor = 0.6
++                button.titleLabel?.numberOfLines = 1
++            }
++            let height = self.additionalNavigationBarHeight
++            bar.frame = CGRect(x: band.x + inset, y: navigationBar.frame.height - height, width: width, height: height - 8)
++        }
+         self.peerSelectionNode.containerLayoutUpdated(layout, navigationBarHeight: self.cleanNavigationHeight, actualNavigationBarHeight: self.navigationLayout(layout: layout).navigationFrame.maxY, transition: transition)
+         
+         if let tabContainerNode = self.tabContainerNode, let mainContainerNode = self.peerSelectionNode.mainContainerNode {
+@@ -508,6 +570,7 @@ public final class PeerSelectionControllerImpl: ViewController, PeerSelectionCon
+     
+     @objc private func beginSelection() {
+         self.navigationItem.rightBarButtonItem = nil
++        if self.forwardBar != nil { self.additionalForwardActions = [] }
+         self.peerSelectionNode.beginSelection()
+     }
+     
 diff --git a/submodules/TelegramUI/Components/Settings/SettingsModel/Sources/SettingsRows.swift b/submodules/TelegramUI/Components/Settings/SettingsModel/Sources/SettingsRows.swift
 index a1e5ad4eed7cca40c994408c1788b436a4c4cafa..a7da2a8720b1dfe44e8da47399d53f27cf3ae4bb 100644
 --- a/submodules/TelegramUI/Components/Settings/SettingsModel/Sources/SettingsRows.swift
@@ -34333,7 +34590,7 @@ index 0023ecb3ad857f0af56923768f33e47215dda7eb..36fb195ed81036c77ba33caca9bd881d
                  guard let self else {
                      return
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
-index bacb57f896e28794fef4e58b8f6855cb38784717..503ce3d6300ab1b7e53022e029ef1509bbecc2a8 100644
+index bacb57f896e28794fef4e58b8f6855cb38784717..97a18e4d1a5efdc072b292441e9f53257db3ecee 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
 @@ -275,6 +275,8 @@ extension ChatControllerImpl {
@@ -34380,14 +34637,6 @@ index bacb57f896e28794fef4e58b8f6855cb38784717..503ce3d6300ab1b7e53022e029ef1509
          self.chatDisplayNode.displayAttachmentMenu = { [weak self] in
              guard let strongSelf = self else {
                  return
-@@ -1967,6 +1979,7 @@ extension ChatControllerImpl {
-                 strongSelf.commitPurposefulAction()
-                 if let forwardMessageIdsSet = strongSelf.presentationInterfaceState.interfaceState.selectionState?.selectedIds {
-                     let forwardMessageIds = Array(forwardMessageIdsSet).sorted()
-+                    if strongSelf.xgramSelectionActions(forwardMessageIds) { return }
-                     strongSelf.forwardMessages(messageIds: forwardMessageIds)
-                 }
-             }
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift
 index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..c16c614c8475555090a19a4da7d705482f789467 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift
@@ -34526,7 +34775,7 @@ index 0b210465ca2d283b759a45ce7ac0ed60eefc30d5..c16c614c8475555090a19a4da7d70548
              
              guard let peerId = self.chatLocation.peerId else {
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
-index fe873b27d659376f4d24fec316805f714ea34d7f..cedc56df96ae147b9645902f4f8bcb4bb433b25b 100644
+index fe873b27d659376f4d24fec316805f714ea34d7f..fd96de6737e0fb552ef95bf415720dab733709dd 100644
 --- a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift
 @@ -48,10 +48,32 @@ extension ChatControllerImpl {
@@ -34546,13 +34795,13 @@ index fe873b27d659376f4d24fec316805f714ea34d7f..cedc56df96ae147b9645902f4f8bcb4b
 +            |> deliverOnMainQueue
 +            |> mapToSignal { [weak self, weak node] hasPreviousEdits -> Signal<ContextController.Items, NoError> in
 +                guard let self else { return .complete() }
-+                return contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState: self.presentationInterfaceState, context: self.context, messages: updatedMessages, controllerInteraction: self.controllerInteraction, selectAll: selectAll, interfaceInteraction: self.interfaceInteraction, messageNode: node as? ChatMessageItemView, additionalMessageActions: { [weak self, weak node] message in
++                return contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState: self.presentationInterfaceState, context: self.context, messages: updatedMessages, controllerInteraction: self.controllerInteraction, selectAll: selectAll, interfaceInteraction: self.interfaceInteraction, messageNode: node as? ChatMessageItemView, additionalMessageActions: { [weak self] message in
 +                    guard let self else { return [] }
 +                    let confirmed = self.xgramConfirmedActions(message)
 +                    if self.presentationInterfaceState.copyProtectionEnabled || message.isCopyProtected() {
-+                        return self.xgramChannelPostActions(messages: selectAll ? updatedMessages : [message]) + confirmed
++                        return confirmed
 +                    }
-+                    return self.xgramMessageContextItems(message: message, messageNode: location == nil ? node as? ChatMessageItemView : nil, hasPreviousEdits: hasPreviousEdits) + confirmed
++                    return self.xgramMessageContextItems(message: message, hasPreviousEdits: hasPreviousEdits) + confirmed
 +                })
 +            }
  
@@ -34657,25 +34906,15 @@ index 0000000000000000000000000000000000000000..4d9b9c20f085e8a8b4b8ff9f516bbab4
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9317043aed821bfa0baf27117de5c726d0d77b02
+index 0000000000000000000000000000000000000000..2e2ce9f146b5f472074f26bb7911e2ca2c5a0de7
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramChannelPost.swift
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,107 @@
 +import Foundation
-+import UIKit
 +import AccountContext
-+import AppBundle
-+import ChatControllerInteraction
 +import ChatPresentationInterfaceState
-+import ContextUI
-+import Display
-+import OverlayStatusController
-+import PresentationDataUtils
-+import ShareScreen
 +import SwiftSignalKit
 +import TelegramCore
-+import TelegramPresentationData
-+import UndoUI
 +
 +extension ChatPresentationInterfaceState {
 +    /// A channel's feed, long-press preview, zoom and pinned banner share this rule.
@@ -34696,19 +34935,15 @@ index 0000000000000000000000000000000000000000..9317043aed821bfa0baf27117de5c726
 +    case unavailable
 +}
 +
++typealias XGramCopyBatch = XGramStaging<EngineMediaResource.Id>
++
 +enum ChannelPostContent {
 +    case text
 +    case photo(TelegramMediaImage, TelegramMediaImageRepresentation)
 +    case file(TelegramMediaFile)
 +
-+    init?(_ message: EngineRawMessage) {
-+        guard message.xgramIsChannelPost else { return nil }
-+        self.init(permitted: message)
-+    }
-+
 +    init?(permitted message: EngineRawMessage) {
-+        guard !message.flags.isSending, !message.flags.contains(.Failed),
-+              message.pendingProcessingAttribute == nil, message.richText == nil else { return nil }
++        guard message.xgramCanExportMessage else { return nil }
 +
 +        if message.media.allSatisfy({ $0 is TelegramMediaWebpage }), !message.text.isEmpty {
 +            self = .text
@@ -34724,7 +34959,7 @@ index 0000000000000000000000000000000000000000..9317043aed821bfa0baf27117de5c726
 +
 +    /// The cloud file belongs to the source message. Prepare a local upload with a new
 +    /// media id, keeping the source resource in the cache for the channel's own viewer.
-+    func prepare(message: EngineRawMessage, engine: TelegramEngine, destination: TelegramEngine? = nil, byteLimit: Int64 = 0) -> Signal<XGramChannelCopy, ChannelCopyError> {
++    func prepare(message: EngineRawMessage, engine: TelegramEngine, destination: TelegramEngine, byteLimit: Int64, batch: XGramCopyBatch) -> Signal<XGramChannelCopy, ChannelCopyError> {
 +        let reference: MediaResourceReference
 +        let type: MediaResourceUserContentType
 +        let makeMedia: (LocalFileMediaResource) -> EngineRawMedia
@@ -34770,99 +35005,16 @@ index 0000000000000000000000000000000000000000..9317043aed821bfa0baf27117de5c726
 +            |> timeout(3.0, queue: queue, alternate: .fail(.unavailable))
 +        }
 +
-+        // Retry only the affected download once. Never repeat the share or the upload.
 +        return load
-+        |> `catch` { _ -> Signal<EngineMediaResource.ResourceData, ChannelCopyError> in
-+            if destination != nil { return .fail(.unavailable) }
-+            return load |> delay(0.3, queue: queue)
-+        }
 +        |> deliverOn(queue)
 +        |> mapToSignal { data -> Signal<XGramChannelCopy, ChannelCopyError> in
++            guard data.availableSize == byteLimit, batch.isOpen else { return .fail(.unavailable) }
 +            let resource = LocalFileMediaResource(fileId: id, size: data.availableSize)
 +            let local = EngineMediaResource.Id(resource.id)
-+            if let destination {
-+                guard XGramExperiments.enabled("A08"), data.availableSize <= byteLimit,
-+                      let path = engine.resources.completedResourceStoragePath(id: source),
-+                      let bytes = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
-+                      bytes.count == data.availableSize else { return .fail(.unavailable) }
-+                destination.resources.storeResourceData(id: local, data: bytes, synchronous: true)
-+                guard let stored = destination.resources.completedResourceStoragePath(id: local),
-+                      let attributes = try? FileManager.default.attributesOfItem(atPath: stored),
-+                      (attributes[.size] as? NSNumber)?.int64Value == data.availableSize else { return .fail(.unavailable) }
-+            } else {
-+                engine.resources.copyResourceData(from: source, to: local, synchronous: true)
-+                guard engine.resources.completedResourceStoragePath(id: local) != nil else { return .fail(.unavailable) }
-+            }
++            let imported = destination.resources.importResourceData(id: local, from: data)
++            guard batch.register(local), imported else { return .fail(.unavailable) }
 +            return .single(XGramChannelCopy(text: message.text, attributes: message.attributes, media: makeMedia(resource)))
 +        }
-+    }
-+}
-+
-+extension ChatControllerImpl {
-+    func xgramChannelPostActions(messages: [EngineRawMessage]) -> [ContextMenuItem] {
-+        guard !UserDefaults.standard.bool(forKey: "XGram.menuForward"),
-+              let first = messages.first, self.chatLocation.peerId == first.id.peerId,
-+              !self.presentationInterfaceState.isNotAccessible,
-+              messages.count == 1 || first.groupingKey != nil,
-+              messages.allSatisfy({ $0.id.peerId == first.id.peerId && $0.groupingKey == first.groupingKey && ChannelPostContent($0) != nil }) else {
-+            return []
-+        }
-+        let title = self.presentationData.strings.Conversation_ContextMenuForward
-+        return [.action(ContextMenuActionItem(text: title, icon: { theme in
-+            generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Forward"), color: theme.actionSheet.primaryTextColor)
-+        }, action: { [weak self] menu, _ in
-+            menu?.dismiss(completion: { [weak self] in
-+                self?.xgramPrepareChannelPost(messages.sorted { $0.id < $1.id })
-+            })
-+        }))]
-+    }
-+
-+    private func xgramPrepareChannelPost(_ messages: [EngineRawMessage]) {
-+        guard !self.presentAccountFrozenInfoIfNeeded() else { return }
-+        let engine = self.context.engine
-+        let items = messages.map { TelegramEngine.EngineData.Item.Messages.Message(id: $0.id) }
-+        let prepare = engine.data.get(EngineDataMap(items))
-+        |> take(1)
-+        |> mapToSignalPromotingError { latest -> Signal<[XGramChannelCopy], ChannelCopyError> in
-+            var copies: [Signal<XGramChannelCopy, ChannelCopyError>] = []
-+            for original in messages {
-+                // View counts and reactions can change stableVersion while the menu is open.
-+                // Recheck the selected content against the latest eligible post instead.
-+                guard let current = (latest[original.id] ?? nil)?._asMessage(),
-+                      current.id == original.id, current.groupingKey == original.groupingKey,
-+                      current.text == original.text,
-+                      current.media.map({ $0.id }) == original.media.map({ $0.id }),
-+                      let content = ChannelPostContent(current) else { return .fail(.unavailable) }
-+                copies.append(content.prepare(message: current, engine: engine))
-+            }
-+            return combineLatest(copies)
-+        }
-+
-+        let progress = (Signal<Never, NoError> { [weak self] _ in
-+            guard let self else { return EmptyDisposable }
-+            let controller = OverlayStatusController(theme: self.presentationData.theme, type: .loading(cancelled: { [weak self] in
-+                self?.xgramChannelCopyDisposable.set(nil)
-+            }))
-+            self.present(controller, in: .window(.root))
-+            return ActionDisposable { [weak controller] in
-+                Queue.mainQueue().async { controller?.dismiss() }
-+            }
-+        }
-+        |> runOn(Queue.mainQueue())
-+        |> delay(0.25, queue: Queue.mainQueue())).startStrict()
-+
-+        self.xgramChannelCopyDisposable.set((prepare
-+        |> deliverOnMainQueue
-+        |> afterDisposed { progress.dispose() }).startStrict(next: { [weak self] copies in
-+            guard let self, self.chatLocation.peerId == messages.first?.id.peerId,
-+                  !self.presentationInterfaceState.isNotAccessible, self.isViewLoaded, self.view.window != nil else { return }
-+            let screen = ShareScreen(context: self.context, subject: .xgramChannelCopies(copies), externalShare: false, updatedPresentationData: self.updatedPresentationData)
-+            self.present(ShareScreenHostController(screen: screen, theme: self.presentationData.theme), in: .window(.root))
-+        }, error: { [weak self] _ in
-+            guard let self else { return }
-+            let text = self.xgramMessageActionsUseRussian ? "Не удалось подготовить копию. Проверьте соединение и откройте публикацию заново." : "Couldn't prepare a copy. Check your connection and reopen the post."
-+            self.controllerInteraction?.displayUndo(.copy(text: text))
-+        }))
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramLocalMedia.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramLocalMedia.swift
@@ -34998,18 +35150,16 @@ index 0000000000000000000000000000000000000000..f65dadd845fbb7c932c7bada718f07a3
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede09581fd6280
+index 0000000000000000000000000000000000000000..8099759f818b449ddc11a412df7f511a1b06fef0
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
-@@ -0,0 +1,466 @@
+@@ -0,0 +1,431 @@
 +import Foundation
 +import UIKit
 +import AccountContext
 +import AlertUI
 +import AppBundle
 +import ChatControllerInteraction
-+import ChatMessageItem
-+import ChatMessageItemView
 +import ChatPresentationInterfaceState
 +import ContextUI
 +import Display
@@ -35053,7 +35203,7 @@ index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede095
 +}
 +
 +extension ChatControllerImpl {
-+    func xgramMessageContextItems(message: EngineRawMessage, messageNode: ChatMessageItemView?, hasPreviousEdits: Bool) -> [ContextMenuItem] {
++    func xgramMessageContextItems(message: EngineRawMessage, hasPreviousEdits: Bool) -> [ContextMenuItem] {
 +        guard self.canUseXGramMessageActions(message) else { return [] }
 +
 +        let isRussian = self.xgramMessageActionsUseRussian
@@ -35079,7 +35229,7 @@ index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede095
 +            group = peerId.namespace == Namespaces.Peer.CloudGroup
 +        }
 +        if peerId != self.context.account.peerId {
-+            if XGramExperiments.enabled("A16") {
++            if self.presentationInterfaceState.subject == nil {
 +                let rules = XGramHistoryRules(account: self.context.account.id, peer: peerId)
 +                let id = String(message.id.id)
 +                let hidden = rules.messages.contains(id)
@@ -35087,7 +35237,7 @@ index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede095
 +                    menu?.dismiss(completion: { rules.hide(id, value: !hidden) })
 +                })))
 +            }
-+            if XGramExperiments.enabled("B08"), let author = message.author, author.id != self.context.account.peerId, author.id != peerId {
++            if group, message.flags.contains(.Incoming), let author = message.author, author.id != self.context.account.peerId, author.id != peerId {
 +                let rules = XGramHistoryRules(account: self.context.account.id, peer: peerId)
 +                let id = String(author.id.toInt64())
 +                let hidden = rules.authors[id] != nil
@@ -35095,7 +35245,7 @@ index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede095
 +                    menu?.dismiss(completion: { rules.mute(id, name: hidden ? nil : EnginePeer(author).compactDisplayTitle) })
 +                })))
 +            }
-+            if XGramExperiments.enabled("B07"), !message.text.isEmpty, self.xgramCanInspectText(message) {
++            if !message.text.isEmpty, self.xgramCanInspectText(message) {
 +                items.append(.action(ContextMenuActionItem(text: isRussian ? "Фильтр из текста" : "Filter from text", icon: { _ in nil }, action: { [weak self] menu, _ in
 +                    menu?.dismiss(completion: { [weak self] in
 +                        self?.withXGramMessage(message.id) { [weak self] current in
@@ -35106,29 +35256,30 @@ index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede095
 +                })))
 +            }
 +        }
-+        if XGramExperiments.enabled("A17") {
++        if self.presentationInterfaceState.subject == nil {
 +            items.append(.action(ContextMenuActionItem(text: isRussian ? "К началу переписки" : "Go to beginning", icon: { _ in nil }, action: { [weak self] menu, _ in
 +                menu?.dismiss(completion: { [weak self] in
-+                    let index = EngineMessage.Index(id: EngineMessage.Id(peerId: peerId, namespace: Namespaces.Message.Cloud, id: 1), timestamp: 1)
-+                    self?.navigateToMessage(from: nil, to: .index(index), scrollPosition: .top(0.0), forceInCurrentChat: true)
++                    guard let self, self.chatLocation.peerId == peerId else { return }
++                    self.navigateToMessage(from: nil, to: .index(.absoluteLowerBound()), scrollPosition: .top(0.0), forceInCurrentChat: true)
 +                })
 +            })))
 +        }
-+        if XGramExperiments.enabled("B18"), group, let author = message.author {
++        if group, let author = message.author, author.id != peerId {
 +            items.append(.action(ContextMenuActionItem(text: isRussian ? "Найти сообщения автора" : "Search messages by author", icon: { _ in nil }, action: { [weak self] menu, _ in
 +                menu?.dismiss(completion: { [weak self] in self?.activateSearch(domain: .member(author)) })
 +            })))
 +        }
 +        items.append(contentsOf: xgramMusicQueueItems(context: self.context, message: message, isRussian: isRussian))
 +        if let readThrough = self.xgramReadThroughItem(message: message) { items.append(readThrough) }
-+        if XGramExperiments.enabled("A25"), self.xgramCanInspectText(message) {
++        if self.xgramCanInspectText(message) {
++            var callbacks: [ContextMenuItem] = []
 +            for markup in message.attributes.compactMap({ $0 as? ReplyMarkupMessageAttribute }) {
 +                for button in markup.rows.flatMap({ $0.buttons }) {
 +                    guard case let .callback(_, data) = button.action else { continue }
 +                    let payload = data.makeData()
 +                    guard !payload.isEmpty else { continue }
 +                    let title = (isRussian ? "Копировать данные · " : "Copy callback · ") + button.title
-+                    items.append(.action(ContextMenuActionItem(text: title, icon: { theme in
++                    callbacks.append(.action(ContextMenuActionItem(text: title, icon: { theme in
 +                        xgramMessageActionIcon("Copy", theme: theme)
 +                    }, action: { [weak self] menu, _ in
 +                        menu?.dismiss(completion: { [weak self] in
@@ -35142,6 +35293,15 @@ index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede095
 +                        })
 +                    })))
 +                }
++            }
++            if callbacks.count > 1 {
++                let back = self.presentationData.strings.Common_Back
++                let page: [ContextMenuItem] = [.action(ContextMenuActionItem(text: back, icon: { _ in UIImage(systemName: "chevron.backward") }, action: { menu, _ in menu?.popItems() })), .separator] + callbacks
++                items.append(.action(ContextMenuActionItem(text: isRussian ? "Данные кнопок бота" : "Bot button data", icon: { _ in UIImage(systemName: "curlybraces") }, action: { menu, _ in
++                    menu?.pushItems(items: .single(ContextController.Items(content: .list(page))))
++                })))
++            } else {
++                items.append(contentsOf: callbacks)
 +            }
 +        }
 +        if message.id.peerId != self.context.account.peerId && !message.media.contains(where: { $0 is TelegramMediaPaidContent }) {
@@ -35212,24 +35372,11 @@ index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede095
 +            })))
 +        }
 +
-+        if !UserDefaults.standard.bool(forKey: "XGram.hideMessageScreenshot"), self.canTakeXGramMessageScreenshot(message), let messageNode, let item = messageNode.item, case .message = item.content {
++        if self.xgramCanOfferSnapshot(message) {
 +            items.append(.action(ContextMenuActionItem(text: isRussian ? "Снимок сообщения" : "Message Screenshot", icon: { theme in
 +                xgramMessageActionIcon("Camera", theme: theme)
-+            }, action: { [weak self, weak messageNode] menu, _ in
-+                self?.withXGramMessage(message.id) { [weak self, weak messageNode] current in
-+                    guard let self, let messageNode, let menu, self.canTakeXGramMessageScreenshot(current) else { return }
-+                    if XGramExperiments.enabled("B03") && self.xgramCanInspectText(current) {
-+                        menu.dismiss(completion: { [weak self] in self?.xgramPreviewSelection([current.id]) })
-+                        return
-+                    }
-+                    let image = self.xgramMessageScreenshot(current, node: messageNode)
-+                    menu.dismiss(completion: { [weak self] in
-+                        self?.withXGramMessage(current.id) { [weak self] latest in
-+                            guard latest.stableVersion == current.stableVersion else { return }
-+                            self?.shareXGramMessageScreenshot(image)
-+                        }
-+                    })
-+                }
++            }, action: { [weak self] menu, _ in
++                menu?.dismiss(completion: { [weak self] in self?.xgramPreviewSelection([message.id]) })
 +            })))
 +        }
 +
@@ -35255,7 +35402,7 @@ index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede095
 +              message.id.id > 0,
 +              message.id.peerId.namespace != Namespaces.Peer.SecretChat,
 +              !state.copyProtectionEnabled, !state.myCopyProtectionEnabled,
-+              !message.isCopyProtected(), !message.containsSecretMedia,
++              message.xgramCanExportMessage, !message.isCopyProtected(), !message.containsSecretMedia,
 +              !message.flags.isSending, !message.flags.contains(.Failed),
 +              message.adAttribute == nil, message.pendingProcessingAttribute == nil,
 +              message.activeEphemeralReplacementMessage == nil else {
@@ -35300,7 +35447,7 @@ index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede095
 +    }
 +
 +    private func xgramMetadata(_ message: EngineRawMessage) -> [(String, String)] {
-+        guard XGramExperiments.enabled("B04"), self.xgramCanInspectText(message) else { return [] }
++        guard self.xgramCanInspectText(message) else { return [] }
 +        let ru = self.xgramMessageActionsUseRussian
 +        var rows: [(String, String)] = []
 +        func add(_ title: String, _ detail: String?) {
@@ -35409,36 +35556,6 @@ index 0000000000000000000000000000000000000000..bc263b07b57fb951b6fa01b435ede095
 +                }
 +                return attribute is MediaSpoilerMessageAttribute
 +            })
-+    }
-+
-+    private func xgramMessageScreenshot(_ message: EngineRawMessage, node: ChatMessageItemView) -> UIImage? {
-+        guard let item = node.item, case let .message(rendered, _, _, _, _) = item.content,
-+              rendered.id == message.id, rendered.stableId == message.stableId, rendered.stableVersion == message.stableVersion,
-+              let source = node.getMessageContextSourceNode(stableId: message.stableId), source.isExtractedToContextPreview else { return nil }
-+        let view = source.contentNode.view
-+        let rect = source.contentRect.intersection(view.bounds).integral
-+        guard view.window != nil, !rect.isEmpty, rect.width.isFinite, rect.height.isFinite,
-+              rect.width * rect.height <= 4_000_000 else { return nil }
-+        let format = UIGraphicsImageRendererFormat()
-+        format.scale = min(view.traitCollection.displayScale, 2.0)
-+        var didDraw = false
-+        let image = UIGraphicsImageRenderer(size: rect.size, format: format).image { _ in
-+            didDraw = view.drawHierarchy(in: view.bounds.offsetBy(dx: -rect.minX, dy: -rect.minY), afterScreenUpdates: false)
-+        }
-+        return didDraw ? image : nil
-+    }
-+
-+    private func shareXGramMessageScreenshot(_ image: UIImage?) {
-+        guard let image else {
-+            let strings = self.presentationData.strings
-+            self.present(textAlertController(context: self.context, title: nil, text: self.xgramMessageActionsUseRussian ? "Снимок сообщения недоступен." : "This message preview cannot be captured.", actions: [TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})]), in: .window(.root))
-+            return
-+        }
-+        let share = UIActivityViewController(activityItems: [image], applicationActivities: nil)
-+        let sourceView: UIView = self.context.sharedContext.mainWindow?.hostView.containerView ?? self.view
-+        share.popoverPresentationController?.sourceView = sourceView
-+        share.popoverPresentationController?.sourceRect = CGRect(x: sourceView.bounds.midX, y: sourceView.bounds.maxY - 1.0, width: 1.0, height: 1.0)
-+        self.context.sharedContext.applicationBindings.presentNativeController(share)
 +    }
 +
 +    private func canStageXGramRepeat(_ message: EngineRawMessage) -> Bool {
@@ -37288,10 +37405,10 @@ index 0000000000000000000000000000000000000000..74bd7709fb520a0b2e9273bec0693782
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramCrossAccount.swift b/submodules/TelegramUI/Sources/Chat/XGramCrossAccount.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..8d6ee961b956857b048478692d473f641458c8b6
+index 0000000000000000000000000000000000000000..4d2ab44580cd816b1fe98c69c56fd0dd08d417a6
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramCrossAccount.swift
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,324 @@
 +import UIKit
 +import Foundation
 +import AccountContext
@@ -37317,6 +37434,7 @@ index 0000000000000000000000000000000000000000..8d6ee961b956857b048478692d473f64
 +    override func viewDidLoad() {
 +        super.viewDidLoad()
 +        tableView.rowHeight = UITableView.automaticDimension
++        tableView.estimatedRowHeight = 56
 +        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(close))
 +    }
 +    @objc private func close() { dismiss(animated: true) }
@@ -37325,6 +37443,8 @@ index 0000000000000000000000000000000000000000..8d6ee961b956857b048478692d473f64
 +        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
 +        let (context, me, _) = entries[indexPath.row]
 +        cell.textLabel?.text = me.compactDisplayTitle
++        cell.imageView?.image = UIImage(systemName: "person.crop.circle")
++        cell.contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
 +        cell.textLabel?.font = .preferredFont(forTextStyle: .body)
 +        cell.textLabel?.adjustsFontForContentSizeCategory = true
 +        cell.textLabel?.numberOfLines = 0
@@ -37348,9 +37468,16 @@ index 0000000000000000000000000000000000000000..8d6ee961b956857b048478692d473f64
 +    let target: AccountContext
 +    let recipient: EnginePeer
 +    let thread: Int64?
++    let primary: AccountRecordId
 +
 +    func permits(_ peer: EnginePeer) -> Bool {
-+        guard peer.id == recipient.id, peer.id.namespace != Namespaces.Peer.SecretChat, canSendMessagesToPeer(peer) else { return false }
++        guard peer.id == recipient.id, peer.id.namespace != Namespaces.Peer.SecretChat,
++              !peer.id.isVerificationCodes, !peer.id.isTelegramNotifications, canSendMessagesToPeer(peer) else { return false }
++        if case let .channel(channel) = peer {
++            if channel.isMonoForum { return false }
++            if channel.isForum && thread == nil { return false }
++        }
++        if let thread, thread <= 0 || thread > Int64(Int32.max) { return false }
 +        func banned(_ flag: TelegramChatBannedRightsFlags) -> Bool {
 +            switch peer {
 +            case let .channel(channel): return channel.hasBannedPermission(flag) != nil
@@ -37364,7 +37491,8 @@ index 0000000000000000000000000000000000000000..8d6ee961b956857b048478692d473f64
 +                if media is TelegramMediaImage && banned(.banSendPhotos) { return false }
 +                if let file = media as? TelegramMediaFile {
 +                    let flag: TelegramChatBannedRightsFlags
-+                    if file.isSticker || file.isAnimated { flag = .banSendStickers }
++                    if file.isSticker { flag = .banSendStickers }
++                    else if file.isAnimated { flag = .banSendGifs }
 +                    else if file.isInstantVideo { flag = .banSendInstantVideos }
 +                    else if file.isVoice { flag = .banSendVoice }
 +                    else if file.isMusic { flag = .banSendMusic }
@@ -37381,10 +37509,58 @@ index 0000000000000000000000000000000000000000..8d6ee961b956857b048478692d473f64
 +        guard result.count == source.count else { return false }
 +        let sorted = result.sorted { $0.index < $1.index }
 +        return zip(source, sorted).allSatisfy { a, b in
-+            a.id == b.id && a.text == b.text && a.timestamp == b.timestamp && a.groupingKey == b.groupingKey &&
-+            a.media.map({ $0.id }) == b.media.map({ $0.id }) && !b.isCopyProtected() &&
-+            !b.attributes.contains(where: { $0 is PaidStarsMessageAttribute || $0 is AutoclearTimeoutMessageAttribute || $0 is AutoremoveTimeoutMessageAttribute || $0 is RestrictedContentMessageAttribute }) &&
-+            !b.media.contains(where: { $0 is TelegramMediaPaidContent || $0 is TelegramMediaExpiredContent })
++            let aEntities = a.attributes.compactMap { ($0 as? TextEntitiesMessageAttribute)?.entities }
++            let bEntities = b.attributes.compactMap { ($0 as? TextEntitiesMessageAttribute)?.entities }
++            return a.id == b.id && a.text == b.text && a.timestamp == b.timestamp && a.groupingKey == b.groupingKey &&
++                aEntities == bEntities && a.media.map({ $0.id }) == b.media.map({ $0.id }) &&
++                a.attributes.contains(where: { $0 is InvertMediaMessageAttribute }) == b.attributes.contains(where: { $0 is InvertMediaMessageAttribute }) &&
++                ChannelPostContent(permitted: b) != nil
++        }
++    }
++
++    /// Check the other login and destination before preparing any files, then
++    /// repeat immediately before committing. A topic that disappeared must never
++    /// silently fall back to the general chat.
++    func destination(from owner: AccountContext) -> Signal<String, ChannelCopyError> {
++        let id = recipient.id
++        let status = target.engine.data.get(
++            TelegramEngine.EngineData.Item.Peer.Peer(id: id),
++            TelegramEngine.EngineData.Item.Peer.SendPaidMessageStars(id: id),
++            TelegramEngine.EngineData.Item.Peer.IsBlocked(id: id),
++            TelegramEngine.EngineData.Item.Peer.IsPremiumRequiredForMessaging(id: id),
++            TelegramEngine.EngineData.Item.Peer.AreVoiceMessagesAvailable(id: id)
++        )
++        let slowmode = target.engine.data.get(
++            TelegramEngine.EngineData.Item.Peer.SlowmodeTimeout(id: id),
++            TelegramEngine.EngineData.Item.Peer.SlowmodeValidUntilTimeout(id: id)
++        )
++        let topic: Signal<MessageHistoryThreadData?, NoError>
++        if let thread {
++            topic = target.engine.data.get(TelegramEngine.EngineData.Item.Peer.ThreadData(id: id, threadId: thread))
++        } else {
++            topic = .single(nil)
++        }
++        return combineLatest(owner.sharedContext.activeAccountContexts, status, topic, slowmode)
++        |> take(1)
++        |> deliverOnMainQueue
++        |> mapToSignalPromotingError { logins, status, topic, slowmode -> Signal<String, ChannelCopyError> in
++            guard logins.primary?.account.id == primary, owner.account.id != target.account.id,
++                  logins.accounts.contains(where: { $0.1 === owner }), logins.accounts.contains(where: { $0.1 === target }),
++                  !target.isFrozen, !owner.isFrozen, let peer = status.0, status.1 == nil,
++                  status.2.knownValue != true, !status.3, permits(peer) else { return .fail(.unavailable) }
++            if !status.4 && source.contains(where: { item in
++                item.media.contains { media in
++                    guard let file = media as? TelegramMediaFile else { return false }
++                    return file.isVoice || file.isInstantVideo
++                }
++            }) { return .fail(.unavailable) }
++            if let until = slowmode.1, Double(until) > Date().timeIntervalSince1970 { return .fail(.unavailable) }
++            if source.count > 1, (slowmode.0 ?? 0) > 0 { return .fail(.unavailable) }
++            if thread != nil {
++                guard let topic, !topic.isClosed, !topic.isHidden else { return .fail(.unavailable) }
++                return .single(topic.info.title)
++            }
++            return .single("")
 +        }
 +    }
 +
@@ -37392,22 +37568,31 @@ index 0000000000000000000000000000000000000000..8d6ee961b956857b048478692d473f64
 +        return xgramLiveOriginals(account: target.account, ids: source.map(\.id)) |> map { matches($0) }
 +    }
 +
-+    func prepareCopies(from engine: TelegramEngine) -> Signal<[EnqueueMessage], ChannelCopyError> {
-+        var budget: Int64 = 256 * 1024 * 1024
++    func prepareCopies(from engine: TelegramEngine, batch: XGramCopyBatch) -> Signal<[EnqueueMessage], ChannelCopyError> {
++        var budget = XGramCopyBudget()
 +        var preparation: [Signal<XGramChannelCopy, ChannelCopyError>] = []
 +        for message in source {
 +            guard let part = ChannelPostContent(permitted: message) else { return .fail(.unavailable) }
 +            let size: Int64?
 +            switch part {
-+            case .text: size = 0
++            case .text:
++                preparation.append(.single(XGramChannelCopy(text: message.text, attributes: message.attributes, media: nil)))
++                continue
 +            case let .photo(_, representation): size = representation.resource.size
 +            case let .file(file): size = file.size ?? file.resource.size
 +            }
-+            guard let size, size >= 0, size <= budget else { return .fail(.unavailable) }
-+            budget -= size
-+            preparation.append(part.prepare(message: message, engine: engine, destination: target.engine, byteLimit: size))
++            guard let size, budget.reserve(size) else { return .fail(.unavailable) }
++            preparation.append(part.prepare(message: message, engine: engine, destination: target.engine, byteLimit: size, batch: batch))
 +        }
-+        return combineLatest(preparation)
++        // Preserve selection order while keeping downloads and plaintext leases
++        // bounded even for a hundred-item selection.
++        var sequence: Signal<[XGramChannelCopy], ChannelCopyError> = .single([])
++        for part in preparation {
++            sequence = sequence |> mapToSignal { previous in
++                return part |> deliverOn(Queue.concurrentDefaultQueue()) |> map { previous + [$0] }
++            }
++        }
++        return sequence
 +        |> timeout(180, queue: Queue.concurrentDefaultQueue(), alternate: .fail(.unavailable))
 +        |> map { copies -> [EnqueueMessage] in
 +            var groups: [Int64: Int64] = [:]
@@ -37425,113 +37610,125 @@ index 0000000000000000000000000000000000000000..8d6ee961b956857b048478692d473f64
 +}
 +
 +extension ChatControllerImpl {
-+    private func xgramTransferError() {
++    func xgramTransferError() {
 +        let ru = self.xgramMessageActionsUseRussian
 +        self.controllerInteraction?.displayUndo(.copy(text: ru ? "Не удалось подготовить все сообщения. Проверьте права, доступ к файлам и лимит копий 256 МиБ." : "Could not prepare every message. Check permissions, file access and the 256 MiB copy limit."))
 +    }
 +
-+    func xgramOtherAccount(_ ids: [EngineMessage.Id]) {
-+        xgramCheckedSelection(ids) { [weak self] messages in
-+            guard let self else { return }
-+            guard let messages, !messages.isEmpty, messages.count <= 100,
-+                  messages.allSatisfy({ message in
-+                    !message.attributes.contains(where: { $0 is PaidStarsMessageAttribute }) && ChannelPostContent(permitted: message) != nil
-+                  }) else { self.xgramTransferError(); return }
-+            let _ = (activeAccountsAndPeers(context: self.context, includePrimary: true)
-+            |> take(1) |> deliverOnMainQueue).startStandalone(next: { [weak self] _, accounts in
-+                guard let self else { return }
-+                let ru = self.xgramMessageActionsUseRussian
-+                let picker = XGramAccountRecipients(style: .insetGrouped)
-+                picker.entries = accounts.filter { $0.0.account.id != self.context.account.id && $0.0.account.testingEnvironment == self.context.account.testingEnvironment }
-+                guard !picker.entries.isEmpty else {
-+                    self.controllerInteraction?.displayUndo(.copy(text: ru ? "Нет других аккаунтов" : "No other accounts"))
-+                    return
-+                }
-+                picker.title = ru ? "Отправить от имени" : "Send as"
-+                picker.choose = { [weak self] target, me in
-+                    guard let self, XGramExperiments.enabled("A08") else { return }
-+                    let controller = target.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: target, filter: [.onlyWriteable, .excludeDisabled, .excludeSecretChats, .doNotSearchMessages, .displayChatListRows], hasFilters: true, title: me.compactDisplayTitle, selectForumThreads: true, suggestedPeers: [me]))
-+                    controller.peerSelected = { [weak self, weak controller] peer, thread in
-+                        guard let self, let controller else { return }
-+                        controller.peerSelected = nil
-+                        controller.dismiss()
-+                        let transfer = XGramTransfer(source: messages, target: target, recipient: peer, thread: thread)
-+                        guard transfer.permits(peer) else { self.xgramTransferError(); return }
-+                        self.xgramTransferProgress(transfer.originals() |> castError(ChannelCopyError.self)) { [weak self] original in
-+                            self?.xgramConfirmTransfer(transfer, me: me, original: original)
-+                        }
++    func xgramOtherAccount(_ ids: [EngineMessage.Id], from pickerController: PeerSelectionController) {
++        let selection = combineLatest(self.xgramCheckedSelection(ids), activeAccountsAndPeers(context: self.context, includePrimary: true))
++        self.xgramChannelCopyDisposable.set((selection |> take(1) |> deliverOnMainQueue).startStrict(next: { [weak self, weak pickerController] messages, accounts in
++            guard let self, let pickerController, pickerController.viewIfLoaded?.window != nil else { return }
++            guard let messages, let primary = accounts.0?.0.account.id,
++                  messages.allSatisfy({ ChannelPostContent(permitted: $0) != nil }) else { self.xgramTransferError(); return }
++            let ru = self.xgramMessageActionsUseRussian
++            let picker = XGramAccountRecipients(style: .insetGrouped)
++            picker.entries = accounts.1.filter { $0.0.account.id != self.context.account.id && !$0.0.isFrozen && $0.0.account.testingEnvironment == self.context.account.testingEnvironment }
++            guard !picker.entries.isEmpty else {
++                let info = ru ? "Нет других доступных аккаунтов" : "No other accounts available"
++                pickerController.present(textAlertController(context: self.context, title: nil, text: info, actions: [TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
++                return
++            }
++            picker.title = ru ? "Отправить от имени" : "Send as"
++            picker.choose = { [weak self, weak pickerController] target, me in
++                guard let self, let pickerController, pickerController.navigationController != nil else { return }
++                let controller = target.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: target, filter: [.onlyWriteable, .excludeDisabled, .excludeSecretChats, .doNotSearchMessages, .displayChatListRows], hasFilters: true, title: me.compactDisplayTitle, selectForumThreads: true, suggestedPeers: [me]))
++                var chosen = false
++                controller.peerSelected = { [weak self, weak controller] peer, thread in
++                    guard let self, let controller, !chosen else { return }
++                    chosen = true
++                    controller.peerSelected = nil
++                    controller.dismiss()
++                    let transfer = XGramTransfer(source: messages, target: target, recipient: peer, thread: thread, primary: primary)
++                    let check = transfer.destination(from: self.context)
++                    |> mapToSignal { topic in
++                        return transfer.originals() |> castError(ChannelCopyError.self) |> map { ($0, topic) }
 +                    }
-+                    self.effectiveNavigationController?.pushViewController(controller)
++                    self.xgramTransferProgress(check) { [weak self] value in
++                        self?.xgramConfirmTransfer(transfer, me: me, original: value.0, topic: value.1)
++                    }
 +                }
-+                let screen = UINavigationController(rootViewController: picker)
-+                screen.view.tintColor = self.presentationData.theme.list.itemAccentColor
-+                screen.overrideUserInterfaceStyle = self.presentationData.theme.overallDarkAppearance ? .dark : .light
-+                self.chatDisplayNode.dismissInput()
-+                self.context.sharedContext.applicationBindings.presentNativeController(screen)
-+            })
-+        }
++                pickerController.replace(with: controller)
++            }
++            let screen = UINavigationController(rootViewController: picker)
++            screen.view.tintColor = self.presentationData.theme.list.itemAccentColor
++            screen.overrideUserInterfaceStyle = self.presentationData.theme.overallDarkAppearance ? .dark : .light
++            self.context.sharedContext.applicationBindings.presentNativeController(screen)
++        }))
 +    }
 +
-+    private func xgramTransferProgress<T>(_ work: Signal<T, ChannelCopyError>, finished: @escaping (T) -> Void) {
-+        let progress = (Signal<Never, NoError> { [weak self] _ in
++    private func xgramTransferProgress<T>(_ work: Signal<T, ChannelCopyError>, batch: XGramCopyBatch? = nil, finished: @escaping (T) -> Void) {
++        let operation = MetaDisposable()
++        self.xgramChannelCopyDisposable.set(operation)
++        let progress = (Signal<Never, NoError> { [weak self, weak operation] _ in
 +            guard let self else { return EmptyDisposable }
-+            let controller = OverlayStatusController(theme: self.presentationData.theme, type: .loading(cancelled: { [weak self] in self?.xgramChannelCopyDisposable.set(nil) }))
++            let controller = OverlayStatusController(theme: self.presentationData.theme, type: .loading(cancelled: { [weak operation] in
++                batch?.cancel()
++                operation?.dispose()
++            }))
 +            self.present(controller, in: .window(.root))
 +            return ActionDisposable { [weak controller] in Queue.mainQueue().async { controller?.dismiss() } }
 +        } |> runOn(Queue.mainQueue()) |> delay(0.25, queue: Queue.mainQueue())).startStrict()
-+        self.xgramChannelCopyDisposable.set((work |> take(1) |> deliverOnMainQueue |> afterDisposed { progress.dispose() }).startStrict(next: finished, error: { [weak self] _ in self?.xgramTransferError() }))
++        operation.set((work |> take(1) |> deliverOnMainQueue |> afterDisposed {
++            batch?.cancel()
++            progress.dispose()
++        }).startStrict(next: finished, error: { [weak self] _ in self?.xgramTransferError() }))
 +    }
 +
-+    private func xgramConfirmTransfer(_ transfer: XGramTransfer, me: EnginePeer, original: Bool) {
-+        guard XGramExperiments.enabled("A08") else { return }
++    private func xgramConfirmTransfer(_ transfer: XGramTransfer, me: EnginePeer, original: Bool, topic: String) {
 +        let ru = self.xgramMessageActionsUseRussian
 +        let destination = me.id == transfer.recipient.id ? self.presentationData.strings.DialogList_SavedMessages : transfer.recipient.compactDisplayTitle
-+        let topic = transfer.thread.map { (ru ? " · тема #" : " · topic #") + String($0) } ?? ""
++        let suffix = topic.isEmpty ? "" : " · \(topic)"
 +        let title = original ? (ru ? "Переслать оригиналы" : "Forward originals") : (ru ? "Отправить копии без автора" : "Send copies without author")
-+        let detail = "\(me.compactDisplayTitle) → \(destination)\(topic)\n" + (ru ? "Сообщений · " : "Messages · ") + String(transfer.source.count)
++        let detail = "\(me.compactDisplayTitle) → \(destination)\(suffix)\n" + (ru ? "Сообщений · " : "Messages · ") + String(transfer.source.count)
++        let once = XGramMediaOnce { [weak self] in
++            self?.xgramPrepareTransfer(transfer, original: original, topic: topic)
++        }
 +        self.present(textAlertController(context: self.context, title: title, text: detail, actions: [
-+            TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_Cancel, action: {}),
-+            TextAlertAction(type: .genericAction, title: title, action: { [weak self] in
-+                guard let self, XGramExperiments.enabled("A08") else { return }
-+                let prepared: Signal<[EnqueueMessage], ChannelCopyError>
-+                if original {
-+                    prepared = transfer.originals() |> castError(ChannelCopyError.self)
-+                    |> mapToSignal { allowed -> Signal<[EnqueueMessage], ChannelCopyError> in
-+                        guard allowed else { return .fail(.unavailable) }
-+                        return .single(transfer.source.map { .forward(source: $0.id, threadId: transfer.thread, grouping: .auto, attributes: [], correlationId: nil) })
-+                    }
-+                } else {
-+                    prepared = transfer.prepareCopies(from: self.context.engine)
-+                }
-+                self.xgramTransferProgress(prepared) { [weak self] outgoing in
-+                    self?.xgramSendPrepared(transfer, outgoing: outgoing)
-+                }
-+            })
++            TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_Cancel, action: { once.cancel() }),
++            TextAlertAction(type: .genericAction, title: title, action: { once.run() })
 +        ], actionLayout: .vertical), in: .window(.root))
 +    }
 +
-+    private func xgramSendPrepared(_ transfer: XGramTransfer, outgoing: [EnqueueMessage]) {
++    private func xgramPrepareTransfer(_ transfer: XGramTransfer, original: Bool, topic: String) {
 +        let target = transfer.target
-+        let peerId = transfer.recipient.id
-+        self.xgramCheckedSelection(transfer.source.map(\.id)) { [weak self] latest in
-+            guard let self else { return }
-+            guard let latest, transfer.matches(latest), outgoing.count == latest.count,
-+                  zip(transfer.source, latest).allSatisfy({ $0.stableVersion == $1.stableVersion }) else { self.xgramTransferError(); return }
-+            let _ = (combineLatest(activeAccountsAndPeers(context: self.context, includePrimary: true),
-+                target.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId), TelegramEngine.EngineData.Item.Peer.SendPaidMessageStars(id: peerId)))
-+            |> take(1) |> deliverOnMainQueue).startStandalone(next: { [weak self] accounts, status in
++        let source = self.context
++        let batch = XGramCopyBatch { ids in
++            let _ = target.engine.resources.removeCachedResources(ids: ids, force: true).startStandalone()
++        }
++        let check = { [weak self] () -> Signal<Bool, ChannelCopyError> in
++            guard let self else { return .fail(.unavailable) }
++            return combineLatest(
++                self.xgramCheckedSelection(transfer.source.map(\.id)) |> castError(ChannelCopyError.self),
++                transfer.destination(from: source)
++            ) |> mapToSignal { latest, refreshedTopic -> Signal<Bool, ChannelCopyError> in
++                guard let latest, transfer.matches(latest), refreshedTopic == topic, batch.isOpen else { return .fail(.unavailable) }
++                return .single(true)
++            }
++        }
++        let prepare = check() |> mapToSignal { _ -> Signal<[EnqueueMessage], ChannelCopyError> in
++            if original {
++                return transfer.originals() |> castError(ChannelCopyError.self)
++                |> mapToSignal { allowed -> Signal<[EnqueueMessage], ChannelCopyError> in
++                    guard allowed else { return .fail(.unavailable) }
++                    return .single(transfer.source.map { .forward(source: $0.id, threadId: transfer.thread, grouping: .auto, attributes: [], correlationId: nil) })
++                }
++            }
++            return transfer.prepareCopies(from: source.engine, batch: batch)
++        }
++        let ready = prepare |> deliverOnMainQueue |> mapToSignal { outgoing in
++            return check() |> map { _ in outgoing }
++        }
++        self.xgramTransferProgress(ready, batch: batch) { [weak self] outgoing in
++            guard let self, self.context === source, self.viewIfLoaded?.window != nil,
++                  outgoing.count == transfer.source.count, batch.commit() else { return }
++            let _ = (enqueueMessages(account: target.account, peerId: transfer.recipient.id, messages: outgoing)
++            |> deliverOnMainQueue).startStandalone(next: { [weak self] ids in
 +                guard let self else { return }
-+                guard XGramExperiments.enabled("A08"), accounts.1.contains(where: { $0.0.account.id == target.account.id }),
-+                      accounts.1.contains(where: { $0.0.account.id == self.context.account.id }), let peer = status.0, status.1 == nil,
-+                      transfer.permits(peer) else { self.xgramTransferError(); return }
-+                let _ = (enqueueMessages(account: target.account, peerId: peerId, messages: outgoing)
-+                |> deliverOnMainQueue).startStandalone(next: { [weak self] ids in
-+                    guard let self else { return }
-+                    let complete = ids.compactMap { $0 }.count == outgoing.count
-+                    let ru = self.xgramMessageActionsUseRussian
-+                    let result = complete ? (ru ? "Добавлено в очередь отправки" : "Queued for sending") : (ru ? "Проверьте отправку в выбранном аккаунте" : "Check the destination account")
-+                    self.controllerInteraction?.displayUndo(.copy(text: result))
-+                })
++                let complete = ids.compactMap { $0 }.count == outgoing.count
++                let ru = self.xgramMessageActionsUseRussian
++                let result = complete ? (ru ? "Добавлено в очередь отправки" : "Queued for sending") : (ru ? "Проверьте отправку в выбранном аккаунте" : "Check the destination account")
++                self.controllerInteraction?.displayUndo(.copy(text: result))
 +            })
 +        }
 +    }
@@ -37840,6 +38037,101 @@ index 0000000000000000000000000000000000000000..be22cc7c63dffe449927e4659d8c102e
 +
 +    func cancel() {
 +        self.action = nil
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/Chat/XGramMediaTasks.swift b/submodules/TelegramUI/Sources/Chat/XGramMediaTasks.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..4b69c86d1d8b335b5e489f6a86b0d28443a50727
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/XGramMediaTasks.swift
+@@ -0,0 +1,89 @@
++import Foundation
++
++/// A render can outlive the sheet or a newer request for exactly the same style.
++/// Keep at most one bitmap under construction and ignore every stale completion.
++final class XGramRenderTasks {
++    private let queue = DispatchQueue(label: "XGram.Snapshot", qos: .userInitiated)
++    private let lock = NSLock()
++    private var generation: UInt64 = 0
++
++    @discardableResult
++    func cancel() -> UInt64 {
++        lock.lock()
++        defer { lock.unlock() }
++        generation &+= 1
++        return generation
++    }
++
++    func replace(_ render: @escaping (@escaping () -> Bool) -> Void) {
++        let version = cancel()
++        queue.async { [weak self] in
++            guard let self else { return }
++            let valid = { [weak self] () -> Bool in
++                guard let self else { return false }
++                self.lock.lock()
++                defer { self.lock.unlock() }
++                return version == self.generation
++            }
++            if valid() { render(valid) }
++        }
++    }
++}
++
++struct XGramCopyBudget {
++    private(set) var remaining: Int64 = 256 * 1024 * 1024
++
++    mutating func reserve(_ size: Int64?) -> Bool {
++        guard let size, size > 0, size <= remaining else { return false }
++        remaining -= size
++        return true
++    }
++}
++
++/// Staged files belong to one transfer only. Cancel and commit race with worker
++/// completions, so claim each temporary ID once without holding a lock during I/O.
++final class XGramStaging<ID> {
++    private let lock = NSLock()
++    private var pending: [ID]? = []
++    private let discard: ([ID]) -> Void
++
++    init(discard: @escaping ([ID]) -> Void) {
++        self.discard = discard
++    }
++
++    deinit { cancel() }
++
++    var isOpen: Bool {
++        lock.lock()
++        defer { lock.unlock() }
++        return pending != nil
++    }
++
++    func register(_ id: ID) -> Bool {
++        lock.lock()
++        if pending != nil {
++            pending?.append(id)
++            lock.unlock()
++            return true
++        }
++        lock.unlock()
++        discard([id])
++        return false
++    }
++
++    func commit() -> Bool {
++        lock.lock()
++        defer { lock.unlock() }
++        guard pending != nil else { return false }
++        pending = nil
++        return true
++    }
++
++    func cancel() {
++        lock.lock()
++        let files = pending
++        pending = nil
++        lock.unlock()
++        if let files, !files.isEmpty { discard(files) }
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramRoundExport.swift b/submodules/TelegramUI/Sources/Chat/XGramRoundExport.swift
@@ -38376,10 +38668,10 @@ index 0000000000000000000000000000000000000000..e4008d35023cc3498cef3d89b54cdd51
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift b/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e152bc4089
+index 0000000000000000000000000000000000000000..40e87eb26363f659b9ab0e7ca5aa5b8f83443294
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,312 @@
 +import UIKit
 +import SwiftUI
 +import Foundation
@@ -38395,64 +38687,82 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +import ChatPresentationInterfaceState
 +
 +extension ChatControllerImpl {
-+    func xgramSelectionActions(_ ids: [EngineMessage.Id]) -> Bool {
-+        let shots = XGramExperiments.enabled("B03") && !UserDefaults.standard.bool(forKey: "XGram.hideMessageScreenshot")
-+        let otherAccount = XGramExperiments.enabled("A08")
-+        guard shots || otherAccount, !ids.isEmpty, !self.presentationInterfaceState.copyProtectionEnabled,
-+              !self.presentationInterfaceState.myCopyProtectionEnabled,
-+              self.chatLocation.peerId?.namespace != Namespaces.Peer.SecretChat else { return false }
++    func xgramCanOfferSnapshot(_ message: EngineRawMessage) -> Bool {
++        guard !UserDefaults.standard.bool(forKey: "XGram.hideMessageScreenshot"),
++              message.xgramCanExportMessage, self.xgramCanInspectText(message),
++              self.canTakeXGramMessageScreenshot(message) else { return false }
++        if message.media.count == 1, let photo = message.media.first as? TelegramMediaImage {
++            return !photo.representations.isEmpty
++        }
++        return !message.text.isEmpty && message.media.allSatisfy { $0 is TelegramMediaWebpage }
++    }
++
++    /// Keep Telegram's normal forward flow intact. These commands apply to the
++    /// entire selection or are absent, including on an incomplete local lookup.
++    func xgramConfigureForwardActions(_ controller: PeerSelectionController, messages: [EngineRawMessage]) {
++        guard !messages.isEmpty, messages.count <= 100, !self.presentationInterfaceState.isNotAccessible,
++              messages.allSatisfy({ self.xgramCanInspectText($0) && ChannelPostContent(permitted: $0) != nil }) else { return }
++        let ids = messages.map(\.id)
 +        let ru = self.xgramMessageActionsUseRussian
-+        var options = [TextAlertAction(type: .genericAction, title: self.presentationData.strings.Conversation_ContextMenuForward, action: { [weak self] in
-+            self?.forwardMessages(messageIds: ids)
-+        })]
-+        if otherAccount {
-+            options.append(TextAlertAction(type: .genericAction, title: ru ? "С другого аккаунта" : "From another account", action: { [weak self] in
-+                self?.xgramOtherAccount(ids)
++        var actions: [(title: String, icon: String, perform: () -> Void)] = []
++        if !self.context.isFrozen {
++            actions.append((ru ? "Аккаунт" : "Account", "person.crop.circle", { [weak self, weak controller] in
++                guard let self, let controller else { return }
++                self.xgramOtherAccount(ids, from: controller)
 +            }))
 +        }
-+        if shots {
-+            options.append(TextAlertAction(type: .genericAction, title: ru ? "Снимок переписки" : "Chat snapshot", action: { [weak self] in
-+                self?.xgramPreviewSelection(ids)
++        if messages.allSatisfy({ self.xgramCanOfferSnapshot($0) }) {
++            actions.append((ru ? "Снимок" : "Snapshot", "camera", { [weak self, weak controller] in
++                guard let controller, controller.isViewLoaded, controller.view.window != nil else { return }
++                self?.xgramPreviewSelection(ids, from: controller)
 +            }))
 +        }
-+        options.append(TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_Cancel, action: {}))
-+        self.present(textAlertController(context: self.context, title: ru ? "Выбрано · \(ids.count)" : "Selected · \(ids.count)", text: "", actions: options, actionLayout: .vertical), in: .window(.root))
-+        return true
++        controller.additionalForwardActions = actions
 +    }
 +
-+    func xgramCheckedSelection(_ ids: [EngineMessage.Id], completion: @escaping ([EngineRawMessage]?) -> Void) {
-+        guard !ids.isEmpty, ids.allSatisfy({ $0.peerId == self.chatLocation.peerId }) else { completion(nil); return }
++    func xgramCheckedSelection(_ ids: [EngineMessage.Id]) -> Signal<[EngineRawMessage]?, NoError> {
++        guard !ids.isEmpty, ids.count <= 100, Set(ids).count == ids.count,
++              ids.allSatisfy({ $0.peerId == self.chatLocation.peerId }) else { return .single(nil) }
 +        let source = self.context
-+        let _ = (combineLatest(
++        return combineLatest(
 +            source.engine.data.get(EngineDataMap(ids.map(TelegramEngine.EngineData.Item.Messages.Message.init))),
-+            source.sharedContext.chatAvailableMessageActions(engine: source.engine, accountPeerId: source.account.peerId, messageIds: Set(ids), keepUpdated: false)
-+        ) |> take(1) |> deliverOnMainQueue).startStandalone(next: { [weak self] records, available in
++            source.sharedContext.chatAvailableMessageActions(engine: source.engine, accountPeerId: source.account.peerId, messageIds: Set(ids), keepUpdated: false),
++            source.sharedContext.activeAccountContexts
++        )
++        |> take(1)
++        |> deliverOnMainQueue
++        |> map { [weak self] records, available, logins -> [EngineRawMessage]? in
 +            let messages = records.values.compactMap { $0?._asMessage() }.sorted { $0.index < $1.index }
-+            guard let self, self.context.account.id == source.account.id, messages.count == ids.count,
++            guard let self, self.context === source, logins.accounts.contains(where: { $0.1 === source }),
++                  !self.presentationInterfaceState.isNotAccessible, messages.count == ids.count,
++                  available.options.contains(.externalShare),
 +                  available.options.contains(.forward), !available.isCopyProtected,
-+                  messages.allSatisfy({ self.xgramCanInspectText($0) }) else { completion(nil); return }
-+            completion(messages)
-+        })
++                  messages.allSatisfy({ $0.xgramCanExportMessage && self.xgramCanInspectText($0) }) else { return nil }
++            return messages
++        }
 +    }
 +
-+    func xgramPreviewSelection(_ ids: [EngineMessage.Id]) {
++    func xgramPreviewSelection(_ ids: [EngineMessage.Id], from picker: PeerSelectionController? = nil) {
 +        let ru = self.xgramMessageActionsUseRussian
 +        let failure = ru ? "Нельзя создать снимок целиком. Проверьте вложения и ограничения чата." : "Can't capture all messages. Check chat restrictions and attachments."
-+        self.xgramCheckedSelection(ids) { [weak self] items in
-+            guard let self else { return }
-+            guard let items, items.count <= 100, items.allSatisfy({ self.canTakeXGramMessageScreenshot($0) && $0.richText == nil }) else {
-+                self.present(textAlertController(context: self.context, title: nil, text: failure, actions: [TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
++        let hasPicker = picker != nil
++        self.xgramChannelCopyDisposable.set(self.xgramCheckedSelection(ids).startStrict(next: { [weak self, weak picker] items in
++            guard let self, (hasPicker ? picker?.viewIfLoaded?.window != nil : self.viewIfLoaded?.window != nil) else { return }
++            guard let items, items.allSatisfy({ self.xgramCanOfferSnapshot($0) }) else {
++                let parent: ViewController = picker.map { $0 as ViewController } ?? self
++                parent.present(textAlertController(context: self.context, title: nil, text: failure, actions: [TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_OK, action: {})]), in: .window(.root))
 +                return
 +            }
 +            var parts: [XGramShotPart] = []
 +            let date = DateFormatter()
++            date.locale = Locale(identifier: ru ? "ru_RU" : "en_US")
 +            date.dateStyle = .medium
 +            date.timeStyle = .short
 +            for message in items {
 +                var quote: String?
 +                if let reply = message.attributes.compactMap({ $0 as? ReplyMessageAttribute }).first,
 +                   let original = message.associatedMessages[reply.messageId],
-+                   self.canTakeXGramMessageScreenshot(original), self.xgramCanInspectText(original) {
++                   self.xgramCanOfferSnapshot(original) {
 +                    quote = String(original.text.prefix(140))
 +                }
 +                let reactions = mergedMessageReactions(attributes: message.attributes, isTags: false)?.reactions ?? []
@@ -38463,29 +38773,38 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +                    case .custom: return "◉ " + String(reaction.count)
 +                    }
 +                }.joined(separator: "   ")
-+                var path: String?
 +                let image = message.media.compactMap { $0 as? TelegramMediaImage }.first
-+                if let image {
-+                    for size in image.representations.sorted(by: { $0.dimensions.width > $1.dimensions.width }) {
-+                        if let file = self.context.engine.resources.completedResourceStoragePath(id: EngineMediaResource.Id(size.resource.id)) {
-+                            path = file
-+                            break
-+                        }
-+                    }
-+                }
-+                parts.append(XGramShotPart(incoming: message.flags.contains(.Incoming), title: message.author.map { EnginePeer($0).compactDisplayTitle } ?? "", text: message.text, stamp: date.string(from: Date(timeIntervalSince1970: Double(message.timestamp))), reply: quote, votes: votes, photo: path, missing: image != nil && path == nil))
++                let photos = image?.representations.sorted { $0.dimensions.width > $1.dimensions.width }.map { EngineMediaResource.Id($0.resource.id) } ?? []
++                parts.append(XGramShotPart(incoming: message.flags.contains(.Incoming), title: message.author.map { EnginePeer($0).compactDisplayTitle } ?? "", text: message.text, stamp: date.string(from: Date(timeIntervalSince1970: Double(message.timestamp))), reply: quote, votes: votes, photos: photos))
 +            }
-+            let versions = items.map { $0.stableVersion }
-+            let sheet = XGramShotSheet(ru: ru, dark: self.presentationData.theme.overallDarkAppearance, rows: parts, check: { [weak self] callback in
-+                self?.xgramCheckedSelection(ids) { latest in
-+                    callback(XGramExperiments.enabled("B03") && latest?.map { $0.stableVersion } == versions)
++            func revisions(_ messages: [EngineRawMessage]) -> [UInt32] {
++                return messages.flatMap { message -> [UInt32] in
++                    var result = [message.stableVersion]
++                    if let reply = message.attributes.compactMap({ $0 as? ReplyMessageAttribute }).first,
++                       let original = message.associatedMessages[reply.messageId] {
++                        result.append(original.stableVersion)
++                    }
++                    return result
 +                }
++            }
++            let versions = revisions(items)
++            let sheet = XGramShotSheet(ru: ru, dark: self.presentationData.theme.overallDarkAppearance, rows: parts, engine: self.context.engine, check: { [weak self, weak picker] callback in
++                guard let self, !hasPicker || picker != nil else { callback(false); return }
++                let _ = self.xgramCheckedSelection(ids).startStandalone(next: { [weak self] latest in
++                    guard let self, let latest, latest.allSatisfy({ message in
++                        guard self.xgramCanOfferSnapshot(message) else { return false }
++                        guard let reply = message.attributes.compactMap({ $0 as? ReplyMessageAttribute }).first,
++                              let original = message.associatedMessages[reply.messageId] else { return true }
++                        return self.xgramCanOfferSnapshot(original)
++                    }) else { callback(false); return }
++                    callback(revisions(latest) == versions)
++                })
 +            })
 +            let controller = UIHostingController(rootView: sheet)
 +            controller.overrideUserInterfaceStyle = self.presentationData.theme.overallDarkAppearance ? .dark : .light
 +            self.chatDisplayNode.dismissInput()
 +            self.context.sharedContext.applicationBindings.presentNativeController(controller)
-+        }
++        }))
 +    }
 +}
 +
@@ -38496,8 +38815,7 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +    let stamp: String
 +    let reply: String?
 +    let votes: String
-+    let photo: String?
-+    let missing: Bool
++    let photos: [EngineMediaResource.Id]
 +}
 +
 +private struct XGramShotStyle: Equatable {
@@ -38511,6 +38829,9 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +private struct XGramShotSheet: SwiftUI.View {
 +    let ru: Bool
 +    let rows: [XGramShotPart]
++    let engine: TelegramEngine
++    @State private var renders = XGramRenderTasks()
++    @State private var visible = false
 +    let check: (@escaping (Bool) -> Void) -> Void
 +    @State private var style = XGramShotStyle()
 +    @State private var preview: UIImage?
@@ -38519,9 +38840,10 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +    @State private var result: String?
 +    @Environment(\.dismiss) private var dismiss
 +
-+    init(ru: Bool, dark: Bool, rows: [XGramShotPart], check: @escaping (@escaping (Bool) -> Void) -> Void) {
++    init(ru: Bool, dark: Bool, rows: [XGramShotPart], engine: TelegramEngine, check: @escaping (@escaping (Bool) -> Void) -> Void) {
 +        self.ru = ru
 +        self.rows = rows
++        self.engine = engine
 +        self.check = check
 +        self._style = State(initialValue: XGramShotStyle(dark: dark))
 +    }
@@ -38530,10 +38852,15 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +        let request = style
 +        ready = false
 +        let values = rows
-+        DispatchQueue.global(qos: .userInitiated).async {
-+            let image = XGramShotSheet.image(values, request)
++        let engine = self.engine
++        let tasks = self.renders
++        tasks.replace { valid in
++            guard valid() else { return }
++            let image = autoreleasepool { XGramShotSheet.image(values, request, engine: engine, valid: valid) }
 +            DispatchQueue.main.async {
-+                if style == request { preview = image; ready = true }
++                guard valid(), visible, style == request else { return }
++                preview = image
++                ready = true
 +            }
 +        }
 +    }
@@ -38542,6 +38869,7 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +        guard ready, let preview, !exporting else { return }
 +        exporting = true
 +        check { valid in
++            guard visible else { return }
 +            guard valid else {
 +                exporting = false
 +                result = ru ? "Сообщения изменились или недоступны" : "Messages changed or unavailable"
@@ -38569,7 +38897,7 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +            List {
 +                Section {
 +                    if !ready { ProgressView() }
-+                    else if let preview { Image(uiImage: preview).resizable().scaledToFit() }
++                    else if let preview { Image(uiImage: preview).resizable().scaledToFit().accessibilityLabel(ru ? "Предпросмотр снимка" : "Snapshot preview") }
 +                    else { Text(ru ? "Загрузите фото в чате или выберите меньше сообщений" : "Load the photos in chat or select fewer messages") }
 +                }
 +                Section {
@@ -38578,7 +38906,7 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +                    Toggle(ru ? "Дата и время" : "Date and time", isOn: $style.dates)
 +                    Toggle(ru ? "Ответы" : "Replies", isOn: $style.replies)
 +                    Toggle(ru ? "Реакции" : "Reactions", isOn: $style.reactions)
-+                }
++                }.disabled(exporting)
 +                Section {
 +                    Button(ru ? "Сохранить в Фото" : "Save to Photos") { export(save: true) }
 +                    Button(ru ? "Скопировать" : "Copy") { export(save: false) }
@@ -38590,17 +38918,19 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +            .alert(result ?? "", isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })) { Button("OK") {} }
 +        }
 +        .navigationViewStyle(.stack)
-+        .onAppear { render() }
++        .onAppear { visible = true; render() }
++        .onDisappear { visible = false; renders.cancel(); preview = nil }
 +        .onChange(of: style) { _ in render() }
 +    }
 +
-+    nonisolated private static func image(_ values: [XGramShotPart], _ style: XGramShotStyle) -> UIImage? {
++    nonisolated private static func image(_ values: [XGramShotPart], _ style: XGramShotStyle, engine: TelegramEngine, valid: () -> Bool) -> UIImage? {
 +        var y: CGFloat = 12
 +        var draws: [() -> Void] = []
++        var decodedBytes = 0
 +        let ink = style.dark ? UIColor.white : UIColor.black
 +        let accent = style.dark ? UIColor(red: 0.53, green: 0.81, blue: 1, alpha: 1) : UIColor(red: 0.08, green: 0.4, blue: 0.71, alpha: 1)
 +        for part in values {
-+            if part.missing { return nil }
++            guard valid() else { return nil }
 +            let content = NSMutableAttributedString(string: "")
 +            func line(_ value: String, _ font: UIFont, _ color: UIColor) {
 +                guard !value.isEmpty else { return }
@@ -38613,9 +38943,14 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +            if style.dates { line(part.stamp, .systemFont(ofSize: 12), ink.withAlphaComponent(0.6)) }
 +            let size = content.boundingRect(with: CGSize(width: 296, height: CGFloat.greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
 +            var visual: UIImage?
-+            if let path = part.photo {
-+                guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-+                      let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 590, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) else { return nil }
++            if !part.photos.isEmpty {
++                guard let photo = part.photos.lazy.compactMap({ engine.resources.completedResourceData(id: $0) }).first,
++                      let lease = photo.lease(fileName: "photo.jpg") else { return nil }
++                defer { lease.release() }
++                guard let src = CGImageSourceCreateWithURL(lease.url as CFURL, nil),
++                      let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 590, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
++                decodedBytes += cg.bytesPerRow * cg.height
++                guard decodedBytes <= 32 * 1024 * 1024 else { return nil }
 +                visual = UIImage(cgImage: cg)
 +            }
 +            let width: CGFloat = visual == nil ? min(320, max(110, ceil(size.width) + 25)) : 320
@@ -38636,14 +38971,16 @@ index 0000000000000000000000000000000000000000..0c18a116a56fe71a50aa0a60b863f5e1
 +            }
 +        }
 +        let format = UIGraphicsImageRendererFormat()
-+        format.scale = 2
++        guard valid() else { return nil }
++        format.preferredRange = .standard
++        format.scale = y > 4000 ? 1 : 2
 +        let size = CGSize(width: 390, height: y + 6)
 +        return UIGraphicsImageRenderer(size: size, format: format).image { canvas in
 +            if style.background {
 +                (style.dark ? UIColor(white: 0.09, alpha: 1) : UIColor(red: 0.81, green: 0.88, blue: 0.9, alpha: 1)).setFill()
 +                canvas.fill(CGRect(origin: .zero, size: size))
 +            }
-+            for draw in draws { draw() }
++            for draw in draws where valid() { draw() }
 +        }
 +    }
 +}
@@ -39419,6 +39756,29 @@ index 51ea8df48173b5d055124954a6daafd2b450f026..4827f272802ef18c37c33b9d00a6ce0d
          }
      }
      
+diff --git a/submodules/TelegramUI/Sources/ChatControllerForwardMessages.swift b/submodules/TelegramUI/Sources/ChatControllerForwardMessages.swift
+index 6494d2ea93fbf9998116bed7b1888c71b657b1a3..10d974f563cfeaef8fad036fe0f9f88fad6c23e3 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerForwardMessages.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerForwardMessages.swift
+@@ -23,6 +23,10 @@ extension ChatControllerImpl {
+             let sortedMessages = messages.values.compactMap { $0?._asMessage() }.sorted { lhs, rhs in
+                 return lhs.id < rhs.id
+             }
++            guard !messageIds.isEmpty, sortedMessages.count == messageIds.count else {
++                self?.xgramTransferError()
++                return
++            }
+             self?.forwardMessages(messages: sortedMessages, options: options, resetCurrent: resetCurrent)
+         })
+     }
+@@ -57,6 +61,7 @@ extension ChatControllerImpl {
+             let controller = self.context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: self.context, updatedPresentationData: self.updatedPresentationData, filter: filter, hasFilters: true, attemptSelection: { peer, _, reason in
+                 attemptSelectionImpl?(peer, reason)
+             }, multipleSelection: true, forwardedMessageIds: messages.map { $0.id }, selectForumThreads: true))
++            self.xgramConfigureForwardActions(controller, messages: messages)
+             let context = self.context
+             attemptSelectionImpl = { [weak self, weak controller] peer, reason in
+                 guard let strongSelf = self, let controller = controller else {
 diff --git a/submodules/TelegramUI/Sources/ChatControllerNode.swift b/submodules/TelegramUI/Sources/ChatControllerNode.swift
 index ea9b3ab668867a02f2bade8296db21b88cdae45c..ca21aa92918a4db492abbedf9acba6e21b545b29 100644
 --- a/submodules/TelegramUI/Sources/ChatControllerNode.swift
