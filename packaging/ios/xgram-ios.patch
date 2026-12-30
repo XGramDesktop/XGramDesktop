@@ -9289,10 +9289,10 @@ index 0000000000000000000000000000000000000000..3c92e01d2da570cf5bef6edfa78d12aa
 +        subprocess.run([executable], check=True, timeout=60)
 diff --git a/build-system/xgram/test_lab_music.py b/build-system/xgram/test_lab_music.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ad9e4e2a8e4f0941d0b4c419e13f345b26eef7a0
+index 0000000000000000000000000000000000000000..f9db61dbaf1f07803bd315305d41331c59679307
 --- /dev/null
 +++ b/build-system/xgram/test_lab_music.py
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,71 @@
 +from pathlib import Path
 +import shutil
 +import subprocess
@@ -9305,6 +9305,11 @@ index 0000000000000000000000000000000000000000..ad9e4e2a8e4f0941d0b4c419e13f345b
 +
 +
 +class PlayerTests(unittest.TestCase):
++    def test_controller_does_not_override_uikit_tab(self):
++        controller = (UI / "XGramMusicController.swift").read_text(encoding="utf-8")
++        self.assertNotIn("var tab: Tab", controller)
++        self.assertIn("switch self.selectedMusicTab", controller)
++
 +    def test_queue_is_connected_to_native_next_and_overlay(self):
 +        player = (UI / "SharedMediaPlayer.swift").read_text(encoding="utf-8")
 +        overlay = (UI / "OverlayAudioPlayerControllerNode.swift").read_text(encoding="utf-8")
@@ -40458,7 +40463,7 @@ index 66e74ffebe12e295a3f297687ff5eff0853a9bf4..167c072d5e0a800bb483f669dc607914
      }
 diff --git a/submodules/TelegramUI/Sources/XGramMusicController.swift b/submodules/TelegramUI/Sources/XGramMusicController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c86c9ee4d
+index 0000000000000000000000000000000000000000..578bef42636040b5279a42f849b32ab83e20f065
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicController.swift
 @@ -0,0 +1,573 @@
@@ -40503,7 +40508,7 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +    private let scope = UIButton(type: .system)
 +    private let table = UITableView(frame: .zero, style: .insetGrouped)
 +    private var tabs: [Tab] = []
-+    private var tab: Tab = .queue
++    private var selectedMusicTab: Tab = .queue
 +    private var sections: [Section] = []
 +    private var moving = false
 +    private var state: SharedMediaPlayerItemPlaybackState?
@@ -40614,7 +40619,7 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +            if self.playing != playing || changed {
 +                self.playing = playing
 +                self.reload()
-+            } else if self.tab == .lyrics && !playing {
++            } else if self.selectedMusicTab == .lyrics && !playing {
 +                self.followText()
 +            }
 +        }))
@@ -40636,7 +40641,7 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +            self.close()
 +            return
 +        }
-+        self.pages.selectedSegmentIndex = self.tabs.firstIndex(of: self.tab) ?? 0
++        self.pages.selectedSegmentIndex = self.tabs.firstIndex(of: self.selectedMusicTab) ?? 0
 +        self.pageChanged()
 +    }
 +
@@ -40650,11 +40655,11 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +        guard self.tabs.indices.contains(self.pages.selectedSegmentIndex) else { return }
 +        self.view.endEditing(true)
 +        self.table.setEditing(false, animated: false)
-+        self.tab = self.tabs[self.pages.selectedSegmentIndex]
-+        self.search.isHidden = self.tab != .music
-+        self.sources.superview?.isHidden = self.tab != .music || self.library.scope != nil
-+        self.scope.isHidden = self.tab != .music || self.library.scope == nil
-+        if self.tab == .music {
++        self.selectedMusicTab = self.tabs[self.pages.selectedSegmentIndex]
++        self.search.isHidden = self.selectedMusicTab != .music
++        self.sources.superview?.isHidden = self.selectedMusicTab != .music || self.library.scope != nil
++        self.scope.isHidden = self.selectedMusicTab != .music || self.library.scope == nil
++        if self.selectedMusicTab == .music {
 +            self.library.show()
 +        } else {
 +            self.library.hide()
@@ -40677,7 +40682,7 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +        }
 +        var buttons = [space(), control(.rewind, .previous), space(), control(self.playing ? .pause : .play, .playback(.togglePlayPause)), space(), control(.fastForward, .next), space()]
 +        self.navigationItem.rightBarButtonItem = nil
-+        if self.tab == .queue {
++        if self.selectedMusicTab == .queue {
 +            if self.tabs.contains(.music) {
 +                self.navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .search, target: self, action: #selector(self.openSearch))
 +            }
@@ -40701,10 +40706,10 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +            menu.accessibilityLabel = self.tr("Управление очередью", "Manage Queue")
 +            buttons.append(menu)
 +        }
-+        if self.tab == .lyrics && XGramMusicTrack.from(self.state?.item) != nil {
++        if self.selectedMusicTab == .lyrics && XGramMusicTrack.from(self.state?.item) != nil {
 +            self.navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .add, target: self, action: #selector(self.importText))
 +        }
-+        if XGramExperiments.enabled("A07") && self.tab != .timer {
++        if XGramExperiments.enabled("A07") && self.selectedMusicTab != .timer {
 +            let options: [UIMenuElement] = self.sleepChoices.map { minutes in
 +                return UIAction(title: self.sleepTitle(minutes)) { [weak self] _ in self?.setSleep(minutes) }
 +            }
@@ -40751,7 +40756,7 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +    private func reload() {
 +        guard !self.moving else { return }
 +        self.sections.removeAll()
-+        switch self.tab {
++        switch self.selectedMusicTab {
 +        case .queue:
 +            let current = XGramMusicTrack.from(self.state?.item)
 +            self.sections.append(Section(title: self.tr("Сейчас играет", "Now Playing"), rows: current.map { [.track($0)] } ?? []))
@@ -40824,7 +40829,7 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +        cell.backgroundColor = colors.itemModalBlocksBackgroundColor
 +        cell.accessoryView = nil
 +        cell.accessoryType = .none
-+        cell.showsReorderControl = self.tab == .queue && indexPath.section == 1
++        cell.showsReorderControl = self.selectedMusicTab == .queue && indexPath.section == 1
 +        cell.selectionStyle = .default
 +        switch self.sections[indexPath.section].rows[indexPath.row] {
 +        case let .track(track):
@@ -40835,7 +40840,7 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +                label.image = UIImage(systemName: "waveform")
 +            }
 +            let items = self.trackActions(track)
-+            if !items.isEmpty && self.tab == .music {
++            if !items.isEmpty && self.selectedMusicTab == .music {
 +                let button = UIButton(type: .system)
 +                button.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
 +                button.setImage(UIImage(systemName: "ellipsis"), for: .normal)
@@ -40881,7 +40886,7 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +            if track.id == XGramMusicTrack.from(self.state?.item)?.id {
 +                self.context.sharedContext.mediaManager.playlistControl(.playback(.togglePlayPause), type: .music)
 +            } else {
-+                self.session.play(track, context: self.context, feature: self.tab == .queue ? "A04" : "A05")
++                self.session.play(track, context: self.context, feature: self.selectedMusicTab == .queue ? "A04" : "A05")
 +            }
 +        case let .collection(name):
 +            self.library.scope = name
@@ -40984,7 +40989,7 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +    private func updateLyricsTimer() {
 +        self.lineTimer?.invalidate()
 +        self.lineTimer = nil
-+        guard self.tab == .lyrics, !self.lines.isEmpty, XGramExperiments.enabled("A06") else { return }
++        guard self.selectedMusicTab == .lyrics, !self.lines.isEmpty, XGramExperiments.enabled("A06") else { return }
 +        self.followText()
 +        guard self.playing else { return }
 +        let timer = SwiftSignalKit.Timer(timeout: 0.18, repeat: true, completion: { [weak self] in self?.followText() }, queue: .mainQueue())
@@ -41009,17 +41014,17 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +    }
 +
 +    func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
-+        return self.tab == .queue && indexPath.section == 1
++        return self.selectedMusicTab == .queue && indexPath.section == 1
 +    }
 +
 +    func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
-+        guard editingStyle == .delete, self.tab == .queue, indexPath.section == 1,
++        guard editingStyle == .delete, self.selectedMusicTab == .queue, indexPath.section == 1,
 +              case let .track(track) = self.sections[1].rows[indexPath.row] else { return }
 +        self.session.remove(track)
 +    }
 +
 +    func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
-+        return self.tab == .queue && indexPath.section == 1
++        return self.selectedMusicTab == .queue && indexPath.section == 1
 +    }
 +
 +    func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath, toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
@@ -41027,7 +41032,7 @@ index 0000000000000000000000000000000000000000..8bd60589ba0077b1f0f9d19af01ecf0c
 +    }
 +
 +    func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
-+        guard self.tab == .queue, sourceIndexPath.section == 1, destinationIndexPath.section == 1 else { return }
++        guard self.selectedMusicTab == .queue, sourceIndexPath.section == 1, destinationIndexPath.section == 1 else { return }
 +        self.moving = true
 +        self.session.move(from: sourceIndexPath.row, to: destinationIndexPath.row)
 +        self.sections[1].rows = self.session.next.map(Row.track)
