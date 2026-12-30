@@ -9234,10 +9234,10 @@ index 0000000000000000000000000000000000000000..e2cbb2c3884a0beb78deb03d3f36dcca
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
 diff --git a/build-system/xgram/test_lab.py b/build-system/xgram/test_lab.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..db9aeb06a7a1c5eca62571ca9695ff57d85d29c4
+index 0000000000000000000000000000000000000000..96e7d493818a3883edf5b2fc1edf7efada505b34
 --- /dev/null
 +++ b/build-system/xgram/test_lab.py
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,83 @@
 +from pathlib import Path
 +import tempfile
 +import platform
@@ -9273,6 +9273,8 @@ index 0000000000000000000000000000000000000000..db9aeb06a7a1c5eca62571ca9695ff57
 +for active in [nil, false, true] as [Bool?] {
 +    store.removePersistentDomain(forName: suite)
 +    store.set("sample", forKey: "archive")
++    store.set("keep", forKey: prefs.prefix + "untouched")
++    store.set(Data([1, 2, 3]), forKey: "XGram.test.ghost.options")
 +    store.set("draft", forKey: "XGram.templates.42")
 +    store.set("legacy", forKey: "XGram.messageFilter.42.pattern")
 +    if let active {
@@ -9307,6 +9309,8 @@ index 0000000000000000000000000000000000000000..db9aeb06a7a1c5eca62571ca9695ff57
 +    precondition(!on("A10.gif") && on("A09") && on("B06") && !on("B15.avatar"))
 +    precondition(on("A11") == (active == true))
 +    precondition(store.string(forKey: "archive") == "sample")
++    precondition(store.string(forKey: prefs.prefix + "untouched") == "keep")
++    precondition(store.data(forKey: "XGram.ghost.sharedOptions") == Data([1, 2, 3]))
 +    precondition(store.string(forKey: "XGram.templates.42") == "draft")
 +    precondition(store.string(forKey: "XGram.messageFilter.42.pattern") == "legacy")
 +}
@@ -21778,7 +21782,7 @@ index 0000000000000000000000000000000000000000..bcf360fb32f06018f4241d4cfc25584a
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramExperiments.swift b/submodules/TelegramCore/Sources/Settings/XGramExperiments.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e3e682803408a0db646023b5e383a82ef2154bb0
+index 0000000000000000000000000000000000000000..b1ab85cd40dc00d17490f825fd1941c59fad72b6
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramExperiments.swift
 @@ -0,0 +1,98 @@
@@ -21835,6 +21839,7 @@ index 0000000000000000000000000000000000000000..e3e682803408a0db646023b5e383a82e
 +            let mode = defaults.integer(forKey: legacy + key)
 +            if key != "B17.mode" || active { transfer(mode, prefix + key) }
 +        }
++        transfer(defaults.data(forKey: legacy + "ghost.options"), "XGram.ghost.sharedOptions")
 +        defaults.set(true, forKey: migrated)
 +    }
 +
@@ -21866,10 +21871,9 @@ index 0000000000000000000000000000000000000000..e3e682803408a0db646023b5e383a82e
 +
 +    public static func reset(defaults: UserDefaults = .standard) {
 +        prepare(defaults)
-+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) && key != migrated {
-+            guard !accountDefaults.contains(String(key.dropFirst(prefix.count))) else { continue }
-+            defaults.removeObject(forKey: key)
-+        }
++        let keys = ordinary + ["B15.all", "order", "A18", "A26", "A21.mode", "B17.mode", "musicCoverLookup"]
++        for key in keys { defaults.removeObject(forKey: prefix + key) }
++        for key in numeric.keys { defaults.removeObject(forKey: prefix + key + ".value") }
 +        NotificationCenter.default.post(name: changed, object: nil)
 +    }
 +
@@ -21882,7 +21886,7 @@ index 0000000000000000000000000000000000000000..e3e682803408a0db646023b5e383a82e
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift b/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c017d2c4f4bdf639e9d10c583f8c42dff9249ac4
+index 0000000000000000000000000000000000000000..bdda30123d2ac0c1710386d01154774debaefeb2
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramGhostModeSettings.swift
 @@ -0,0 +1,331 @@
@@ -22094,7 +22098,7 @@ index 0000000000000000000000000000000000000000..c017d2c4f4bdf639e9d10c583f8c42df
 +    static let key = "XGram.ghost.sharedOptions"
 +
 +    static func read() -> XGramGhostModeSettings? {
-+        guard let data = UserDefaults.standard.data(forKey: key) ?? UserDefaults.standard.data(forKey: "XGram.test.ghost.options") else { return nil }
++        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
 +        return try? JSONDecoder().decode(XGramGhostModeSettings.self, from: data)
 +    }
 +
@@ -42807,7 +42811,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..b27c25eeab6e39d42e17973e996f26c9
          return (entries.reversed(), currentState)
      } else {
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
-index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..0ea1dfcb9739b3f4deeb67417a845c97c74437e2 100644
+index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..d5224d07c178f719adfd45c28d236cd9fcabf11a 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 @@ -282,6 +282,9 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
@@ -43010,7 +43014,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..0ea1dfcb9739b3f4deeb67417a845c97
 +        // keeping Telegram's unmodified theme and its original corners as the baseline on reset.
 +        let xgramAppearance = Signal<UUID, NoError> { subscriber in
 +            let observer = NotificationCenter.default.addObserver(forName: XGramExperiments.changed, object: nil, queue: .main) { notification in
-+                if let key = notification.object as? String, key != "master", !key.hasPrefix("B13."), !key.hasPrefix("B14.") { return }
++                if let key = notification.object as? String, key != "A19", !key.hasPrefix("B13."), !key.hasPrefix("B14.") { return }
 +                subscriber.putNext(UUID())
 +            }
 +            subscriber.putNext(UUID())
