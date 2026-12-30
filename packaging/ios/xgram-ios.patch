@@ -9194,10 +9194,10 @@ index 0000000000000000000000000000000000000000..ad9e4e2a8e4f0941d0b4c419e13f345b
 +            subprocess.run([exe], cwd=ROOT, timeout=30, check=True)
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0e4bf3ec1de3b0e596b0664cf59345c8fd3f1bc4
+index 0000000000000000000000000000000000000000..35cfeb21e578acd19e502bec0094a058881c4e83
 --- /dev/null
 +++ b/build-system/xgram/test_lab_privacy.py
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,245 @@
 +from pathlib import Path
 +import shutil
 +import subprocess
@@ -9376,6 +9376,73 @@ index 0000000000000000000000000000000000000000..0e4bf3ec1de3b0e596b0664cf59345c8
 +        self.assertIn("copyExceptions", source(CORE / "Settings/XGramGhostModeSettings.swift"))
 +        for key in ["B13.space", "B13.radius", "B13.sticker", "B13.round", "B14.alpha", "B15.avatar"]:
 +            self.assertIn(key + ".value", reset)
++
++
++class Appearance(unittest.TestCase):
++    def test_clipping_and_premium_are_rendering_only(self):
++        model = source(CORE / "Settings/XGramAvatarPresentation.swift")
++        for key in ["B15.avatar", "B15.avatar.value", "B15.forum", "B15.premium"]:
++            self.assertIn(key, model)
++        for path in ["AvatarNode/Sources/AvatarNode", "AvatarNode/Sources/PeerAvatar",
++                     "TelegramUI/Components/AvatarComponent/Sources/AvatarComponent"]:
++            self.assertIn("xgramRadiusFraction", source(ROOT / "submodules" / (path + ".swift")))
++        for path in ["ChatListUI/Sources/Node/ChatListItem", "ContactsPeerItem/Sources/ContactsPeerItem",
++                     "TelegramUI/Components/ChatTitleView/Sources/ChatTitleComponent",
++                     "TelegramUI/Components/ChatTitleView/Sources/ChatTitleView",
++                     "TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode"]:
++            self.assertIn("XGramAvatarPresentation.hidePremium", source(ROOT / "submodules" / (path + ".swift")))
++
++    def test_all_chats_is_still_accessible(self):
++        legacy = source(LIST / "ChatListController.swift")
++        modern = source(ROOT / "submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift")
++        for controller in (legacy, modern):
++            for token in ['XGramExperiments.enabled("B15.all")', "XGramAllChatsVisibility()",
++                          "maxFoldersCount > 0", "original = stateFilters.firstIndex"]:
++                self.assertIn(token, controller)
++        self.assertIn('UserDefaults.standard.bool(forKey: "XGram.hideAllChats")', legacy)
++        self.assertIn("selectTab(.all)", legacy)
++        self.assertIn("items.append(.all)", modern)
++
++    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler required")
++    def test_radius_folder_and_reset_models(self):
++        with tempfile.TemporaryDirectory() as work:
++            runner = Path(work) / "main.swift"
++            runner.write_text("""
++import Foundation
++let suite = UUID().uuidString
++let defaults = UserDefaults(suiteName: suite)!
++defer { defaults.removePersistentDomain(forName: suite) }
++func radius(_ forum: Bool) -> Int? {
++    return XGramAvatarPresentation.radiusPercent(forum: forum, defaults: defaults)
++}
++precondition(radius(false) == nil && radius(true) == nil)
++XGramExperiments.set("master", true, defaults: defaults)
++XGramExperiments.set("B15.forum", true, defaults: defaults)
++precondition(radius(false) == nil && radius(true) == 50)
++XGramExperiments.set("B15.avatar", true, defaults: defaults)
++precondition(radius(true) == 30)
++for value in stride(from: 0, through: 50, by: 5) {
++    defaults.set(value, forKey: "XGram.test.B15.avatar.value")
++    precondition(radius(true) == value && radius(false) == value)
++}
++defaults.set("keep", forKey: "XGram.messageFilter.8.pattern")
++XGramSettingsReset.apply(defaults: defaults, accountId: 8)
++precondition(radius(false) == nil && radius(true) == nil)
++precondition(defaults.object(forKey: "XGram.test.B15.avatar.value") == nil)
++precondition(defaults.string(forKey: "XGram.messageFilter.8.pattern") == "keep")
++var visibility = XGramAllChatsVisibility()
++precondition(!visibility.update(enabled: true, hasAccessibleFolder: false))
++precondition(visibility.update(enabled: true, hasAccessibleFolder: true))
++precondition(!visibility.update(enabled: true, hasAccessibleFolder: true))
++precondition(visibility.isHidden)
++precondition(!visibility.update(enabled: false, hasAccessibleFolder: true))
++precondition(!visibility.isHidden)
++""", encoding="utf-8")
++            binary = Path(work) / "appearance"
++            files = [str(CORE / "Settings" / f"XGram{name}.swift")
++                     for name in ["Experiments", "AvatarPresentation", "SettingsReset"]]
++            subprocess.run(["swiftc", *files, str(runner), "-o", str(binary)], check=True)
++            subprocess.run([str(binary)], check=True)
 diff --git a/build-system/xgram/test_lab_rendering.py b/build-system/xgram/test_lab_rendering.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..a48b835b9aa5dd3a1fb4a1d49027a19975c741e0
@@ -9933,6 +10000,206 @@ index 0820026f48f70546f33ce508acb156878e6c319f..50cef7fca8de46aaa64a9974268ef7a9
              if !accessChallengeData.data.isLockable {
                  if let passcodeController = strongSelf.passcodeController {
                      strongSelf.passcodeController = nil
+diff --git a/submodules/AvatarNode/Sources/AvatarNode.swift b/submodules/AvatarNode/Sources/AvatarNode.swift
+index b3f8fcf60f6adaf55f5a656d3865a25f17350283..7c99f6e9c0d8d1301747633d68c71f62bf2cfb7e 100644
+--- a/submodules/AvatarNode/Sources/AvatarNode.swift
++++ b/submodules/AvatarNode/Sources/AvatarNode.swift
+@@ -45,6 +45,15 @@ public enum AvatarNodeClipStyle {
+     case round
+     case roundedRect
+     case bubble
++
++    public var xgramRadiusFraction: CGFloat? {
++        switch self {
++        case .round, .roundedRect:
++            return XGramAvatarPresentation.radiusPercent(forum: self == .roundedRect).map { CGFloat($0) / 100.0 }
++        case .none, .bubble:
++            return nil
++        }
++    }
+ }
+ 
+ public final class AvatarNodeParameters: NSObject {
+@@ -266,7 +275,11 @@ public func drawAvatarNodeContent(bounds: CGRect, parameters: Any?, isRasterizin
+     if let parameters = parameters as? AvatarNodeParameters {
+         colors = parameters.colors
+         
+-        if case .round = parameters.clipStyle {
++        if let fraction = parameters.clipStyle.xgramRadiusFraction {
++            context.beginPath()
++            context.addPath(UIBezierPath(roundedRect: CGRect(origin: .zero, size: bounds.size), cornerRadius: bounds.width * fraction).cgPath)
++            context.clip()
++        } else if case .round = parameters.clipStyle {
+             context.beginPath()
+             context.addEllipse(in: CGRect(x: 0.0, y: 0.0, width: bounds.size.width, height:
+                 bounds.size.height))
+@@ -587,6 +600,7 @@ public final class AvatarNode: ASDisplayNode {
+             let resourceId: String?
+             let displayDimensions: CGSize
+             let clipStyle: AvatarNodeClipStyle
++            let xgramRadius: CGFloat?
+             
+             init(
+                 peerId: EnginePeer.Id?,
+@@ -598,6 +612,7 @@ public final class AvatarNode: ASDisplayNode {
+                 self.resourceId = resourceId
+                 self.displayDimensions = displayDimensions
+                 self.clipStyle = clipStyle
++                self.xgramRadius = clipStyle.xgramRadiusFraction
+             }
+         }
+         
+@@ -623,6 +638,7 @@ public final class AvatarNode: ASDisplayNode {
+         
+         private let imageReadyDisposable = MetaDisposable()
+         fileprivate var state: AvatarNodeState = .empty
++        private var xgramRadius: CGFloat?
+         
+         public var unroundedImage: UIImage?
+         private var currentImage: UIImage?
+@@ -880,7 +896,9 @@ public final class AvatarNode: ASDisplayNode {
+             }
+             
+             let updatedState: AvatarNodeState = .peerAvatar(peer?.id ?? EnginePeer.Id(0), peer?.nameColor, peer?.displayLetters ?? [], representation, clipStyle, cutoutRect)
+-            if updatedState != self.state || overrideImage != self.overrideImage || theme !== self.theme {
++            let radius = clipStyle.xgramRadiusFraction
++            if updatedState != self.state || overrideImage != self.overrideImage || theme !== self.theme || self.xgramRadius != radius {
++                self.xgramRadius = radius
+                 self.state = updatedState
+                 self.overrideImage = overrideImage
+                 self.theme = theme
+@@ -978,10 +996,10 @@ public final class AvatarNode: ASDisplayNode {
+                 self.imageNode.cornerRadius = 0.0
+             case .round:
+                 self.imageNode.clipsToBounds = true
+-                self.imageNode.cornerRadius = displayDimensions.height * 0.5
++                self.imageNode.cornerRadius = displayDimensions.height * (params.xgramRadius ?? 0.5)
+             case .roundedRect:
+                 self.imageNode.clipsToBounds = true
+-                self.imageNode.cornerRadius = displayDimensions.height * 0.25
++                self.imageNode.cornerRadius = displayDimensions.height * (params.xgramRadius ?? 0.25)
+             case .bubble:
+                 break
+             }
+@@ -1044,7 +1062,9 @@ public final class AvatarNode: ASDisplayNode {
+             let icon = resolved.icon
+             
+             let updatedState: AvatarNodeState = avatarNodePeerState(peer: peer, representation: representation, clipStyle: clipStyle, cutoutRect: cutoutRect)
+-            if updatedState != self.state || overrideImage != self.overrideImage || theme !== self.theme {
++            let radius = clipStyle.xgramRadiusFraction
++            if updatedState != self.state || overrideImage != self.overrideImage || theme !== self.theme || self.xgramRadius != radius {
++                self.xgramRadius = radius
+                 self.state = updatedState
+                 self.overrideImage = overrideImage
+                 self.theme = theme
+@@ -1456,6 +1476,7 @@ public final class AvatarNode: ASDisplayNode {
+             } else if !self.loadingStatuses.isEmpty {
+                 mappedProgress = .indefinite
+             }
++            let avatarRadius = self.contentNode.clipStyle.xgramRadiusFraction
+             let _ = storyIndicator.update(
+                 transition: indicatorTransition,
+                 component: AnyComponent(AvatarStoryIndicatorComponent(
+@@ -1474,7 +1495,8 @@ public final class AvatarNode: ASDisplayNode {
+                         unseenCount: storyStats.unseenCount
+                     ),
+                     progress: mappedProgress,
+-                    isRoundedRect: self.contentNode.clipStyle == .roundedRect || storyPresentationParams.forceRoundedRect
++                    isRoundedRect: avatarRadius.map { $0 < 0.5 } ?? (self.contentNode.clipStyle == .roundedRect || storyPresentationParams.forceRoundedRect),
++                    avatarRadiusFraction: avatarRadius
+                 )),
+                 environment: {},
+                 containerSize: indicatorSize
+diff --git a/submodules/AvatarNode/Sources/PeerAvatar.swift b/submodules/AvatarNode/Sources/PeerAvatar.swift
+index caf06427e9d569ff95b7c27847d07b334aedb644..3b499dda2016f30b89b181b567b24e8ef76a4e13 100644
+--- a/submodules/AvatarNode/Sources/PeerAvatar.swift
++++ b/submodules/AvatarNode/Sources/PeerAvatar.swift
+@@ -122,7 +122,8 @@ public func peerAvatarCompleteImage(postbox: Postbox, peer: EnginePeer, forcePro
+     }
+     
+     if let signal = peerAvatarImage(postbox: postbox, peerReference: PeerReference(peer), authorOfMessage: nil,representation: thumbnailRepresentation, displayDimensions: size, clipStyle: clipStyle, blurred: blurred, inset: 0.0, emptyColor: nil, synchronousLoad: fullSize) {
+-        if fullSize, let fullSizeSignal = peerAvatarImage(postbox: postbox, peerReference: PeerReference(peer), authorOfMessage: nil,representation: peer.profileImageRepresentations.last, displayDimensions: size, emptyColor: nil, synchronousLoad: true) {
++        let fullSizeStyle: AvatarNodeClipStyle = XGramExperiments.enabled("B15.avatar") || XGramExperiments.enabled("B15.forum") ? clipStyle : .round
++        if fullSize, let fullSizeSignal = peerAvatarImage(postbox: postbox, peerReference: PeerReference(peer), authorOfMessage: nil, representation: peer.profileImageRepresentations.last, displayDimensions: size, clipStyle: fullSizeStyle, emptyColor: nil, synchronousLoad: true) {
+             iconSignal = combineLatest(.single(nil) |> then(signal), .single(nil) |> then(fullSizeSignal))
+             |> mapToSignal { thumbnailImage, fullSizeImage -> Signal<UIImage?, NoError> in
+                 if let fullSizeImage = fullSizeImage {
+@@ -151,7 +152,12 @@ public func peerAvatarCompleteImage(postbox: Postbox, peer: EnginePeer, forcePro
+         iconSignal = Signal { subscriber in
+             let image = generateImage(size, rotatedContext: { size, context in
+                 context.clear(CGRect(origin: CGPoint(), size: size))
+-                drawPeerAvatarLetters(context: context, size: CGSize(width: size.width, height: size.height), round: round, font: font, letters: displayLetters, peerId: peerId, nameColor: peer.nameColor)
++                let fraction = clipStyle.xgramRadiusFraction
++                if let fraction {
++                    context.addPath(UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.width * fraction).cgPath)
++                    context.clip()
++                }
++                drawPeerAvatarLetters(context: context, size: CGSize(width: size.width, height: size.height), round: round && fraction == nil, font: font, letters: displayLetters, peerId: peerId, nameColor: peer.nameColor)
+                 if blurred {
+                     context.setFillColor(UIColor(rgb: 0x000000, alpha: 0.5).cgColor)
+                     context.fill(CGRect(origin: CGPoint(), size: size))
+@@ -192,12 +198,20 @@ public func peerAvatarImage(postbox: Postbox, peerReference: PeerReference?, aut
+                     return .single(nil)
+                 }
+                 let roundedImage = generateImage(displayDimensions, contextGenerator: { size, context -> Void in
++                    let fraction = clipStyle.xgramRadiusFraction
++                    let effectiveStyle: AvatarNodeClipStyle = fraction == nil ? clipStyle : .none
++                    if let fraction {
++                        context.clear(CGRect(origin: .zero, size: displayDimensions))
++                        let frame = CGRect(origin: .zero, size: displayDimensions).insetBy(dx: inset, dy: inset)
++                        context.addPath(UIBezierPath(roundedRect: frame, cornerRadius: frame.width * fraction).cgPath)
++                        context.clip()
++                    }
+                     if let (data, dataType) = data {
+                         if let imageSource = CGImageSourceCreateWithData(data as CFData, nil), var dataImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) {
+                             context.clear(CGRect(origin: CGPoint(), size: displayDimensions))
+                             context.setBlendMode(.copy)
+                             
+-                            switch clipStyle {
++                            switch effectiveStyle {
+                             case .none:
+                                 break
+                             case .round:
+@@ -259,7 +273,7 @@ public func peerAvatarImage(postbox: Postbox, peerReference: PeerReference?, aut
+                                 context.fill(CGRect(origin: CGPoint(), size: size))
+                                 context.setBlendMode(.copy)
+                             }
+-                            switch clipStyle {
++                            switch effectiveStyle {
+                             case .none:
+                                 break
+                             case .round:
+@@ -276,7 +290,7 @@ public func peerAvatarImage(postbox: Postbox, peerReference: PeerReference?, aut
+                             if let emptyColor = emptyColor {
+                                 context.clear(CGRect(origin: CGPoint(), size: displayDimensions))
+                                 context.setFillColor(emptyColor.cgColor)
+-                                switch clipStyle {
++                                switch effectiveStyle {
+                                 case .none:
+                                     context.fill(CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset))
+                                 case .round:
+@@ -302,7 +316,7 @@ public func peerAvatarImage(postbox: Postbox, peerReference: PeerReference?, aut
+                         context.clear(CGRect(origin: CGPoint(), size: displayDimensions))
+                         context.setFillColor(emptyColor.cgColor)
+                         
+-                        switch clipStyle {
++                        switch effectiveStyle {
+                         case .none:
+                             context.fill(CGRect(origin: CGPoint(), size: displayDimensions).insetBy(dx: inset, dy: inset))
+                         case .round:
+diff --git a/submodules/CallListUI/Sources/CallListCallItem.swift b/submodules/CallListUI/Sources/CallListCallItem.swift
+index b6137dadeb18841529ed90f2ab1063e13987eca4..8524e72d1600c57ac7252f4dcdca0ea209731922 100644
+--- a/submodules/CallListUI/Sources/CallListCallItem.swift
++++ b/submodules/CallListUI/Sources/CallListCallItem.swift
+@@ -519,7 +519,7 @@ class CallListCallItemNode: ItemListRevealOptionsItemNode {
+                     currentCredibilityIconImage = PresentationResourcesChatList.fakeIcon(item.presentationData.theme, strings: item.presentationData.strings, type: .regular)
+                 } else if peer.isVerified {
+                     currentCredibilityIconImage = PresentationResourcesChatList.verifiedIcon(item.presentationData.theme)
+-                } else if peer.isPremium && !premiumConfiguration.isPremiumDisabled {
++                } else if !XGramAvatarPresentation.hidePremium && peer.isPremium && !premiumConfiguration.isPremiumDisabled {
+                     currentCredibilityIconImage = PresentationResourcesChatList.premiumIcon(item.presentationData.theme)
+                 }
+             }
 diff --git a/submodules/ChatListUI/Sources/ChatContextMenus.swift b/submodules/ChatListUI/Sources/ChatContextMenus.swift
 index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..4c804c1719f831dcd3db98718ca4ae10b22fd21f 100644
 --- a/submodules/ChatListUI/Sources/ChatContextMenus.swift
@@ -10057,7 +10324,7 @@ index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..4c804c1719f831dcd3db98718ca4ae10
                                      f(.default)
                                  })))
 diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
-index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e32811c0a8 100644
+index 044aa75575c1c99de0ccec2c298fe2c91223b199..af35b5b69a88b98ae6d2a597c734c67877bd3575 100644
 --- a/submodules/ChatListUI/Sources/ChatListController.swift
 +++ b/submodules/ChatListUI/Sources/ChatListController.swift
 @@ -65,6 +65,10 @@ import AlertComponent
@@ -10079,6 +10346,15 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
      
      public let context: AccountContext
      private let controlsHistoryPreload: Bool
+@@ -246,7 +251,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+     private weak var listViewsNode: ChatListNode?
+     var hasTabs: Bool {
+         if let tabContainerData = self.tabContainerData {
+-            let isEmpty = tabContainerData.0.count <= 1 || tabContainerData.1
++            let isEmpty = tabContainerData.0.count <= (self.xgramAllChats.isHidden ? 0 : 1) || tabContainerData.1
+             return !isEmpty
+         } else {
+             return false
 @@ -619,6 +624,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                  // itself (the mode would have nothing to add) or that has nothing unread.
                  let previousCurrentItemFilter = strongSelf.lastCurrentItemFilter
@@ -10168,34 +10444,45 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
                  return updatedFilters
              }
              |> deliverOnMainQueue).startStandalone(completed: { [weak self] in
-@@ -3948,9 +3986,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3942,15 +3980,19 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+     }
+     
+     private var initializedFilters = false
++    private var xgramAllChats = XGramAllChatsVisibility()
+     private func reloadFilters(firstUpdate: (() -> Void)? = nil) {
+         let filterItems = chatListFilterItems(context: self.context)
+         var notifiedFirstUpdate = false
          self.filterDisposable.set((combineLatest(queue: .mainQueue(),
              filterItems,
              self.context.account.postbox.peerView(id: self.context.account.peerId),
 -            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false))
 +            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false)),
 +            XGramAppearancePreferences.hideChatFolderBadgesSignal,
-+            XGramAppearancePreferences.folderLayoutSignal
++            XGramAppearancePreferences.folderLayoutSignal,
++            xgramPrivacyChanges() |> map { _ in XGramExperiments.enabled("B15.all") } |> distinctUntilChanged
          )
 -        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, peerView, limits in
-+        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, peerView, limits, _, _ in
++        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, peerView, limits, _, _, hideAllTab in
              guard let strongSelf = self else {
                  return
              }
-@@ -3958,7 +3998,21 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3958,7 +4000,24 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
              let isPremium = peerView.peers[peerView.peerId]?.isPremium
              strongSelf.isPremium = isPremium ?? false
              
 -            let (_, items) = countAndFilterItems
 +            let (_, allItems) = countAndFilterItems
 +            let hideAll: Bool
++            let justHidden: Bool
 +            if case .chatList(.root) = strongSelf.location {
-+                hideAll = UserDefaults.standard.bool(forKey: "XGram.hideAllChats")
-+                    && allItems.contains(where: { item in
-+                        if case .filter = item.0 { return true }
-+                        return false
-+                    })
++                let hasFolder = allItems.contains(where: { item in
++                    if case .filter = item.0 { return true }
++                    return false
++                })
++                justHidden = strongSelf.xgramAllChats.update(enabled: hideAllTab, hasAccessibleFolder: hasFolder && (isPremium == true || limits.maxFoldersCount > 0))
++                hideAll = hideAllTab ? strongSelf.xgramAllChats.isHidden : UserDefaults.standard.bool(forKey: "XGram.hideAllChats") && hasFolder
 +            } else {
++                justHidden = strongSelf.xgramAllChats.update(enabled: false, hasAccessibleFolder: false)
 +                hideAll = false
 +            }
 +            let items = allItems.filter { item in
@@ -10205,7 +10492,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
              var filterItems: [ChatListFilterTabEntry] = []
              
              for (filter, unreadCount, hasUnmutedUnread) in items {
-@@ -3980,7 +4034,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3980,7 +4039,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                  resolvedItems = []
              }
              
@@ -10214,7 +10501,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
              let firstItemEntryId: ChatListFilterTabEntryId
              switch firstItem {
                  case .allChats:
-@@ -3990,13 +4044,20 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3990,13 +4049,21 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
              }
              
              var selectedEntryId = !strongSelf.initializedFilters ? firstItemEntryId : strongSelf.chatListDisplayNode.mainContainerNode.currentItemFilter
@@ -10226,7 +10513,9 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
 +                }
 +            }
              var resetCurrentEntry = false
-             if !resolvedItems.contains(where: { $0.id == selectedEntryId }) {
+-            if !resolvedItems.contains(where: { $0.id == selectedEntryId }) {
++            let returnedToAll = selectedEntryId == .all && strongSelf.xgramAllChats.isHidden && !justHidden
++            if !returnedToAll && !resolvedItems.contains(where: { $0.id == selectedEntryId }) {
                  resetCurrentEntry = true
                  if let tabContainerData = strongSelf.tabContainerData {
                      var found = false
@@ -10236,7 +10525,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
                              if resolvedItems.contains(where: { $0.id == tabContainerData.0[i].id }) {
                                  selectedEntryId = tabContainerData.0[i].id
                                  found = true
-@@ -4005,10 +4066,10 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4005,17 +4072,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          }
                      }
                      if !found {
@@ -10249,16 +10538,25 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
                  }
              }
              let filtersLimit = isPremium == false ? limits.maxFoldersCount : nil
-@@ -4028,7 +4089,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+             strongSelf.tabContainerData = (resolvedItems, false, filtersLimit)
+             var availableFilters: [ChatListContainerNodeFilter] = []
+             var hasAllChats = false
+-            for item in items {
++            // Removing a tab never removes the actual page from the swipe order or the Chats menu.
++            for item in (strongSelf.xgramAllChats.isHidden ? allItems : items) {
+                 switch item.0 {
+                     case .allChats:
+                         hasAllChats = true
+@@ -4028,7 +4096,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          availableFilters.append(.filter(item.0))
                  }
              }
 -            if !hasAllChats {
-+            if !hasAllChats && !hideAll {
++            if !hasAllChats && (!hideAll || strongSelf.xgramAllChats.isHidden) {
                  availableFilters.insert(.all, at: 0)
              }
              strongSelf.chatListDisplayNode.mainContainerNode.updateAvailableFilters(availableFilters, limit: filtersLimit)
-@@ -4062,8 +4123,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4062,8 +4130,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                  firstUpdate?()
              }
              
@@ -10269,7 +10567,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
              }
          }))
      }
-@@ -4230,6 +4291,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4230,6 +4298,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      }
      
      public func openStoriesFromNotification(peerId: EnginePeer.Id, storyId: Int32) {
@@ -10282,7 +10580,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
          let presentationData = self.presentationData
          let progressSignal = Signal<Never, NoError> { [weak self] subscriber in
              let controller = OverlayStatusController(theme: presentationData.theme, type: .loading(cancelled: nil))
-@@ -4293,6 +4360,28 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4293,6 +4367,28 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      }
      
      public func openStories(peerId: EnginePeer.Id, completion: @escaping (StoryContainerScreen) -> Void = { _ in }) {
@@ -10311,7 +10609,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
          if let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View {
              if navigationBarView.storiesUnlocked {
                  self.shouldFixStorySubscriptionOrder = true
-@@ -4942,6 +5031,20 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4942,6 +5038,20 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
          let peerIds = self.chatListDisplayNode.effectiveContainerNode.currentItemNode.currentState.selectedPeerIds
          let threadIds = self.chatListDisplayNode.effectiveContainerNode.currentItemNode.currentState.selectedThreadIds
          if case .left = action {
@@ -10332,7 +10630,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
              let signal: Signal<Never, NoError>
              var completion: (() -> Void)?
              if !threadIds.isEmpty, case let .forum(peerId) = self.chatListDisplayNode.effectiveContainerNode.location {
-@@ -5058,8 +5161,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5058,8 +5168,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      var havePrivateChats = false
                      var haveNonPrivateChats = false
@@ -10347,7 +10645,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
                              switch peer {
                              case .user, .secretChat:
                                  havePrivateChats = true
-@@ -5217,11 +5326,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5217,11 +5333,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          actions.append(AlertScreen.Action(title: self.presentationData.strings.Common_Cancel))
                      }
                      
@@ -10368,7 +10666,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
                          actions: actions
                      )
                      self.present(alertScreen, in: .window(.root))
-@@ -5589,15 +5705,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5589,15 +5712,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      if canStop {
                          actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.DialogList_DeleteBotConversationConfirmation, type: .destructive, action: {
@@ -10385,17 +10683,39 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..b9d2ade35c9833a4ca28b7653906e5e3
                          }))
                      }
                      
-@@ -6725,7 +6833,7 @@ public func presentChatListTabBarMenu(
+@@ -6725,7 +6840,7 @@ public func presentChatListTabBarMenu(
              })
          })))
          
 -        if isFolderOpen {
-+        if isFolderOpen && !(hasFolders && UserDefaults.standard.bool(forKey: "XGram.hideAllChats")) {
++        if isFolderOpen && (XGramExperiments.enabled("B15.all") || !(hasFolders && UserDefaults.standard.bool(forKey: "XGram.hideAllChats"))) {
              items.append(.separator)
              
              items.append(.action(ContextMenuActionItem(text: presentationData.strings.ChatList_FolderAllChats, icon: { theme in
+@@ -7250,14 +7365,17 @@ private final class ChatListLocationContext {
+         let peerStatus: Signal<NetworkStatusTitle.Status?, NoError>
+         switch self.location {
+         case .chatList(.root):
+-            peerStatus = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
+-            |> map { peer -> NetworkStatusTitle.Status? in
++            peerStatus = combineLatest(
++                context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId)),
++                xgramPrivacyChanges()
++            )
++            |> map { peer, _ -> NetworkStatusTitle.Status? in
+                 guard case let .user(user) = peer else {
+                     return nil
+                 }
+-                if let emojiStatus = user.emojiStatus {
++                if !XGramAvatarPresentation.hidePremium, let emojiStatus = user.emojiStatus {
+                     return .emoji(emojiStatus)
+-                } else if user.isPremium {
++                } else if !XGramAvatarPresentation.hidePremium && user.isPremium {
+                     return .premium
+                 } else {
+                     return nil
 diff --git a/submodules/ChatListUI/Sources/ChatListControllerNode.swift b/submodules/ChatListUI/Sources/ChatListControllerNode.swift
-index 12600a573a581af84d8d10638f661155cbfc466b..cfb188f46c0c5990031617d1a881206366b5e0d4 100644
+index 12600a573a581af84d8d10638f661155cbfc466b..8131e2846ad557f9c92bb7ebdee736236526b9d8 100644
 --- a/submodules/ChatListUI/Sources/ChatListControllerNode.swift
 +++ b/submodules/ChatListUI/Sources/ChatListControllerNode.swift
 @@ -577,7 +577,8 @@ public final class ChatListContainerNode: ASDisplayNode, ASGestureRecognizerDele
@@ -10471,6 +10791,15 @@ index 12600a573a581af84d8d10638f661155cbfc466b..cfb188f46c0c5990031617d1a8812063
          
          var panels: [HeaderPanelContainerComponent.Panel] = []
          if let chatListNotice = self.controller?.globalControlPanelsContextState?.chatListNotice {
+@@ -1696,7 +1715,7 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+         var navigationHeaderPanels: AnyComponent<Empty>?
+         if self.controller?.tabContainerData != nil || !panels.isEmpty {
+             var tabs: AnyComponent<Empty>?
+-            if let tabContainerData = self.controller?.tabContainerData, tabContainerData.0.count > 1 {
++            if let tabContainerData = self.controller?.tabContainerData, self.controller?.hasTabs == true {
+                 let folderFilterIndex: (ChatListFilterTabEntryId, [ChatListFilterTabEntry]) -> Int? = { id, entries in
+                     var index = 0
+                     for entry in entries {
 @@ -1740,6 +1759,7 @@ final class ChatListControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                      ), at: 0)
                  }
@@ -10585,7 +10914,7 @@ index 5f8dc87126a9dd905f0f63dd4325875fa573800c..87ca246d31e77ac3b6da5096fee68420
              
              let items = (0 ..< 2).map { _ -> ChatListItem in
 diff --git a/submodules/ChatListUI/Sources/Node/ChatListItem.swift b/submodules/ChatListUI/Sources/Node/ChatListItem.swift
-index fda06c0cf362cda89da209587540aed9b5c87523..0efa8178dc800fd7c00129207d2f346bdf3c4b43 100644
+index fda06c0cf362cda89da209587540aed9b5c87523..8524d100d7ddd491a6baee79690a70cdeab90745 100644
 --- a/submodules/ChatListUI/Sources/Node/ChatListItem.swift
 +++ b/submodules/ChatListUI/Sources/Node/ChatListItem.swift
 @@ -2046,6 +2046,13 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
@@ -10611,6 +10940,36 @@ index fda06c0cf362cda89da209587540aed9b5c87523..0efa8178dc800fd7c00129207d2f346b
      }
      
      override public func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, neighbors: ListViewItemNeighbors) {
+@@ -3948,12 +3955,12 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
+                                 currentCredibilityIconContent = .text(color: item.presentationData.theme.chat.message.incoming.scamColor, string: item.presentationData.strings.Message_ScamAccount.uppercased())
+                             } else if peer.isFake {
+                                 currentCredibilityIconContent = .text(color: item.presentationData.theme.chat.message.incoming.scamColor, string: item.presentationData.strings.Message_FakeAccount.uppercased())
+-                            } else if let emojiStatus = peer.emojiStatus {
++                            } else if !XGramAvatarPresentation.hidePremium, let emojiStatus = peer.emojiStatus {
+                                 currentStatusIconContent = .animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .count(2))
+                                 if let color = emojiStatus.color {
+                                     currentStatusIconParticleColor = UIColor(rgb: UInt32(bitPattern: color))
+                                 }
+-                            } else if peer.isPremium && !premiumConfiguration.isPremiumDisabled {
++                            } else if !XGramAvatarPresentation.hidePremium && peer.isPremium && !premiumConfiguration.isPremiumDisabled {
+                                 currentCredibilityIconContent = .premium(color: item.presentationData.theme.list.itemAccentColor)
+                             }
+                             
+@@ -3981,12 +3988,12 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
+                         currentCredibilityIconContent = .text(color: item.presentationData.theme.chat.message.incoming.scamColor, string: item.presentationData.strings.Message_ScamAccount.uppercased())
+                     } else if peer.isFake {
+                         currentCredibilityIconContent = .text(color: item.presentationData.theme.chat.message.incoming.scamColor, string: item.presentationData.strings.Message_FakeAccount.uppercased())
+-                    } else if let emojiStatus = peer.emojiStatus {
++                    } else if !XGramAvatarPresentation.hidePremium, let emojiStatus = peer.emojiStatus {
+                         currentStatusIconContent = .animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .count(2))
+                         if let color = emojiStatus.color {
+                             currentStatusIconParticleColor = UIColor(rgb: UInt32(bitPattern: color))
+                         }
+-                    } else if peer.isPremium && !premiumConfiguration.isPremiumDisabled {
++                    } else if !XGramAvatarPresentation.hidePremium && peer.isPremium && !premiumConfiguration.isPremiumDisabled {
+                         currentCredibilityIconContent = .premium(color: item.presentationData.theme.list.itemAccentColor)
+                     }
+                     
 @@ -4221,7 +4228,7 @@ public class ChatListItemNode: ItemListRevealOptionsItemNode {
              let textArguments = TextNodeLayoutArguments(
                  attributedString: tintedText.text,
@@ -10638,10 +10997,37 @@ index fda06c0cf362cda89da209587540aed9b5c87523..0efa8178dc800fd7c00129207d2f346b
                  peerRevealOptions = []
                  peerLeftRevealOptions = []
 diff --git a/submodules/ChatListUI/Sources/Node/ChatListNode.swift b/submodules/ChatListUI/Sources/Node/ChatListNode.swift
-index ab60a3b2be1443a836aa864ec0ac8539e939a530..82f759bf415ddd21b53fe7611cdd91cc2f905ea0 100644
+index ab60a3b2be1443a836aa864ec0ac8539e939a530..d1aa73189ad0662dea40cb76cc1390039e10518a 100644
 --- a/submodules/ChatListUI/Sources/Node/ChatListNode.swift
 +++ b/submodules/ChatListUI/Sources/Node/ChatListNode.swift
-@@ -3500,6 +3500,36 @@ public final class ChatListNode: ListViewImpl {
+@@ -1549,6 +1549,7 @@ public final class ChatListNode: ListViewImpl {
+     /// The temporary "Show Unread" mode: only the chats of the current filter that have something unread.
+     public private(set) var isUnreadOnly: Bool = false
+     private let chatListDisposable = MetaDisposable()
++    private var xgramAvatarDisposable: Disposable?
+     private var activityStatusesDisposable: Disposable?
+     
+     private let scrollToTopOptionPromise = Promise<ChatListGlobalScrollOption>(.none)
+@@ -3491,6 +3492,18 @@ public final class ChatListNode: ListViewImpl {
+         
+         self.pollFilterUpdates()
+         self.resetFilter()
++        var appliedAvatarStyle = XGramChatListAvatarStyle()
++        self.xgramAvatarDisposable = (XGramChatListAvatarStyle.changes
++        |> deliverOnMainQueue).startStrict(next: { [weak self] style in
++            guard style != appliedAvatarStyle else { return }
++            appliedAvatarStyle = style
++            self?.updateState { state in
++                var state = state
++                let data = state.presentationData
++                state.presentationData = ChatListPresentationData(theme: data.theme, fontSize: data.fontSize, strings: data.strings, dateTimeFormat: data.dateTimeFormat, nameSortOrder: data.nameSortOrder, nameDisplayOrder: data.nameDisplayOrder, disableAnimations: data.disableAnimations)
++                return state
++            }
++        })
+         
+         let selectionRecognizer = ChatHistoryListSelectionRecognizer(target: self, action: #selector(self.selectionPanGesture(_:)))
+         selectionRecognizer.shouldBegin = { [weak self] in
+@@ -3500,6 +3513,36 @@ public final class ChatListNode: ListViewImpl {
              return strongSelf.isSelectionGestureEnabled
          }
          self.view.addGestureRecognizer(selectionRecognizer)
@@ -10678,6 +11064,14 @@ index ab60a3b2be1443a836aa864ec0ac8539e939a530..82f759bf415ddd21b53fe7611cdd91cc
      }
      
      // The rows' unread counters are on screen while the list is in a window: a screen pushed over it, another tab or a
+@@ -3517,6 +3560,7 @@ public final class ChatListNode: ListViewImpl {
+     deinit {
+         self.context.account.viewTracker.endMessageCounterContext(context: self.messageCounterContext)
+         self.chatListDisposable.dispose()
++        self.xgramAvatarDisposable?.dispose()
+         self.activityStatusesDisposable?.dispose()
+         self.updatedFilterDisposable.dispose()
+         self.pollFilterUpdatesDisposable?.dispose()
 diff --git a/submodules/ChatListUI/Sources/Node/ChatListNodeLocation.swift b/submodules/ChatListUI/Sources/Node/ChatListNodeLocation.swift
 index d2f664c436e43a28346c1a23363e8ff945e4cf02..0b75a9fa744b538cf4e9b11c1d035629fee0410c 100644
 --- a/submodules/ChatListUI/Sources/Node/ChatListNodeLocation.swift
@@ -10735,6 +11129,34 @@ index d2f664c436e43a28346c1a23363e8ff945e4cf02..0b75a9fa744b538cf4e9b11c1d035629
  }
  
  /// Whether every chat of a folder is muted, and the chats (`ChatListControllerImpl.tabContextGesture`'s Mute All /
+diff --git a/submodules/ChatListUI/Sources/Node/ChatListPresentationData.swift b/submodules/ChatListUI/Sources/Node/ChatListPresentationData.swift
+index 5c7f1190b2dabfd3981a25c262510f1645f46448..44ed0da34b8e147cb72acd669f5a95f66f37b1bd 100644
+--- a/submodules/ChatListUI/Sources/Node/ChatListPresentationData.swift
++++ b/submodules/ChatListUI/Sources/Node/ChatListPresentationData.swift
+@@ -2,6 +2,23 @@ import Foundation
+ import UIKit
+ import TelegramPresentationData
+ import TelegramUIPreferences
++import SwiftSignalKit
++import TelegramCore
++
++/// Invalidate row presentation only when a visible style actually changed.
++public struct XGramChatListAvatarStyle: Equatable {
++    private let regular = XGramAvatarPresentation.radiusPercent(forum: false)
++    private let forum = XGramAvatarPresentation.radiusPercent(forum: true)
++    private let hidePremium = XGramAvatarPresentation.hidePremium
++
++    public init() {}
++
++    public static var changes: Signal<XGramChatListAvatarStyle, NoError> {
++        return xgramPrivacyChanges()
++        |> map { _ in XGramChatListAvatarStyle() }
++        |> distinctUntilChanged
++    }
++}
+ 
+ public final class ChatListPresentationData {
+     public let theme: PresentationTheme
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..99202fed2b75f06732c0b03fd1388230eb5dfb2c
@@ -13244,6 +13666,24 @@ index 956187f91d6c55529a9bba24c31de4d0e57c9fa6..82a3ec1194a91bb78ed7f1aa253952ef
              guard var corners = self.currentCornersWithTail(bubbleCorners: bubbleCorners) else {
                  return nil
              }
+diff --git a/submodules/Components/ReactionListContextMenuContent/Sources/ReactionListContextMenuContent.swift b/submodules/Components/ReactionListContextMenuContent/Sources/ReactionListContextMenuContent.swift
+index 00879c09e3311d0a4c1d5c5b2ca7be41872d5f8f..0a2083f211fff49c8b712b4dd5b27c4cd225b4a8 100644
+--- a/submodules/Components/ReactionListContextMenuContent/Sources/ReactionListContextMenuContent.swift
++++ b/submodules/Components/ReactionListContextMenuContent/Sources/ReactionListContextMenuContent.swift
+@@ -639,11 +639,11 @@ public final class ReactionListContextMenuContent: ContextControllerItemsContent
+                     currentCredibilityIcon = .text(color: presentationData.theme.chat.message.incoming.scamColor, string: presentationData.strings.Message_ScamAccount.uppercased())
+                 } else if item.peer.isFake {
+                     currentCredibilityIcon = .text(color: presentationData.theme.chat.message.incoming.scamColor, string: presentationData.strings.Message_FakeAccount.uppercased())
+-                } else if let emojiStatus = item.peer.emojiStatus {
++                } else if !XGramAvatarPresentation.hidePremium, let emojiStatus = item.peer.emojiStatus {
+                     currentCredibilityIcon = .animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: UIColor(white: 0.0, alpha: 0.1), themeColor: presentationData.theme.list.itemAccentColor, loopMode: .count(2))
+                 } else if item.peer.isVerified {
+                     currentCredibilityIcon = .verified(fillColor: presentationData.theme.list.itemCheckColors.fillColor, foregroundColor: presentationData.theme.list.itemCheckColors.foregroundColor, sizeType: .compact)
+-                } else if item.peer.isPremium && !premiumConfiguration.isPremiumDisabled {
++                } else if !XGramAvatarPresentation.hidePremium && item.peer.isPremium && !premiumConfiguration.isPremiumDisabled {
+                     currentCredibilityIcon = .premium(color: presentationData.theme.list.itemCheckColors.fillColor)
+                 }
+                 
 diff --git a/submodules/ContactListUI/Sources/ContactListNode.swift b/submodules/ContactListUI/Sources/ContactListNode.swift
 index 65047bf5075ee18565d81b7e258b9475bfaccbb2..34a2bf58ce9f8378c743bd53177f76a38f05a9fb 100644
 --- a/submodules/ContactListUI/Sources/ContactListNode.swift
@@ -13757,7 +14197,7 @@ index c55c52ec772b77250fce14029f3f06431fe1e3ef..aec519f9ab148daa04282a5d7729c3e0
      }
  }
 diff --git a/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift b/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift
-index 4f26ac620c842704e97fb128b57a9ed734e17c47..b6ee60e265302f6d0d0caa74c5d0b7416d169266 100644
+index 4f26ac620c842704e97fb128b57a9ed734e17c47..2548b1f92a55aeba976b93a7a518988fcf82d7fe 100644
 --- a/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift
 +++ b/submodules/ContactsPeerItem/Sources/ContactsPeerItem.swift
 @@ -256,6 +256,7 @@ public class ContactsPeerItem: ItemListItem, ListViewItemWithHeader {
@@ -13837,6 +14277,21 @@ index 4f26ac620c842704e97fb128b57a9ed734e17c47..b6ee60e265302f6d0d0caa74c5d0b741
          
          let currentHasBadge = self.labelBadgeNode.image != nil
          
+@@ -961,12 +1003,12 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
+                         credibilityStatusIcon = .text(color: item.presentationData.theme.chat.message.incoming.scamColor, string: item.presentationData.strings.Message_ScamAccount.uppercased())
+                     } else if peer.isFake {
+                         credibilityStatusIcon = .text(color: item.presentationData.theme.chat.message.incoming.scamColor, string: item.presentationData.strings.Message_FakeAccount.uppercased())
+-                    } else if let emojiStatus = peer.emojiStatus, !item.isAd {
++                    } else if !XGramAvatarPresentation.hidePremium, let emojiStatus = peer.emojiStatus, !item.isAd {
+                         emojiStatusIcon = .animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 20.0, height: 20.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .count(2))
+                         if let color = emojiStatus.color {
+                             emojiStatusParticleColor = UIColor(rgb: UInt32(bitPattern: color))
+                         }
+-                    } else if peer.isPremium && !premiumConfiguration.isPremiumDisabled {
++                    } else if !XGramAvatarPresentation.hidePremium && peer.isPremium && !premiumConfiguration.isPremiumDisabled {
+                         credibilityStatusIcon = .premium(color: item.presentationData.theme.list.itemAccentColor)
+                     }
+                     
 @@ -1297,6 +1339,33 @@ public class ContactsPeerItemNode: ItemListRevealOptionsItemNode {
                  maxStatusWidth -= 10.0
              }
@@ -14574,6 +15029,19 @@ index 57ba58cb9078bf5774110a735b13a09b3f684210..3bd84a763be70fda646ecae6d8bcfb56
              if let adAttribute = adMessage.adAttribute {
                  if !self.reportedMessages.contains(adAttribute.opaqueId) {
                      self.reportedMessages.insert(adAttribute.opaqueId)
+diff --git a/submodules/ItemListAvatarAndNameInfoItem/Sources/ItemListAvatarAndNameItem.swift b/submodules/ItemListAvatarAndNameInfoItem/Sources/ItemListAvatarAndNameItem.swift
+index 0a984847a3993f2319ea563cb6233dd0e345b8a8..531ec437f98e84b66b30d16c7d21aba20b3f012b 100644
+--- a/submodules/ItemListAvatarAndNameInfoItem/Sources/ItemListAvatarAndNameItem.swift
++++ b/submodules/ItemListAvatarAndNameInfoItem/Sources/ItemListAvatarAndNameItem.swift
+@@ -441,7 +441,7 @@ public class ItemListAvatarAndNameInfoItemNode: ListViewItemNode, ItemListItemNo
+                     credibilityIconOffset = 2.0
+                 } else if peer.isVerified {
+                     credibilityIconImage = PresentationResourcesItemList.verifiedPeerIcon(item.presentationData.theme)
+-                } else if peer.isPremium && !premiumConfiguration.isPremiumDisabled {
++                } else if !XGramAvatarPresentation.hidePremium && peer.isPremium && !premiumConfiguration.isPremiumDisabled {
+                     credibilityIconImage = PresentationResourcesChatList.premiumIcon(item.presentationData.theme)
+                 }
+             }
 diff --git a/submodules/ItemListPeerItem/Sources/ItemListPeerItem.swift b/submodules/ItemListPeerItem/Sources/ItemListPeerItem.swift
 index 598a996a730bebfdc4c6bc08edd0bfe4fa4a980c..73884a02d2ef8ac53d4fdc7d24116411bff633df 100644
 --- a/submodules/ItemListPeerItem/Sources/ItemListPeerItem.swift
@@ -17390,10 +17858,10 @@ index 0000000000000000000000000000000000000000..2ab07557f683b0f577dfa1c6808b7830
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..48cfba8f703c52d25e79466ae2cf70392286a3c6
+index 0000000000000000000000000000000000000000..1b90edd2bf51fb457beea6a3a318ab40800b1b94
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,93 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -17475,6 +17943,10 @@ index 0000000000000000000000000000000000000000..48cfba8f703c52d25e79466ae2cf7039
 +            .init("B14.deleted", "Текст «Удалено» вместо значка", "Show Deleted label"),
 +            .init("B14.edited", "Значок вместо «изменено»", "Edited icon"),
 +            .init("B14.alpha", "Полупрозрачные удалённые сообщения", "Dim deleted messages"),
++            .init("B15.avatar", "Радиус аватаров", "Avatar corners", "квадратные квадрат"),
++            .init("B15.forum", "Одинаковые аватары чатов и форумов", "Same corners for chats and forums"),
++            .init("B15.premium", "Скрыть Premium-статусы", "Hide Premium status icons"),
++            .init("B15.all", "Скрыть вкладку «Все чаты»", "Hide All Chats tab", "папки folders"),
 +        ]),
 +        ("Инструменты", "Tools", [
 +            .init("A22", "Отключить фоновые запросы курсов и догрузку архива", "Stop background quotes and archive downloads"),
@@ -18174,10 +18646,10 @@ index 0000000000000000000000000000000000000000..d907ab2311f655591f826695e07ca0ba
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..7b895a3083fe5d9ee925054b30965073b67ed624
+index 0000000000000000000000000000000000000000..2d2c61c05069403ff0af9ab7f89d51914b579c3c
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,835 @@
+@@ -0,0 +1,836 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -18480,6 +18952,7 @@ index 0000000000000000000000000000000000000000..7b895a3083fe5d9ee925054b30965073
 +                    lab.append(XGramSettingsEntry(section: id, stableId: key + 1, title: russian ? "Сбросить настройки XGram…" : "Reset XGram settings…", content: .disclosure(label: nil), command: .resetXGram))
 +                case "B17": addChoice(russian ? "Переводчик" : "Translator", "B17.mode", [0, 1], ["Apple · iOS 18+", "Telegram"], 0)
 +                case "B14.alpha": addChoice(russian ? "Непрозрачность" : "Opacity", "B14.alpha.value", Array(stride(from: 20, through: 100, by: 10)), stride(from: 20, through: 100, by: 10).map { String($0) + "%" }, 60)
++                case "B15.avatar": addChoice(russian ? "Скругление аватара" : "Avatar rounding", "B15.avatar.value", Array(stride(from: 0, through: 50, by: 5)), stride(from: 0, through: 50, by: 5).map { String($0) + "%" }, 30)
 +                default: break // XGram choices
 +                }
 +            }
@@ -19089,6 +19562,24 @@ index 7afc4185b67efb30d41ef8af83eb9a14e7978b69..8ced1334a6982efc4324e20ade3ceef4
          if let (info, packItems, _) = self.currentStickerPack, info.flags.contains(.isCreator) && !info.flags.contains(.isEmoji) {
              items.append(.separator)
              if packItems.count > 0 {
+diff --git a/submodules/TelegramCallsUI/Sources/VoiceChatParticipantItem.swift b/submodules/TelegramCallsUI/Sources/VoiceChatParticipantItem.swift
+index 0e50feaa4ed988b0296f9ff2c1cc2119981a8514..47975ccf8bdabbb159214f7ec6349a27f8907134 100644
+--- a/submodules/TelegramCallsUI/Sources/VoiceChatParticipantItem.swift
++++ b/submodules/TelegramCallsUI/Sources/VoiceChatParticipantItem.swift
+@@ -844,11 +844,11 @@ class VoiceChatParticipantItemNode: ItemListRevealOptionsItemNode {
+                 credibilityIcon = .text(color: item.presentationData.theme.chat.message.incoming.scamColor, string: item.presentationData.strings.Message_ScamAccount.uppercased())
+             } else if item.peer.isFake {
+                 credibilityIcon = .text(color: item.presentationData.theme.chat.message.incoming.scamColor, string: item.presentationData.strings.Message_FakeAccount.uppercased())
+-            } else if let emojiStatus = item.peer.emojiStatus {
++            } else if !XGramAvatarPresentation.hidePremium, let emojiStatus = item.peer.emojiStatus {
+                 credibilityIcon = .animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 20.0, height: 20.0), placeholderColor: item.presentationData.theme.list.mediaPlaceholderColor, themeColor: item.presentationData.theme.list.itemAccentColor, loopMode: .count(2))
+             } else if item.peer.isVerified {
+                 credibilityIcon = .verified(fillColor: item.presentationData.theme.list.itemCheckColors.fillColor, foregroundColor: item.presentationData.theme.list.itemCheckColors.foregroundColor, sizeType: .compact)
+-            } else if item.peer.isPremium && !premiumConfiguration.isPremiumDisabled {
++            } else if !XGramAvatarPresentation.hidePremium && item.peer.isPremium && !premiumConfiguration.isPremiumDisabled {
+                 credibilityIcon = .premium(color: item.presentationData.theme.list.itemAccentColor)
+             }
+             
 diff --git a/submodules/TelegramCore/Sources/Account/Account.swift b/submodules/TelegramCore/Sources/Account/Account.swift
 index c3f81b5f19b20ffe6708967d57b2a287e2c988da..0b2f4a68ed23c4f118035922f7d488fa343a2e6d 100644
 --- a/submodules/TelegramCore/Sources/Account/Account.swift
@@ -19743,6 +20234,45 @@ index 0000000000000000000000000000000000000000..7775d106b94f86c18d4d3f07ae9d6d68
 +            throw XGramArchiveIssue.write
 +        }
 +        return ciphertext
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/Settings/XGramAvatarPresentation.swift b/submodules/TelegramCore/Sources/Settings/XGramAvatarPresentation.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..918de7e7ce0f13bf9176420edaed33d3f97400d7
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/Settings/XGramAvatarPresentation.swift
+@@ -0,0 +1,33 @@
++import Foundation
++
++/// Rendering only. Keep the actual peer status and all account entitlements intact.
++public enum XGramAvatarPresentation {
++    public static var hidePremium: Bool {
++        return XGramExperiments.enabled("B15.premium")
++    }
++
++    /// nil preserves Telegram's original drawing, including its 60 pt circle mask.
++    public static func radiusPercent(forum: Bool, defaults: UserDefaults = .standard) -> Int? {
++        if forum && !XGramExperiments.enabled("B15.forum", defaults: defaults) {
++            return nil
++        }
++        guard XGramExperiments.enabled("B15.avatar", defaults: defaults) else {
++            return forum ? 50 : nil
++        }
++        let stored = defaults.object(forKey: XGramExperiments.prefix + "B15.avatar.value") as? Int ?? 30
++        return (max(0, min(50, stored)) + 2) / 5 * 5
++    }
++}
++
++public struct XGramAllChatsVisibility {
++    public private(set) var isHidden = false
++
++    public init() {}
++
++    /// Switch away from All once, then honor an explicit return via the Chats menu.
++    public mutating func update(enabled: Bool, hasAccessibleFolder: Bool) -> Bool {
++        let previouslyHidden = self.isHidden
++        self.isHidden = enabled && hasAccessibleFolder
++        return self.isHidden && !previouslyHidden
 +    }
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramBackgroundRequests.swift b/submodules/TelegramCore/Sources/Settings/XGramBackgroundRequests.swift
@@ -23942,6 +24472,58 @@ index 0000000000000000000000000000000000000000..6a0d8180c854a9d6061d9ed4938599c2
 +        XCTAssertThrowsError(try buffer.consume(.dataPart(resourceOffset: 0, data: Data([1]), range: 0 ..< 2, complete: false)))
 +    }
 +}
+diff --git a/submodules/TelegramCore/Tests/StateSync/XGramAvatarPresentationTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramAvatarPresentationTests.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd06b6e4790e72315dd215f0440704de4ef6c6f7
+--- /dev/null
++++ b/submodules/TelegramCore/Tests/StateSync/XGramAvatarPresentationTests.swift
+@@ -0,0 +1,46 @@
++import Foundation
++import XCTest
++@testable import TelegramCore
++
++final class XGramAvatarPresentationTests: XCTestCase {
++    func testIndependentRadiiAndMaster() throws {
++        let suite = UUID().uuidString
++        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
++        defer { store.removePersistentDomain(forName: suite) }
++        func radius(_ forum: Bool) -> Int? {
++            return XGramAvatarPresentation.radiusPercent(forum: forum, defaults: store)
++        }
++        let prefix = XGramExperiments.prefix
++        XCTAssertNil(radius(false))
++        XCTAssertNil(radius(true))
++        store.set(true, forKey: prefix + "master")
++        store.set(true, forKey: prefix + "B15.forum")
++        XCTAssertEqual(radius(true), 50)
++        XCTAssertNil(radius(false))
++        store.set(true, forKey: prefix + "B15.avatar")
++        XCTAssertEqual(radius(false), 30)
++        for (value, expected) in [(-5, 0), (0, 0), (17, 15), (33, 35), (70, 50)] {
++            store.set(value, forKey: prefix + "B15.avatar.value")
++            XCTAssertEqual(radius(true), expected)
++            XCTAssertEqual(radius(false), expected)
++        }
++        store.set(false, forKey: prefix + "B15.forum")
++        XCTAssertNil(radius(true))
++        store.set(false, forKey: prefix + "master")
++        XCTAssertNil(radius(false))
++    }
++
++    func testDisappearingFolderAndExplicitReturnToAll() {
++        var visibility = XGramAllChatsVisibility()
++        XCTAssertFalse(visibility.update(enabled: true, hasAccessibleFolder: false))
++        XCTAssertFalse(visibility.isHidden)
++        XCTAssertTrue(visibility.update(enabled: true, hasAccessibleFolder: true))
++        XCTAssertTrue(visibility.isHidden)
++        // Repeated unread updates must not evict someone who returned to All via the menu.
++        XCTAssertFalse(visibility.update(enabled: true, hasAccessibleFolder: true))
++        XCTAssertFalse(visibility.update(enabled: true, hasAccessibleFolder: false))
++        XCTAssertFalse(visibility.isHidden)
++        XCTAssertFalse(visibility.update(enabled: false, hasAccessibleFolder: true))
++        XCTAssertFalse(visibility.isHidden)
++    }
++}
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramBackgroundRequestTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramBackgroundRequestTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..2718e54d74ff22986667f555e4d15313db6b976a
@@ -25117,6 +25699,53 @@ index ed6f44029fc61e8be82e53fc961b46a274e389ac..91233437031cc7ec861573ac32e194eb
          "//submodules/ContactsHelper",
          "//submodules/TelegramUI/Components/GlassBackgroundComponent",
          "//submodules/TelegramUI/Components/LiquidGlassShapes",
+diff --git a/submodules/TelegramUI/Components/AvatarComponent/Sources/AvatarComponent.swift b/submodules/TelegramUI/Components/AvatarComponent/Sources/AvatarComponent.swift
+index 91e7b1b177ff99aac1e9fa1215c41fe8a1c4eb89..12fc91f3f1511138f140d2d6b915edcbf61543f0 100644
+--- a/submodules/TelegramUI/Components/AvatarComponent/Sources/AvatarComponent.swift
++++ b/submodules/TelegramUI/Components/AvatarComponent/Sources/AvatarComponent.swift
+@@ -74,6 +74,7 @@ public final class AvatarComponent: Component {
+     let theme: PresentationTheme
+     let peer: EnginePeer?
+     let clipStyle: ClipStyle
++    let xgramRadiusFraction: CGFloat?
+     let overrideImage: AvatarNodeImageOverride?
+     let icon: AnyComponent<Empty>?
+     let size: CGSize?
+@@ -95,6 +96,7 @@ public final class AvatarComponent: Component {
+         self.theme = theme
+         self.peer = peer
+         self.clipStyle = clipStyle
++        self.xgramRadiusFraction = (clipStyle == .round ? AvatarNodeClipStyle.round : .roundedRect).xgramRadiusFraction
+         self.overrideImage = overrideImage
+         self.icon = icon
+         self.size = size
+@@ -111,7 +113,7 @@ public final class AvatarComponent: Component {
+         if lhs.peer != rhs.peer {
+             return false
+         }
+-        if lhs.clipStyle != rhs.clipStyle {
++        if lhs.clipStyle != rhs.clipStyle || lhs.xgramRadiusFraction != rhs.xgramRadiusFraction {
+             return false
+         }
+         if lhs.overrideImage != rhs.overrideImage {
+@@ -142,6 +144,7 @@ public final class AvatarComponent: Component {
+ 
+         private var font: UIFont
+         private var avatarState: AvatarNodeState = .empty
++        private var xgramRadiusFraction: CGFloat?
+         private var overrideImage: AvatarNodeImageOverride?
+         private var theme: PresentationTheme?
+         private var parameters: AvatarNodeParameters?
+@@ -225,7 +228,8 @@ public final class AvatarComponent: Component {
+             let resolved = avatarNodeResolvedImage(context: component.context, peer: component.peer, overrideImage: component.overrideImage, synchronousLoad: component.synchronousLoad)
+             var displaySynchronously = false
+             let updatedState = avatarNodePeerState(peer: component.peer, representation: resolved.representation, clipStyle: clipStyle, cutoutRect: cutoutRect)
+-            if updatedState != self.avatarState || component.overrideImage != self.overrideImage || component.theme !== self.theme {
++            if updatedState != self.avatarState || component.overrideImage != self.overrideImage || component.theme !== self.theme || self.xgramRadiusFraction != component.xgramRadiusFraction {
++                self.xgramRadiusFraction = component.xgramRadiusFraction
+                 self.avatarState = updatedState
+                 self.overrideImage = component.overrideImage
+                 self.theme = component.theme
 diff --git a/submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources/ChatChannelSubscriberInputPanelNode.swift b/submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources/ChatChannelSubscriberInputPanelNode.swift
 index 38746772bfadfc315295cbaaedfeb65e3424a2c2..f0fe35b64f3c7497f125bb26fdbdc33fe06a2296 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatChannelSubscriberInputPanelNode/Sources/ChatChannelSubscriberInputPanelNode.swift
@@ -26628,8 +27257,34 @@ index 24871c7b54276edfee4027a2810516867abf379f..0cf2e16bd657f8644cd4f505190a1756
                  headerPanels: headerPanels,
                  tabsNode: nil,
                  tabsNodeIsSearch: false,
+diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderModel.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderModel.swift
+index 939dbdb96b50cd507daa34a2aff569a0b64bd684..f04615ee2badcff69aa55e8cd876ef50cd4befaf 100644
+--- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderModel.swift
++++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2HeaderModel.swift
+@@ -98,14 +98,17 @@ final class ChatListV2HeaderModel {
+         let peerStatus: Signal<NetworkStatusTitle.Status?, NoError>
+         switch location {
+         case .chatList(.root):
+-            peerStatus = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId))
+-            |> map { peer -> NetworkStatusTitle.Status? in
++            peerStatus = combineLatest(
++                context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId)),
++                xgramPrivacyChanges()
++            )
++            |> map { peer, _ -> NetworkStatusTitle.Status? in
+                 guard case let .user(user) = peer else {
+                     return nil
+                 }
+-                if let emojiStatus = user.emojiStatus {
++                if !XGramAvatarPresentation.hidePremium, let emojiStatus = user.emojiStatus {
+                     return .emoji(emojiStatus)
+-                } else if user.isPremium {
++                } else if !XGramAvatarPresentation.hidePremium && user.isPremium {
+                     return .premium
+                 } else {
+                     return nil
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift
-index 2166c0811bda26dcd63a5a55b8b06ac62fe103aa..13de7d39f63134ba879375c388cb09e31f03fa4d 100644
+index 2166c0811bda26dcd63a5a55b8b06ac62fe103aa..b7f1b764a41d0c550f47df13491b2d2dd9c17704 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift
 +++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift
 @@ -26,6 +26,7 @@ import ArchiveInfoScreen
@@ -26640,7 +27295,27 @@ index 2166c0811bda26dcd63a5a55b8b06ac62fe103aa..13de7d39f63134ba879375c388cb09e3
      public let context: AccountContext
      public let location: ChatListControllerLocation
      public let previewing: Bool
-@@ -352,6 +353,10 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
+@@ -233,14 +234,16 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
+         // A theme, strings or list text change reaches every page's rows (CLC:535-548; the old screen reacts to the
+         // theme and the strings, which a font size or date format change also replaces here).
+         self.appliedPresentationData = presentationData
+-        self.presentationDataDisposable = (context.sharedContext.presentationData
+-        |> deliverOnMainQueue).startStrict(next: { [weak self] presentationData in
++        var appliedAvatarStyle = XGramChatListAvatarStyle()
++        self.presentationDataDisposable = (combineLatest(context.sharedContext.presentationData, XGramChatListAvatarStyle.changes)
++        |> deliverOnMainQueue).startStrict(next: { [weak self] presentationData, avatarStyle in
+             guard let self else {
+                 return
+             }
+-            if let previous = self.appliedPresentationData, previous.theme === presentationData.theme, previous.strings === presentationData.strings, previous.listsFontSize == presentationData.listsFontSize, previous.dateTimeFormat == presentationData.dateTimeFormat, previous.nameSortOrder == presentationData.nameSortOrder, previous.nameDisplayOrder == presentationData.nameDisplayOrder {
++            if avatarStyle == appliedAvatarStyle, let previous = self.appliedPresentationData, previous.theme === presentationData.theme, previous.strings === presentationData.strings, previous.listsFontSize == presentationData.listsFontSize, previous.dateTimeFormat == presentationData.dateTimeFormat, previous.nameSortOrder == presentationData.nameSortOrder, previous.nameDisplayOrder == presentationData.nameDisplayOrder {
+                 return
+             }
++            appliedAvatarStyle = avatarStyle
+             self.appliedPresentationData = presentationData
+             let listPresentationData = ChatListPresentationData(theme: presentationData.theme, fontSize: presentationData.listsFontSize, strings: presentationData.strings, dateTimeFormat: presentationData.dateTimeFormat, nameSortOrder: presentationData.nameSortOrder, nameDisplayOrder: presentationData.nameDisplayOrder, disableAnimations: true)
+             self.shared.updatePresentationData(listPresentationData)
+@@ -352,6 +355,10 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
      }
  
      deinit {
@@ -26651,7 +27326,7 @@ index 2166c0811bda26dcd63a5a55b8b06ac62fe103aa..13de7d39f63134ba879375c388cb09e3
          self.presentationDataDisposable?.dispose()
          self.sideListTopicIconsDisposable.dispose()
          self.storySubscriptionsDisposable?.dispose()
-@@ -388,6 +393,14 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
+@@ -388,6 +395,14 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
  
      override public func viewDidAppear(_ animated: Bool) {
          super.viewDidAppear(animated)
@@ -26666,7 +27341,7 @@ index 2166c0811bda26dcd63a5a55b8b06ac62fe103aa..13de7d39f63134ba879375c388cb09e3
          // The server's top icons follow the forum's topics (cached there for up to five minutes): fetched again on
          // every open of the side list (CLC:2246-2248).
          self.updateSideListTopicIcons()
-@@ -399,6 +412,9 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
+@@ -399,6 +414,9 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
  
      override public func viewWillDisappear(_ animated: Bool) {
          super.viewWillDisappear(animated)
@@ -26755,7 +27430,7 @@ index 943e4cb5fae5a60a8686583b73015502051992a1..38356609a32960e2217d01c252dbbd7c
                      }
                      
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift
-index 6f76a9ca897126f5a9f22f9ab7979550572cd949..a0e07ed6786b5356a8fb4269eba9ce103bac3ba9 100644
+index 6f76a9ca897126f5a9f22f9ab7979550572cd949..4de30abc0e4ae346ec94cc93e725d0dfe8613f7c 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift
 +++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenFolders.swift
 @@ -5,6 +5,7 @@ import SwiftSignalKit
@@ -26766,20 +27441,62 @@ index 6f76a9ca897126f5a9f22f9ab7979550572cd949..a0e07ed6786b5356a8fb4269eba9ce10
  import AccountContext
  import ChatListUI
  import ChatListFilterTabContainerNode
-@@ -43,9 +44,10 @@ extension ChatListV2Screen {
+@@ -24,6 +25,7 @@ extension ChatListV2Screen {
+     /// The folders' subscription: the tabs, the pages' order and definitions, the premium limit.
+     func reloadFolders() -> Disposable {
+         let accountPeerId = self.context.account.peerId
++        var allChats = XGramAllChatsVisibility()
+         var filterItems = chatListFilterItems(context: self.context)
+         if ChatListV2DebugSwitches.fakeFolders {
+             filterItems = filterItems
+@@ -43,9 +45,11 @@ extension ChatListV2Screen {
          return (combineLatest(queue: .mainQueue(),
              filterItems,
              self.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: accountPeerId)),
 -            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false))
 +            self.context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.UserLimits(isPremium: false)),
-+            XGramAppearancePreferences.hideChatFolderBadgesSignal
++            XGramAppearancePreferences.hideChatFolderBadgesSignal,
++            xgramPrivacyChanges() |> map { _ in XGramExperiments.enabled("B15.all") } |> distinctUntilChanged
          )
 -        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, accountPeer, limits in
-+        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, accountPeer, limits, _ in
++        |> deliverOnMainQueue).startStrict(next: { [weak self] countAndFilterItems, accountPeer, limits, _, hideAllTab in
              guard let self else {
                  return
              }
-@@ -260,7 +262,7 @@ extension ChatListV2Screen {
+@@ -72,6 +76,11 @@ extension ChatListV2Screen {
+                 }
+             }
+             let order = chatListV2FolderOrder(items: items, isPremium: isPremium)
++            // Keep the full page order for swipes and the Chats context menu.
++            let justHidden = allChats.update(enabled: hideAllTab, hasAccessibleFolder: !filters.isEmpty && (isPremium == true || limits.maxFoldersCount > 0))
++            if allChats.isHidden {
++                tabEntries.removeAll { $0.id == .all }
++            }
+             let first: ChatListV2FolderId
+             switch countAndFilterItems.1.first?.0 ?? .allChats {
+             case .allChats:
+@@ -81,7 +90,10 @@ extension ChatListV2Screen {
+             }
+             let previousOrder = self.shared.folders?.order ?? []
+             let wasInitialized = self.shared.folders != nil
+-            let selected = chatListV2ResolvedFolderSelection(selected: wasInitialized ? self.shared.selectedFolder : nil, previousOrder: previousOrder, order: order, first: first)
++            var selected = chatListV2ResolvedFolderSelection(selected: wasInitialized ? self.shared.selectedFolder : nil, previousOrder: previousOrder, order: order, first: first)
++            if justHidden && selected == .all, let folder = order.first(where: { $0 != .all }) {
++                selected = folder
++            }
+             let selectionChanged = selected != self.shared.selectedFolder
+             let filtersLimit = isPremium == false ? limits.maxFoldersCount : nil
+             let folders = ChatListV2FolderState(order: order, filters: filters, tabEntries: tabEntries, limit: filtersLimit)
+@@ -224,7 +236,7 @@ extension ChatListV2Screen {
+             )
+         }
+ 
+-        guard let folders = self.shared.folders, folders.tabEntries.count > 1 else {
++        guard let folders = self.shared.folders, folders.tabEntries.count > 1 || (XGramExperiments.enabled("B15.all") && !folders.tabEntries.isEmpty && folders.tabEntries.first?.id != .all) else {
+             if panels.isEmpty {
+                 return nil
+             }
+@@ -260,7 +272,7 @@ extension ChatListV2Screen {
                  case let .filter(idValue, text, unread):
                      id = AnyHashable(idValue)
                      title = HorizontalTabsComponent.Tab.Title(text: text.text, entities: text.entities, enableAnimations: text.enableAnimations)
@@ -26788,6 +27505,27 @@ index 6f76a9ca897126f5a9f22f9ab7979550572cd949..a0e07ed6786b5356a8fb4269eba9ce10
                          badge = HorizontalTabsComponent.Tab.Badge(title: "\(unread.value)", isAccent: unread.hasUnmuted)
                          accessibilityValue = presentationData.strings.VoiceOver_Chat_UnreadMessages(Int32(clamping: unread.value))
                      }
+@@ -454,6 +466,7 @@ extension ChatListV2Screen {
+             self.headerContentUpdated(transition: .animated(duration: 0.2, curve: .easeInOut))
+         }
+         if let reorderedFilterIds {
++            let keepAllPosition = XGramExperiments.enabled("B15.all") && !reorderedFilterIds.contains(0)
+             let _ = (self.context.engine.peers.updateChatListFiltersInteractively { stateFilters in
+                 var updatedFilters: [ChatListFilter] = []
+                 for id in reorderedFilterIds {
+@@ -468,6 +481,12 @@ extension ChatListV2Screen {
+                         return nil
+                     }
+                 })
++                if keepAllPosition,
++                   let original = stateFilters.firstIndex(where: { $0.id == 0 }),
++                   let index = updatedFilters.firstIndex(where: { $0.id == 0 }) {
++                    let all = updatedFilters.remove(at: index)
++                    updatedFilters.insert(all, at: min(original, updatedFilters.count))
++                }
+                 return updatedFilters
+             }
+             |> deliverOnMainQueue).startStandalone(completed: {
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenRowActions.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenRowActions.swift
 index 97e2f26e69a9054412a514f80ab3f27a8211ce58..1914396992637c75984ead51f87ee85c00b5bf72 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenRowActions.swift
@@ -27063,6 +27801,38 @@ index b107599a0e18bca539df6850da8d7bcca70db33c..2ac24633cdf7843317613bced28cd2b5
      private(set) var isDismissing = false
  
      var node: Node {
+diff --git a/submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleComponent.swift b/submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleComponent.swift
+index 068811111f131eb06582988f0f136f72e47796d6..38d593fc63f61a6c1e616fb31e71d99f3ca34fe0 100644
+--- a/submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleComponent.swift
++++ b/submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleComponent.swift
+@@ -766,9 +766,9 @@ public final class ChatTitleComponent: Component {
+                                 titleCredibilityIcon = .fake
+                             } else if peer.isScam {
+                                 titleCredibilityIcon = .scam
+-                            } else if !hidePeerStatus, let emojiStatus = peer.emojiStatus {
++                            } else if !XGramAvatarPresentation.hidePremium, !hidePeerStatus, let emojiStatus = peer.emojiStatus {
+                                 titleStatusIcon = .emojiStatus(emojiStatus)
+-                            } else if peer.isPremium && !premiumConfiguration.isPremiumDisabled {
++                            } else if !XGramAvatarPresentation.hidePremium && peer.isPremium && !premiumConfiguration.isPremiumDisabled {
+                                 titleCredibilityIcon = .premium
+                             }
+                             
+diff --git a/submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleView.swift b/submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleView.swift
+index 00c3c2f92c8cefb99f1f6d7360baa6c405b170f5..1080736dd35676c6a4cf038711fa92cf1eb7e57a 100644
+--- a/submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleView.swift
++++ b/submodules/TelegramUI/Components/ChatTitleView/Sources/ChatTitleView.swift
+@@ -317,9 +317,9 @@ public final class ChatTitleView: UIView, NavigationBarTitleView {
+                                         titleCredibilityIcon = .fake
+                                     } else if peer.isScam {
+                                         titleCredibilityIcon = .scam
+-                                    } else if !hidePeerStatus, let emojiStatus = peer.emojiStatus {
++                                    } else if !XGramAvatarPresentation.hidePremium, !hidePeerStatus, let emojiStatus = peer.emojiStatus {
+                                         titleStatusIcon = .emojiStatus(emojiStatus)
+-                                    } else if peer.isPremium && !premiumConfiguration.isPremiumDisabled {
++                                    } else if !XGramAvatarPresentation.hidePremium && peer.isPremium && !premiumConfiguration.isPremiumDisabled {
+                                         titleCredibilityIcon = .premium
+                                     }
+                                     
 diff --git a/submodules/TelegramUI/Components/EntityKeyboard/Sources/EmojiPagerContentSignals.swift b/submodules/TelegramUI/Components/EntityKeyboard/Sources/EmojiPagerContentSignals.swift
 index c7b08f6fa26bd411d9402d3012fb8d7f0a3e39ae..75b6ec4795c4920482c2743ac458179db31aaa97 100644
 --- a/submodules/TelegramUI/Components/EntityKeyboard/Sources/EmojiPagerContentSignals.swift
@@ -28552,7 +29322,7 @@ index d6bd301be945fe1a8f2bc22c073ca998d3e9c816..e7bfb12cbdf8f5c56806986daae8f028
          let height = itemNode.contentSize.height
          
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
-index e0f1b15309fa5085288c94e7e197705745487762..18219bf4484ba27c5f05aeb9f86c9c2d8e3a1869 100644
+index e0f1b15309fa5085288c94e7e197705745487762..b82fc33a89ea5cedbc3d959232908e5c3cc63eb0 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoHeaderNode.swift
 @@ -220,6 +220,7 @@ final class PeerInfoHeaderNode: ASDisplayNode {
@@ -28563,12 +29333,15 @@ index e0f1b15309fa5085288c94e7e197705745487762..18219bf4484ba27c5f05aeb9f86c9c2d
      var music: ComponentView<Empty>?
      var walletBalance: ComponentView<Empty>?
      private var walletBalanceCutoutIcon: (color: UIColor, image: UIImage)?
-@@ -720,7 +721,8 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+@@ -718,9 +719,10 @@ final class PeerInfoHeaderNode: ASDisplayNode {
+                 credibilityIcon = .fake
+             } else if peer.isScam {
                  credibilityIcon = .scam
-             } else if let emojiStatus = peer.emojiStatus {
+-            } else if let emojiStatus = peer.emojiStatus {
++            } else if !XGramAvatarPresentation.hidePremium, let emojiStatus = peer.emojiStatus {
                  statusIcon = .emojiStatus(emojiStatus)
 -            } else if peer.isPremium && !premiumConfiguration.isPremiumDisabled && (peer.id != self.context.account.peerId || self.isSettings || self.isMyProfile) {
-+            } else if (peer.isPremium || (peer.id == self.context.account.peerId && XGramAppearancePreferences.localPremium))
++            } else if !XGramAvatarPresentation.hidePremium && (peer.isPremium || (peer.id == self.context.account.peerId && XGramAppearancePreferences.localPremium))
 +                        && !premiumConfiguration.isPremiumDisabled && (peer.id != self.context.account.peerId || self.isSettings || self.isMyProfile) {
                  credibilityIcon = .premium
              } else {
@@ -31320,6 +32093,32 @@ index 38aa60d98613cbadc2fc1952955e9789a6cb60d9..047c74c23ba1ed07e6dc954726ecd5ba
          island.update(size: frame.size, content: content, style: ProfileMusicIslandView.Style(ink: ink, tint: tint, isDark: theme.overallDarkAppearance, fill: fill), session: handler.session, status: handler.status, transition: islandTransition)
      }
  
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileChannelSnapshotAdapter.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileChannelSnapshotAdapter.swift
+index 9d11d504279881aad28b97cc94462ca570bfe44d..08e11447c477ba5462a77a4d2f0c5684b25343c5 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileChannelSnapshotAdapter.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileChannelSnapshotAdapter.swift
+@@ -50,7 +50,7 @@ extension ProfileSnapshot {
+             isVerified: peer.isVerified,
+             isFake: peer.isFake,
+             isScam: peer.isScam,
+-            emojiStatusFileId: emojiStatusFileId,
++            emojiStatusFileId: XGramAvatarPresentation.hidePremium ? nil : emojiStatusFileId,
+             isPremium: false,
+             isPremiumEnabled: false,
+             isOwnPeer: false,
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileGroupSnapshotAdapter.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileGroupSnapshotAdapter.swift
+index 9dcaaaa62b88cc60db75417fa15786aa0b45131a..df191c2e13d936003cff49ff73f23a9c4f70416e 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileGroupSnapshotAdapter.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileGroupSnapshotAdapter.swift
+@@ -133,7 +133,7 @@ extension ProfileSnapshot {
+             isVerified: peer.isVerified,
+             isFake: peer.isFake,
+             isScam: peer.isScam,
+-            emojiStatusFileId: emojiStatusFileId,
++            emojiStatusFileId: XGramAvatarPresentation.hidePremium ? nil : emojiStatusFileId,
+             isPremium: false,
+             isPremiumEnabled: false,
+             isOwnPeer: false,
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMemberRowContent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMemberRowContent.swift
 index 31a5801d4e5928e2765aba3bc327c675a1aaf2c7..7d50788d66509fb6ff48a5cdb97971c1492e37d9 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileMemberRowContent.swift
@@ -31416,6 +32215,22 @@ index d565ef38990466778cf379295dc3ef16acf84e48..04121fd7da7f9dabaed72d6d29899ef5
          let labelWidth = max(0.0, size.width - textX - ProfileMusicIslandMetrics.inset)
          // Every pass (the width truncates the text; unchanged colours return early). The artist is the ink at 0.65: its
          // run's alpha, under the one tint.
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSavedMessagesSnapshotAdapter.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSavedMessagesSnapshotAdapter.swift
+index d018ae64fd44870210248ee6780ee16a47565a32..3c9b90250cd2dc2346c40175b253133c2046b3a8 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSavedMessagesSnapshotAdapter.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSavedMessagesSnapshotAdapter.swift
+@@ -56,9 +56,9 @@ extension ProfileSnapshot {
+             isVerified: headerPeer?.isVerified ?? false,
+             isFake: isAccount ? false : (headerPeer?.isFake ?? false),
+             isScam: isAccount ? false : (headerPeer?.isScam ?? false),
+-            emojiStatusFileId: emojiStatusFileId,
++            emojiStatusFileId: XGramAvatarPresentation.hidePremium ? nil : emojiStatusFileId,
+             isPremium: isAccount ? false : (headerPeer?.isPremium ?? false),
+-            isPremiumEnabled: !premiumConfiguration.isPremiumDisabled,
++            isPremiumEnabled: !XGramAvatarPresentation.hidePremium && !premiumConfiguration.isPremiumDisabled,
+             isOwnPeer: isAccount,
+             isSuspiciousPeer: false,
+             verificationIconFileId: headerPeer?.verificationIconFileId
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
 index a1e90cd28b15e8ead5dc0db59cb4b8005e89c05e..1210569ff70d1c92cf588b0c97ff538df33dd8f4 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileScreen.swift
@@ -31553,7 +32368,7 @@ index 2ed1688f60c40e4b71d0105f2c7ba18a8a3b63e3..3c87a411c7f98f3f10c3e76dc2e7f6a2
                  let offset = profileContentOffsetAfterRelayout(offset: previousOffset, previousPinnedOffset: previousPinnedOffset, pinnedOffset: pinnedOffset, maxOffset: contentHeight - availableSize.height)
                  if abs(offset - self.pageScroller.offset) > CGFloat.ulpOfOne {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSnapshotAdapter.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSnapshotAdapter.swift
-index 9b2cd44384d19bd985d97f72062aca6a61a267ce..81334c3acc402aa7b68776ab222af6ce3ef7dd79 100644
+index 9b2cd44384d19bd985d97f72062aca6a61a267ce..8edcafec06bd5bfc6d57fafba3a83c0ee6d065f3 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSnapshotAdapter.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/ProfileSnapshotAdapter.swift
 @@ -1,4 +1,5 @@
@@ -31562,15 +32377,19 @@ index 9b2cd44384d19bd985d97f72062aca6a61a267ce..81334c3acc402aa7b68776ab222af6ce
  import UIKit
  import TelegramCore
  import TelegramPresentationData
-@@ -96,7 +97,7 @@ extension ProfileSnapshot {
+@@ -95,9 +96,9 @@ extension ProfileSnapshot {
+             isVerified: peer.isVerified,
              isFake: peer.isFake,
              isScam: peer.isScam,
-             emojiStatusFileId: emojiStatusFileId,
+-            emojiStatusFileId: emojiStatusFileId,
 -            isPremium: peer.isPremium,
+-            isPremiumEnabled: !premiumConfiguration.isPremiumDisabled,
++            emojiStatusFileId: XGramAvatarPresentation.hidePremium ? nil : emojiStatusFileId,
 +            isPremium: peer.isPremium || (peer.id == context.account.peerId && XGramAppearancePreferences.localPremium),
-             isPremiumEnabled: !premiumConfiguration.isPremiumDisabled,
++            isPremiumEnabled: !XGramAvatarPresentation.hidePremium && !premiumConfiguration.isPremiumDisabled,
              // Saved Messages' rule; My Profile shows the account's marks as today's (PeerInfoHeaderNode.swift:713).
              isOwnPeer: peer.id == context.account.peerId && !isMyProfile,
+             isSuspiciousPeer: isSuspiciousPeer,
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift
 index da76cf789d1696653382c70247a62e3fb9cfe0b6..a9094600fa23951c4ebe5ee8175c03427b20e1c5 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift
@@ -32403,6 +33222,84 @@ index 89ff1e116e85f2a8d3ad3c01bf62f0825803b8d3..dfe0b3c61d5931a247e6e74431b45b4b
      func testGalleryGifIsForwardedFromItsSourceMessage() {
          let messages = self.messages(self.galleryGifSubject(), hidesSenderNames: false)
          XCTAssertEqual(messages.count, 1)
+diff --git a/submodules/TelegramUI/Components/Stories/AvatarStoryIndicatorComponent/Sources/AvatarStoryIndicatorComponent.swift b/submodules/TelegramUI/Components/Stories/AvatarStoryIndicatorComponent/Sources/AvatarStoryIndicatorComponent.swift
+index e83aae1c767ccf0ea379bed46cfa73769482a035..904b50fdb9f849defc8ef84bc4b2cec0ded8c331 100644
+--- a/submodules/TelegramUI/Components/Stories/AvatarStoryIndicatorComponent/Sources/AvatarStoryIndicatorComponent.swift
++++ b/submodules/TelegramUI/Components/Stories/AvatarStoryIndicatorComponent/Sources/AvatarStoryIndicatorComponent.swift
+@@ -427,6 +427,7 @@ public final class AvatarStoryIndicatorComponent: Component {
+     public let counters: Counters?
+     public let progress: Progress?
+     public let isRoundedRect: Bool
++    public let avatarRadiusFraction: CGFloat?
+     
+     public init(
+         hasUnseen: Bool,
+@@ -437,7 +438,8 @@ public final class AvatarStoryIndicatorComponent: Component {
+         inactiveLineWidth: CGFloat,
+         counters: Counters?,
+         progress: Progress? = nil,
+-        isRoundedRect: Bool = false
++        isRoundedRect: Bool = false,
++        avatarRadiusFraction: CGFloat? = nil
+     ) {
+         self.hasUnseen = hasUnseen
+         self.hasUnseenCloseFriendsItems = hasUnseenCloseFriendsItems
+@@ -448,6 +450,7 @@ public final class AvatarStoryIndicatorComponent: Component {
+         self.counters = counters
+         self.progress = progress
+         self.isRoundedRect = isRoundedRect
++        self.avatarRadiusFraction = avatarRadiusFraction
+     }
+     
+     public static func ==(lhs: AvatarStoryIndicatorComponent, rhs: AvatarStoryIndicatorComponent) -> Bool {
+@@ -475,7 +478,7 @@ public final class AvatarStoryIndicatorComponent: Component {
+         if lhs.progress != rhs.progress {
+             return false
+         }
+-        if lhs.isRoundedRect != rhs.isRoundedRect {
++        if lhs.isRoundedRect != rhs.isRoundedRect || lhs.avatarRadiusFraction != rhs.avatarRadiusFraction {
+             return false
+         }
+         return true
+@@ -693,7 +696,7 @@ public final class AvatarStoryIndicatorComponent: Component {
+                     if component.isRoundedRect {
+                         let lineWidth: CGFloat = (component.hasUnseen || component.hasLiveItems) ? component.activeLineWidth : component.inactiveLineWidth
+                         context.setLineWidth(lineWidth)
+-                        let path = UIBezierPath(roundedRect: CGRect(origin: CGPoint(x: size.width * 0.5 - diameter * 0.5, y: size.height * 0.5 - diameter * 0.5), size: size).insetBy(dx: lineWidth * 0.5, dy: lineWidth * 0.5), cornerRadius: floor(diameter * 0.27))
++                        let path = UIBezierPath(roundedRect: CGRect(origin: CGPoint(x: size.width * 0.5 - diameter * 0.5, y: size.height * 0.5 - diameter * 0.5), size: size).insetBy(dx: lineWidth * 0.5, dy: lineWidth * 0.5), cornerRadius: floor(diameter * (component.avatarRadiusFraction ?? 0.27)))
+                         
+                         var startPoint: CGPoint?
+                         var vertices: [CurveVertex] = []
+@@ -837,7 +840,7 @@ public final class AvatarStoryIndicatorComponent: Component {
+                     let lineWidth: CGFloat = (component.hasUnseen || component.hasLiveItems) ? component.activeLineWidth : component.inactiveLineWidth
+                     context.setLineWidth(lineWidth)
+                     if component.isRoundedRect {
+-                        let path = UIBezierPath(roundedRect: CGRect(origin: CGPoint(x: size.width * 0.5 - diameter * 0.5, y: size.height * 0.5 - diameter * 0.5), size: size).insetBy(dx: lineWidth * 0.5, dy: lineWidth * 0.5), cornerRadius: floor(diameter * 0.27))
++                        let path = UIBezierPath(roundedRect: CGRect(origin: CGPoint(x: size.width * 0.5 - diameter * 0.5, y: size.height * 0.5 - diameter * 0.5), size: size).insetBy(dx: lineWidth * 0.5, dy: lineWidth * 0.5), cornerRadius: floor(diameter * (component.avatarRadiusFraction ?? 0.27)))
+                         context.addPath(path.cgPath)
+                     } else {
+                         context.addEllipse(in: CGRect(origin: CGPoint(x: size.width * 0.5 - diameter * 0.5, y: size.height * 0.5 - diameter * 0.5), size: size).insetBy(dx: lineWidth * 0.5, dy: lineWidth * 0.5))
+diff --git a/submodules/TelegramUI/Components/Stories/PeerListItemComponent/Sources/PeerListItemComponent.swift b/submodules/TelegramUI/Components/Stories/PeerListItemComponent/Sources/PeerListItemComponent.swift
+index 6d69d0500c45ef22ca729bacc66c0d9dae99b692..1f330ef3f970a2a85c7b9226a4ea9e1ce0e93ba5 100644
+--- a/submodules/TelegramUI/Components/Stories/PeerListItemComponent/Sources/PeerListItemComponent.swift
++++ b/submodules/TelegramUI/Components/Stories/PeerListItemComponent/Sources/PeerListItemComponent.swift
+@@ -1013,14 +1013,14 @@ public final class PeerListItemComponent: Component {
+                     statusIcon = .text(color: component.theme.chat.message.incoming.scamColor, string: component.strings.Message_ScamAccount.uppercased())
+                 } else if peer.isFake {
+                     statusIcon = .text(color: component.theme.chat.message.incoming.scamColor, string: component.strings.Message_FakeAccount.uppercased())
+-                } else if let emojiStatus = peer.emojiStatus {
++                } else if !XGramAvatarPresentation.hidePremium, let emojiStatus = peer.emojiStatus {
+                     statusIcon = .animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 20.0, height: 20.0), placeholderColor: component.theme.list.mediaPlaceholderColor, themeColor: component.theme.list.itemAccentColor, loopMode: .count(0))
+                     if let color = emojiStatus.color {
+                         particleColor = UIColor(rgb: UInt32(bitPattern: color))
+                     }
+                 } else if peer.isVerified {
+                     statusIcon = .verified(fillColor: component.theme.list.itemCheckColors.fillColor, foregroundColor: component.theme.list.itemCheckColors.foregroundColor, sizeType: .compact)
+-                } else if peer.isPremium {
++                } else if !XGramAvatarPresentation.hidePremium && peer.isPremium {
+                     statusIcon = .premium(color: component.theme.list.itemAccentColor)
+                 }
+             }
 diff --git a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryChatContent.swift b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryChatContent.swift
 index 417b37afab1702a1a20590084151454f8b1c34aa..0909babbae496ab86d3f98c5c679288d82624e8f 100644
 --- a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryChatContent.swift
