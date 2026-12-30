@@ -8613,10 +8613,10 @@ index 0000000000000000000000000000000000000000..edbb974166905f6cef005f5b22cbdda8
 +    main()
 diff --git a/build-system/xgram/check_gift_simulator.py b/build-system/xgram/check_gift_simulator.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ed20b6a3a98957fb5d388bb76203a23dd0d544b3
+index 0000000000000000000000000000000000000000..db0606793d514bb4f022ef1b6b42503db2fd0d00
 --- /dev/null
 +++ b/build-system/xgram/check_gift_simulator.py
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,204 @@
 +"""Run the production gift sheet against public UIKit APIs and synthetic data.
 +
 +Before capture the expected 180 ms entry is an 8 pt downward translation
@@ -8630,6 +8630,7 @@ index 0000000000000000000000000000000000000000..ed20b6a3a98957fb5d388bb76203a23d
 +from pathlib import Path
 +import platform
 +import plistlib
++import re
 +import shutil
 +import subprocess
 +import sys
@@ -8674,7 +8675,7 @@ index 0000000000000000000000000000000000000000..ed20b6a3a98957fb5d388bb76203a23d
 +    devices = runtime.get("supportedDeviceTypes") or inventory["devicetypes"]
 +    if devices and isinstance(devices[0], str):
 +        devices = [d for d in inventory["devicetypes"] if d["identifier"] in devices]
-+    phones = [d for d in devices if d["name"].startswith("iPhone")]
++    phones = [d for d in devices if d["name"].startswith("iPhone") and "Duo" not in d["name"]]
 +    if not phones:
 +        return []
 +
@@ -8728,7 +8729,11 @@ index 0000000000000000000000000000000000000000..ed20b6a3a98957fb5d388bb76203a23d
 +    udid = str(uuid.UUID(created)).upper()
 +    try:
 +        log("boot", device["name"], "iOS", runtime["version"], udid)
-+        sim("bootstatus", udid, "-b", timeout=120)
++        try:
++            sim("bootstatus", udid, "-b", timeout=180)
++        except subprocess.TimeoutExpired as error:
++            log("boot timeout", device["name"], (error.stdout or b"")[-300:])
++            raise
 +        sim("install", udid, app, timeout=60)
 +        sim("launch", udid, BUNDLE)
 +        docs = Path(sim("get_app_container", udid, BUNDLE, "data")) / "Documents"
@@ -8756,12 +8761,18 @@ index 0000000000000000000000000000000000000000..ed20b6a3a98957fb5d388bb76203a23d
 +            time.sleep(0.1)
 +        raise TimeoutError("probe did not complete, last status: " + (previous or "no report"))
 +    finally:
++        previously_failed = sys.exc_info()[0] is not None
 +        # Never use booted/all, a simulator name, or an ID from pre-existing devices.
 +        try:
 +            sim("shutdown", udid, timeout=30)
 +        except subprocess.SubprocessError as error:
 +            log("shutdown", error)
-+        sim("delete", udid, timeout=45)
++        try:
++            sim("delete", udid, timeout=45)
++        except subprocess.SubprocessError as error:
++            log("temporary simulator cleanup failed", error)
++            if not previously_failed:
++                raise
 +
 +
 +def main():
@@ -8779,7 +8790,16 @@ index 0000000000000000000000000000000000000000..ed20b6a3a98957fb5d388bb76203a23d
 +    if not runtimes:
 +        log("SKIP no available iOS 16+ simulator runtime")
 +        return 0
-+    runtime = max(runtimes, key=lambda r: tuple(map(int, r["version"].split("."))))
++    sdk_version = run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version")
++    # Prefer the general runtime matching the pinned Xcode SDK. A device-specific
++    # iOS image can advertise a newer version while supporting a single model.
++    regular = [r for r in runtimes if re.search(r"\.iOS-\d+(?:-\d+)+$", r["identifier"])]
++    supported = [r for r in regular if device_types(r, inventory)]
++    if not supported:
++        log("SKIP no general iPhone runtime for this SDK")
++        return 0
++    runtime = max(supported, key=lambda r: (r["version"] == sdk_version, len(device_types(r, inventory)), tuple(map(int, r["version"].split(".")))))
++    log("selected", runtime["identifier"], "SDK", sdk_version)
 +    devices = device_types(runtime, inventory)
 +    if not devices:
 +        log("SKIP no supported iPhone simulator type")
@@ -8927,7 +8947,7 @@ index 0000000000000000000000000000000000000000..bc9c8e887aa176ab623d7c402a73170e
 +}
 diff --git a/build-system/xgram/test_account_order.py b/build-system/xgram/test_account_order.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..06c9a6bb6b54543696351a0d2165c09c84012136
+index 0000000000000000000000000000000000000000..0b32356ca50dc8e2089114a9a78ecba818b1087b
 --- /dev/null
 +++ b/build-system/xgram/test_account_order.py
 @@ -0,0 +1,107 @@
@@ -9036,7 +9056,7 @@ index 0000000000000000000000000000000000000000..06c9a6bb6b54543696351a0d2165c09c
 +                SOURCES / "XGramAccountSelection.swift",
 +                ROOT / "submodules/Display/Source/ItemRangeSelection.swift",
 +                ROOT / "build-system/xgram/AccountOrderChecks.swift", "-o", executable
-+            ], check=True, timeout=120)
++            ], check=True, timeout=300)
 +            subprocess.run([executable], check=True, timeout=30)
 diff --git a/build-system/xgram/test_archive_media.py b/build-system/xgram/test_archive_media.py
 new file mode 100644
