@@ -8293,6 +8293,25 @@ index 0000000000000000000000000000000000000000..0ba26657a597591c72fa98c8c4ee1fef
 +        content = (ROOT / "submodules/ChatListUI/Sources/Node/ChatListItem.swift").read_text(encoding='utf-8')
 +        self.assertIn("avatarContainerNode.view.convert(location", content)
 +        self.assertIn("XGramExperiments.enabled(\"B02\")", content)
+diff --git a/build-system/xgram/test_lab_b04.py b/build-system/xgram/test_lab_b04.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..005132c055a06991d837ef018758bf6942332a50
+--- /dev/null
++++ b/build-system/xgram/test_lab_b04.py
+@@ -0,0 +1,13 @@
++from pathlib import Path
++import unittest
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++class Wiring(unittest.TestCase):
++    def test_b04_entry_points(self):
++        content = (ROOT / "submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift").read_text(encoding='utf-8')
++        self.assertIn("xgramMetadata", content)
++        self.assertIn("CloudDocumentMediaResource", content)
++        self.assertIn("case let .callback", content)
++        self.assertIn("base64EncodedString", content)
 diff --git a/build-system/xgram/test_lab_b05.py b/build-system/xgram/test_lab_b05.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..9889f5e07cd68f9f441a933a0621ea4e2c63eacf
@@ -15118,10 +15137,10 @@ index 0000000000000000000000000000000000000000..52d03889a33ddd060b9c6900932ac9f6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramLabOptions.swift b/submodules/SettingsUI/Sources/XGramLabOptions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..db135aac1ed48150892ffb92dedc696e5596ef20
+index 0000000000000000000000000000000000000000..48403c109b9617f4e5961fcb72662e3d5ca4dbbd
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramLabOptions.swift
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,50 @@
 +import Foundation
 +
 +struct XGramLabOption {
@@ -15157,6 +15176,8 @@ index 0000000000000000000000000000000000000000..db135aac1ed48150892ffb92dedc696e
 +            .init("B16.emoji", "Скрыть эмодзи и стикеры", "Hide emoji and sticker shortcut"),
 +            .init("B16.ttl", "Скрыть автоудаление", "Hide auto-delete shortcut"),
 +            .init("B16.editor", "Скрыть редактор предложения", "Hide suggested post editor"),
++            .init("B04", "Подробные сведения о сообщении", "Detailed message info", "разрешение размер имя файла bitrate дата-центр"),
++            .init("A25", "Копирование данных кнопок бота", "Copy bot button payloads", "callback base64"),
 +        ]),
 +        ("Отправка", "Sending", [
 +        ]),
@@ -28198,10 +28219,10 @@ index 0000000000000000000000000000000000000000..9d1f473e58248aafe0062137bd096f08
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..4764dfb6378b6f15e97fde93590323aa7db0b34b
+index 0000000000000000000000000000000000000000..2daa5ce6d1d069275718dba807b474d080f3060d
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMessageActions.swift
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,411 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -28269,6 +28290,29 @@ index 0000000000000000000000000000000000000000..4764dfb6378b6f15e97fde93590323aa
 +
 +        if UserDefaults.standard.bool(forKey: "XGram.hideMessageDetails") {
 +            items.removeAll()
++        }
++        if XGramExperiments.enabled("A25"), self.xgramCanInspectText(message) {
++            for markup in message.attributes.compactMap({ $0 as? ReplyMarkupMessageAttribute }) {
++                for button in markup.rows.flatMap({ $0.buttons }) {
++                    guard case let .callback(_, data) = button.action else { continue }
++                    let payload = data.makeData()
++                    guard !payload.isEmpty else { continue }
++                    let title = (isRussian ? "Копировать данные · " : "Copy callback · ") + button.title
++                    items.append(.action(ContextMenuActionItem(text: title, icon: { theme in
++                        xgramMessageActionIcon("Copy", theme: theme)
++                    }, action: { [weak self] menu, _ in
++                        menu?.dismiss(completion: { [weak self] in
++                            self?.withXGramMessage(message.id) { [weak self] current in
++                                guard let self, self.xgramCanInspectText(current), current.stableVersion == message.stableVersion else { return }
++                                let text = String(data: payload, encoding: .utf8)
++                                let binary = text?.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) != false
++                                UIPasteboard.general.string = binary ? payload.base64EncodedString() : text
++                                self.controllerInteraction?.displayUndo(.copy(text: (isRussian ? "Скопировано" : "Copied") + (binary ? " · Base64" : "")))
++                            }
++                        })
++                    })))
++                }
++            }
 +        }
 +        if message.id.peerId != self.context.account.peerId && !message.media.contains(where: { $0 is TelegramMediaPaidContent }) {
 +            items.append(.action(ContextMenuActionItem(text: isRussian ? "В Избранное" : "Save to Saved Messages", icon: { theme in
@@ -28421,6 +28465,47 @@ index 0000000000000000000000000000000000000000..4764dfb6378b6f15e97fde93590323aa
 +        })
 +    }
 +
++    private func xgramMetadata(_ message: EngineRawMessage) -> [(String, String)] {
++        guard XGramExperiments.enabled("B04"), self.xgramCanInspectText(message) else { return [] }
++        let ru = self.xgramMessageActionsUseRussian
++        var rows: [(String, String)] = []
++        func add(_ title: String, _ detail: String?) {
++            if let detail, !detail.isEmpty { rows.append((title, detail)) }
++        }
++        func time(_ stamp: Int32) -> String {
++            return DateFormatter.localizedString(from: Date(timeIntervalSince1970: Double(stamp)), dateStyle: .medium, timeStyle: .medium)
++        }
++        if let source = message.forwardInfo { add(ru ? "Оригинал" : "Original date", time(source.date)) }
++        for attribute in message.attributes {
++            if let edit = attribute as? EditedMessageAttribute, !edit.isHidden { add(ru ? "Изменено" : "Edited", time(edit.date)) }
++            if let views = attribute as? ViewCountMessageAttribute { add(ru ? "Просмотры" : "Views", String(views.count)) }
++            if let forwards = attribute as? ForwardCountMessageAttribute { add(ru ? "Пересылки" : "Forwards", String(forwards.count)) }
++        }
++        if let file = message.media.compactMap({ $0 as? TelegramMediaFile }).first {
++            add(ru ? "Имя файла" : "File name", file.fileName)
++            add(ru ? "Тип" : "Type", file.mimeType)
++            if let size = file.size { add(ru ? "Размер" : "Size", ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)) }
++            if let size = file.dimensions { add(ru ? "Разрешение" : "Resolution", "\(size.width) × \(size.height)") }
++            if let cloud = file.resource as? CloudDocumentMediaResource { add(ru ? "Дата-центр" : "Data center", String(cloud.datacenterId)) }
++            for a in file.attributes {
++                let seconds: Double
++                switch a {
++                case let .Video(duration, _, _, _, _, _): seconds = duration
++                case let .Audio(_, duration, _, _, _): seconds = Double(duration)
++                default: continue
++                }
++                if let size = file.size, size > 0, seconds >= 0.001 && seconds.isFinite {
++                    add(ru ? "Средний битрейт" : "Average bitrate", String(format: "≈ %.0f kbps", Double(size) * 0.008 / seconds))
++                }
++            }
++        } else if let image = message.media.compactMap({ $0 as? TelegramMediaImage }).first,
++                  let photo = image.representations.max(by: { $0.dimensions.width < $1.dimensions.width }) {
++            add(ru ? "Разрешение" : "Resolution", "\(photo.dimensions.width) × \(photo.dimensions.height)")
++            if let cloud = photo.resource as? CloudPhotoSizeMediaResource { add(ru ? "Дата-центр" : "Data center", String(cloud.datacenterId)) }
++        }
++        return rows
++    }
++
 +    private func xgramMessageDetailItems(_ message: EngineRawMessage) -> [ContextMenuItem] {
 +        let isRussian = self.xgramMessageActionsUseRussian
 +        let strings = self.presentationData.strings
@@ -28431,13 +28516,25 @@ index 0000000000000000000000000000000000000000..4764dfb6378b6f15e97fde93590323aa
 +            .separator
 +        ]
 +        for field in XGramMessageDetail.allCases {
-+            let value = field.value(for: message)
-+            items.append(.action(ContextMenuActionItem(text: field.title(isRussian: isRussian), textColor: value == nil ? .disabled : .primary, textLayout: .secondLineWithValue(value ?? (isRussian ? "Недоступен" : "Unavailable")), icon: { theme in
-+                value == nil ? nil : xgramMessageActionIcon("Copy", theme: theme)
++            guard let value = field.value(for: message) else { continue }
++            items.append(.action(ContextMenuActionItem(text: field.title(isRussian: isRussian), textLayout: .secondLineWithValue(value), icon: { theme in
++                xgramMessageActionIcon("Copy", theme: theme)
 +            }, action: { [weak self] menu, _ in
-+                guard value != nil else { return }
 +                menu?.dismiss(completion: { [weak self] in
 +                    self?.xgramCopyMessageDetails(message.id, fields: [field])
++                })
++            })))
++        }
++        for (title, value) in self.xgramMetadata(message) {
++            items.append(.action(ContextMenuActionItem(text: title, textLayout: .secondLineWithValue(value), icon: { theme in
++                xgramMessageActionIcon("Copy", theme: theme)
++            }, action: { [weak self] menu, _ in
++                menu?.dismiss(completion: { [weak self] in
++                    self?.withXGramMessage(message.id) { [weak self] current in
++                        guard let self, let updated = self.xgramMetadata(current).first(where: { $0.0 == title }) else { return }
++                        UIPasteboard.general.string = updated.1
++                        self.controllerInteraction?.displayUndo(.copy(text: isRussian ? "Скопировано" : "Copied"))
++                    }
 +                })
 +            })))
 +        }
@@ -28455,10 +28552,11 @@ index 0000000000000000000000000000000000000000..4764dfb6378b6f15e97fde93590323aa
 +    private func xgramCopyMessageDetails(_ id: EngineMessage.Id, fields: [XGramMessageDetail]) {
 +        self.withXGramMessage(id) { [weak self] current in
 +            guard let self else { return }
-+            let values = fields.compactMap { field -> String? in
++            var values = fields.compactMap { field -> String? in
 +                guard let value = field.value(for: current) else { return nil }
 +                return fields.count == 1 ? value : "\(field.title(isRussian: self.xgramMessageActionsUseRussian))  \(value)"
 +            }
++            if fields.count > 1 { values += self.xgramMetadata(current).map { $0.0 + "  " + $0.1 } }
 +            guard !values.isEmpty else { return }
 +            UIPasteboard.general.string = values.joined(separator: "\n")
 +            self.controllerInteraction?.displayUndo(.copy(text: self.xgramMessageActionsUseRussian ? "Скопировано" : "Copied"))
