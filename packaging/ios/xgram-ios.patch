@@ -7724,10 +7724,10 @@ index 0000000000000000000000000000000000000000..8eabf0d0d32d787eb5dfcadf414e876f
 +}
 diff --git a/build-system/xgram/HubArchiveChecks.swift b/build-system/xgram/HubArchiveChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..00566a80d5a04d48fc6159604aeb1e6fc4d003a1
+index 0000000000000000000000000000000000000000..ecb249bd627fe78d9f057a9ac121f23af060982f
 --- /dev/null
 +++ b/build-system/xgram/HubArchiveChecks.swift
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,243 @@
 +import CoreGraphics
 +import CryptoKit
 +import Foundation
@@ -7804,6 +7804,12 @@ index 0000000000000000000000000000000000000000..00566a80d5a04d48fc6159604aeb1e6f
 +            let payload = Data(#"{"data":{"base":"\#(coin.rawValue)","currency":"USD","amount":"10.25"}}"#.utf8)
 +            precondition(XGramCryptoQuote(coin: coin, responseData: payload)?.amount == Decimal(string: "10.25"))
 +            precondition(XGramCryptoQuote(coin: coin, responseData: spot) == nil)
++            for price in ["10.25USD", "1.2.3", "10.25\n", "0", "-1"] {
++                let invalid = try! JSONSerialization.data(withJSONObject: [
++                    "data": ["base": coin.rawValue, "currency": "USD", "amount": price]
++                ])
++                precondition(XGramCryptoQuote(coin: coin, responseData: invalid) == nil)
++            }
 +        }
 +    }
 +
@@ -12530,6 +12536,78 @@ index 0000000000000000000000000000000000000000..8912e770e87a2e6bc680c833a78aef65
 +                SOURCES / "XGramStreamerSession.swift", main, "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
+diff --git a/build-system/xgram/test_xgram_people.py b/build-system/xgram/test_xgram_people.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ec1a51fffbcd0428cd794ab0aa71ddb2373b45b
+--- /dev/null
++++ b/build-system/xgram/test_xgram_people.py
+@@ -0,0 +1,66 @@
++"""Cross-module wiring checks for account, Hub and contacts actions."""
++from pathlib import Path
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++SETTINGS = MODULES / "TelegramUI/Components/PeerInfo"
++ACCOUNTS = SETTINGS / "AccountPeerContextItem/Sources"
++CONTACTS = MODULES / "ContactListUI/Sources"
++CHAT = MODULES / "ChatListUI/Sources"
++
++
++def read(path):
++    return path.read_text(encoding="utf-8")
++
++
++class XGramPeopleTests(unittest.TestCase):
++    def test_drag_accepts_hub_backing_account_without_changing_primary(self):
++        # The Hub displays *all* signed-in accounts, including the primary.
++        accounts = read(MODULES / "AccountUtils/Sources/AccountUtils.swift")
++        self.assertIn("includePrimary: true", accounts)
++        drag = read(ACCOUNTS / "XGramAccountDrag.swift").split("func move(ids")[1]
++        self.assertIn("transaction.getCurrent()?.0 == primary", drag)
++        self.assertNotIn("!original.contains(primary)", drag)
++        self.assertIn("XGramAccountOrder.merged", drag)
++        self.assertNotIn("setCurrentId(", drag)
++
++    def test_preview_activates_backing_account_through_settings(self):
++        preview = read(ACCOUNTS / "XGramAccountPreview.swift")
++        self.assertNotIn("shared.switchToAccount(", preview)
++        self.assertIn("menu.dismiss(completion: activate)", preview)
++        for page in ("PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift",
++                     "ProfileScreen/Sources/Settings/SettingsRowActions.swift"):
++            code = read(SETTINGS / page)
++            action = code.split("XGramAccountPreview.make(")[1].split("select:")[0]
++            self.assertIn("switchToAccount(id: id)", action)
++            self.assertIn("xgramSelectHub(context: self.context, active: false)", code)
++
++    def test_select_all_merges_once_and_ignores_outdated_contact_results(self):
++        node = read(CONTACTS / "ContactListNode.swift")
++        body = read(CONTACTS / "ContactsController.swift").split(
++            "func selectAllTelegramContacts()")[1].split("func requestDeleteContacts")[0]
++        self.assertNotIn("withToggledPeerId", body)
++        self.assertIn("replacingContactSelection(", body)
++        self.assertIn("peer.id != self.context.account.peerId", body)
++        self.assertIn("contactSelectionRevision &+= 1", node)
++        self.assertLess(body.index("let revision ="), body.index("engine.data.get("))
++        self.assertLess(body.index("contactSelectionRevision == revision"), body.index("updateSelectionState"))
++
++    def test_hub_skips_missing_accounts_and_deselected_rows(self):
++        hub = read(CHAT / "XGramAccountHub.swift")
++        read_batch = hub.split("func xgramReadHubGroups")[1].split("func archiveSelected")[0]
++        self.assertNotIn("guard let owner = self.accounts[accountId] else { return }", read_batch)
++        self.assertIn("self.selection.contains(", read_batch)
++        confirmed = hub.split("func confirmDeleteSelected")[1].split("style: .destructive")[1]
++        self.assertIn("self.isSelecting", confirmed)
++        self.assertIn("self.selection.contains(", confirmed)
++
++    def test_failed_quote_invalidates_only_current_request(self):
++        callback = read(CHAT / "XGramCryptoQuotes.swift").split("self.session.dataTask(with: url)")[1]
++        self.assertNotIn("return", callback.split("DispatchQueue.main.async")[0])
++        self.assertIn("quote = nil", callback)
++        commit = callback.index("self.quotes[coin] = quote")
++        self.assertLess(callback.index("self.cycle.accepts(sequence)"), commit)
++        self.assertLess(callback.index("self.pendingCoin = nil"), commit)
++        self.assertLess(commit, callback.index("post(name: Self.didChange"))
 diff --git a/build-system/xgram/verify_ipa.py b/build-system/xgram/verify_ipa.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..cd5c0395501103a0d0bf4e94f52877afac6a20eb
@@ -14022,10 +14100,10 @@ index 5c7f1190b2dabfd3981a25c262510f1645f46448..44ed0da34b8e147cb72acd669f5a95f6
      public let theme: PresentationTheme
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..53eaaa42bb99372959f0adf7baf7846e67558d48
+index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc04872d64738
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1367 @@
+@@ -0,0 +1,1370 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -15306,16 +15384,21 @@ index 0000000000000000000000000000000000000000..53eaaa42bb99372959f0adf7baf7846e
 +        self.xgramReadHubGroups(groups)
 +    }
 +
-+    private func xgramReadHubGroups(_ groups: [(AccountRecordId, [EnginePeer.Id])]) {
++    private func xgramReadHubGroups(_ groups: [(AccountRecordId, [EnginePeer.Id])], from index: Int = 0) {
 +        guard self.isSelecting else { return }
-+        guard let (accountId, peers) = groups.first else {
-+            self.toggleSelection()
++        // While another account's confirmation is open, a logout or a filter
++        // update can remove entire groups or individual chats from selection.
++        for i in groups.indices.dropFirst(index) {
++            let (accountId, peers) = groups[i]
++            guard let owner = self.accounts[accountId] else { continue }
++            let current = peers.filter { self.selection.contains(XGramAccountHubChatKey(accountId: accountId, peerId: $0)) }
++            guard !current.isEmpty else { continue }
++            xgramReadAllChoice(context: owner, scope: .chats(current), completed: { [weak self] in
++                self?.xgramReadHubGroups(groups, from: i + 1)
++            })
 +            return
 +        }
-+        guard let owner = self.accounts[accountId] else { return }
-+        xgramReadAllChoice(context: owner, scope: .chats(peers), completed: { [weak self] in
-+            self?.xgramReadHubGroups(Array(groups.dropFirst()))
-+        })
++        self.toggleSelection()
 +    }
 +
 +    @objc private func archiveSelected() {
@@ -15377,11 +15460,9 @@ index 0000000000000000000000000000000000000000..53eaaa42bb99372959f0adf7baf7846e
 +        let alert = UIAlertController(title: strings.ChatList_DeleteChat, message: message, preferredStyle: .alert)
 +        alert.addAction(UIAlertAction(title: strings.Common_Cancel, style: .cancel))
 +        alert.addAction(UIAlertAction(title: action, style: .destructive, handler: { [weak self] _ in
-+            guard let self else {
-+                return
-+            }
++            guard let self, self.isSelecting else { return }
 +            for (keys, mode) in [(bots, DeletionMode.blockBot), (chats, DeletionMode.both)] {
-+                let current = keys.filter { self.deletionMode($0) == mode }
++                let current = keys.filter { self.selection.contains($0) && self.deletionMode($0) == mode }
 +                for (accountId, peerIds) in XGramAccountHubChatKey.groupedPeerIds(current) {
 +                    if let owner = self.accounts[accountId] {
 +                        let _ = owner.engine.peers.removePeerChats(peerIds: peerIds.sorted(), deleteGloballyIfPossible: mode == .both).startStandalone()
@@ -15580,10 +15661,10 @@ index 0000000000000000000000000000000000000000..ea63ef3bf32bd9cb7e532e5441e635cd
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramCryptoMarket.swift b/submodules/ChatListUI/Sources/XGramCryptoMarket.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..a28a5628771abe388221e9481fc34d44bb93e7d9
+index 0000000000000000000000000000000000000000..74af2d65f2b291cd008ad592dec45b4d34d99c67
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramCryptoMarket.swift
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,99 @@
 +import Foundation
 +
 +public enum XGramCryptoCoin: String, CaseIterable {
@@ -15649,8 +15730,7 @@ index 0000000000000000000000000000000000000000..a28a5628771abe388221e9481fc34d44
 +        if coin == .xmr {
 +            guard let response = try? JSONDecoder().decode(KrakenResponse.self, from: responseData),
 +                  response.error.isEmpty,
-+                  let lastTrade = response.result["XXMRZUSD"]?.c.first,
-+                  lastTrade.range(of: #"^[0-9]+(?:\.[0-9]+)?$"#, options: .regularExpression) != nil else {
++                  let lastTrade = response.result["XXMRZUSD"]?.c.first else {
 +                return nil
 +            }
 +            price = lastTrade
@@ -15661,7 +15741,9 @@ index 0000000000000000000000000000000000000000..a28a5628771abe388221e9481fc34d44
 +            }
 +            price = payload.amount
 +        }
-+        guard let amount = Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")),
++        // Decimal(string:) can accept just the numeric prefix of a malformed price.
++        guard price.range(of: #"\A[0-9]+(?:\.[0-9]+)?\z"#, options: .regularExpression) != nil,
++              let amount = Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")),
 +              amount > 0 else {
 +            return nil
 +        }
@@ -15684,10 +15766,10 @@ index 0000000000000000000000000000000000000000..a28a5628771abe388221e9481fc34d44
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c42d62937d4412676dd37fd1382757296adcfbe7
+index 0000000000000000000000000000000000000000..d76670bf34c2a6f0801d63c539b27bcc8ff8f3a0
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
-@@ -0,0 +1,368 @@
+@@ -0,0 +1,373 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -16018,9 +16100,9 @@ index 0000000000000000000000000000000000000000..c42d62937d4412676dd37fd138275729
 +
 +    private func refresh() {
 +        let current = self.cycle.replace(active: self.active && UIApplication.shared.applicationState == .active, visible: self.needsQuotes, paused: XGramBackgroundRequests.paused())
-+        if let coin = self.pendingCoin, self.pendingRequest?.state == .running {
-+            // A navigation transition can interrupt the first fetch. Allow the
-+            // next visible consumer to request the missing quote immediately.
++        if let coin = self.pendingCoin {
++            // A finished task can still have a response queued on the main thread.
++            // If that response is superseded, allow the next consumer to retry.
 +            self.lastRequestAt[coin] = nil
 +        }
 +        self.pendingRequest?.cancel()
@@ -16040,12 +16122,17 @@ index 0000000000000000000000000000000000000000..c42d62937d4412676dd37fd138275729
 +        }
 +        self.lastRequestAt[coin] = now
 +        let request = self.session.dataTask(with: url) { [weak self] data, response, error in
-+            guard error == nil, (response as? HTTPURLResponse)?.statusCode == 200,
-+                  let data, let quote = XGramCryptoQuote(coin: coin, responseData: data) else {
-+                return
++            let quote: XGramCryptoQuote?
++            if error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data {
++                quote = XGramCryptoQuote(coin: coin, responseData: data)
++            } else {
++                quote = nil
 +            }
 +            DispatchQueue.main.async { [weak self] in
 +                guard let self, self.cycle.accepts(sequence), self.active, self.needsQuotes, !XGramBackgroundRequests.paused() else { return }
++                self.pendingRequest = nil
++                self.pendingCoin = nil
++                // Clear stale prices on failure and fall back to the coin symbol.
 +                self.quotes[coin] = quote
 +                NotificationCenter.default.post(name: Self.didChange, object: nil)
 +            }
@@ -16544,7 +16631,7 @@ index 00879c09e3311d0a4c1d5c5b2ca7be41872d5f8f..0a2083f211fff49c8b712b4dd5b27c4c
                  }
                  
 diff --git a/submodules/ContactListUI/Sources/ContactListNode.swift b/submodules/ContactListUI/Sources/ContactListNode.swift
-index 65047bf5075ee18565d81b7e258b9475bfaccbb2..34a2bf58ce9f8378c743bd53177f76a38f05a9fb 100644
+index 65047bf5075ee18565d81b7e258b9475bfaccbb2..48e8e1ef2fc0c637feb6107d5b890727cac1c17d 100644
 --- a/submodules/ContactListUI/Sources/ContactListNode.swift
 +++ b/submodules/ContactListUI/Sources/ContactListNode.swift
 @@ -54,6 +54,7 @@ private enum ContactListNodeEntryId: Hashable {
@@ -16579,7 +16666,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..34a2bf58ce9f8378c743bd53177f76a3
          }
      }
 +
-+    fileprivate func replacingContactSelection(_ ids: Set<ContactListPeerId>, order: [ContactListPeerId]) -> ContactListNodeGroupSelectionState {
++    func replacingContactSelection(_ ids: Set<ContactListPeerId>, order: [ContactListPeerId]) -> ContactListNodeGroupSelectionState {
 +        var indices = self.selectedPeerIndices.filter { ids.contains($0.key) }
 +        var next = self.nextSelectionIndex
 +        for id in order where ids.contains(id) && indices[id] == nil {
@@ -16591,7 +16678,18 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..34a2bf58ce9f8378c743bd53177f76a3
      
      public func withFoundPeers(_ foundPeers: [ContactListPeer]) -> ContactListNodeGroupSelectionState {
          return ContactListNodeGroupSelectionState(selectedPeerIndices: self.selectedPeerIndices, foundPeers: foundPeers, selectedPeerMap: self.selectedPeerMap, nextSelectionIndex: self.nextSelectionIndex)
-@@ -1313,7 +1327,7 @@ public final class ContactListNode: ASDisplayNode {
+@@ -1044,8 +1058,10 @@ public final class ContactListNode: ASDisplayNode {
+     let storySubscriptions = Promise<EngineStorySubscriptions?>(nil)
+     
+     private let selectionStatePromise = Promise<ContactListNodeGroupSelectionState?>(nil)
++    private(set) var contactSelectionRevision = 0
+     private var selectionStateValue: ContactListNodeGroupSelectionState? {
+         didSet {
++            self.contactSelectionRevision &+= 1
+             self.selectionStatePromise.set(.single(self.selectionStateValue))
+             self.selectionStateUpdated?(self.selectionStateValue)
+         }
+@@ -1313,7 +1329,7 @@ public final class ContactListNode: ASDisplayNode {
          })
          
          let processingQueue = Queue()
@@ -16600,7 +16698,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..34a2bf58ce9f8378c743bd53177f76a3
          let previousSelectionState = Atomic<ContactListNodeGroupSelectionState?>(value: nil)
          let previousPendingRemovalPeerIds = Atomic<Set<EnginePeer.Id>?>(value: nil)
          
-@@ -2167,6 +2181,68 @@ public final class ContactListNode: ASDisplayNode {
+@@ -2167,6 +2183,68 @@ public final class ContactListNode: ASDisplayNode {
          self.enableUpdates = true
      }
      
@@ -16670,7 +16768,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..34a2bf58ce9f8378c743bd53177f76a3
          self.interaction?.itemHighlighting.update(chatLocation: chatLocation, progress: progress)
          
 diff --git a/submodules/ContactListUI/Sources/ContactsController.swift b/submodules/ContactListUI/Sources/ContactsController.swift
-index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..a9a80d97a7f129d10cf11008f290edcf78a2f602 100644
+index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..1852b3ec683f809dfcfb4b15ab9aee734d3bcd82 100644
 --- a/submodules/ContactListUI/Sources/ContactsController.swift
 +++ b/submodules/ContactListUI/Sources/ContactsController.swift
 @@ -72,7 +72,7 @@ public class ContactsController: ViewController {
@@ -16704,7 +16802,7 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..a9a80d97a7f129d10cf11008f290edcf
 -                    }
 -                })
 +            if self.contactsNode.contactListNode.selectionState != nil {
-+                guard case .peer = peer.id else { return }
++                guard case let .peer(peerId) = peer.id, peerId != self.context.account.peerId else { return }
 +                self.contactsNode.contactListNode.updateSelectionState { current in
 +                    current?.withToggledPeerId(peer.id)
 +                }
@@ -16755,7 +16853,7 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..a9a80d97a7f129d10cf11008f290edcf
                  peerIds.append(peerId)
              }
          }
-@@ -525,16 +498,54 @@ public class ContactsController: ViewController {
+@@ -525,16 +498,56 @@ public class ContactsController: ViewController {
              sourceView = value
          }
          
@@ -16785,7 +16883,7 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..a9a80d97a7f129d10cf11008f290edcf
 +    public func beginSelection(peerId: EnginePeer.Id? = nil) {
 +        self.contactsNode.contactListNode.updateSelectionState { state in
 +            let current = state ?? ContactListNodeGroupSelectionState()
-+            if let peerId, current.selectedPeerIndices[.peer(peerId)] == nil {
++            if let peerId, peerId != self.context.account.peerId, current.selectedPeerIndices[.peer(peerId)] == nil {
 +                return current.withToggledPeerId(.peer(peerId))
 +            }
 +            return current
@@ -16793,20 +16891,22 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..a9a80d97a7f129d10cf11008f290edcf
      }
      
 +    func selectAllTelegramContacts() {
++        guard self.contactsNode.contactListNode.selectionState != nil else { return }
++        let revision = self.contactsNode.contactListNode.contactSelectionRevision
 +        self.selectAllDisposable.set((self.context.engine.data.get(
 +            TelegramEngine.EngineData.Item.Contacts.List(includePresences: false)
 +        )
 +        |> deliverOnMainQueue).start(next: { [weak self] contacts in
-+            guard let self else { return }
++            // A tap, drag or a new selection session supersedes the pending request.
++            guard let self, self.contactsNode.contactListNode.contactSelectionRevision == revision else { return }
 +            self.contactsNode.contactListNode.updateSelectionState { state in
-+                guard var state else { return nil }
-+                for peer in contacts.peers where peer.id != self.context.account.peerId {
-+                    let id = ContactListPeerId.peer(peer.id)
-+                    if state.selectedPeerIndices[id] == nil {
-+                        state = state.withToggledPeerId(id)
-+                    }
++                guard let state else { return nil }
++                let ids = contacts.peers.compactMap { peer -> ContactListPeerId? in
++                    guard peer.id != self.context.account.peerId else { return nil }
++                    return .peer(peer.id)
 +                }
-+                return state
++                let selected = Set(state.selectedPeerIndices.keys).union(ids)
++                return state.replacingContactSelection(selected, order: ids)
 +            }
 +        }))
 +    }
@@ -32804,7 +32904,7 @@ index d252f02634377efe0f1569f357e7a9057e5a194c..432219298759448c593eefa4a45a99b9
                  availableWidth: size.width - sideInset - rightTextInset,
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e5718b9cf2b74856dfb8da75d887752d6eabd063
+index 0000000000000000000000000000000000000000..966ae0ef1d82574e4476ed8aac7add69896c65c9
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift
 @@ -0,0 +1,245 @@
@@ -33013,7 +33113,7 @@ index 0000000000000000000000000000000000000000..e5718b9cf2b74856dfb8da75d887752d
 +        guard original.indices.contains(from), original.indices.contains(to), from != to else { return }
 +        let primary = context.account.id
 +        let _ = context.sharedContext.accountManager.transaction { transaction -> Void in
-+            guard transaction.getCurrent()?.0 == primary, !original.contains(primary) else { return }
++            guard transaction.getCurrent()?.0 == primary else { return }
 +            var records: [(id: AccountRecordId, order: Int32)] = []
 +            for record in transaction.getRecords() {
 +                var value: Int32 = 0
@@ -33055,10 +33155,10 @@ index 0000000000000000000000000000000000000000..e5718b9cf2b74856dfb8da75d887752d
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountOrder.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountOrder.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..bf86cf94e1823a7899c7d1bb8f3433b42083518b
+index 0000000000000000000000000000000000000000..07231b6eac6f64df788e8b9dd45939a0cda5c82c
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountOrder.swift
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,60 @@
 +import CoreGraphics
 +
 +enum XGramAccountOrder {
@@ -33104,7 +33204,8 @@ index 0000000000000000000000000000000000000000..bf86cf94e1823a7899c7d1bb8f3433b4
 +        return 680.0 * factor * abs(factor)
 +    }
 +
-+    // Settings omits the current account and can omit accounts still opening.
++    // The Hub shows the backing account too. Normal Settings omits the current
++    // account, and either list may omit accounts that are still opening.
 +    // Replace just the visible slots, preserving every other position.
 +    static func merged<Id: Hashable>(all: [Id], visible: [Id]) -> [Id]? {
 +        let ids = Set(visible)
@@ -33120,10 +33221,10 @@ index 0000000000000000000000000000000000000000..bf86cf94e1823a7899c7d1bb8f3433b4
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..566b9d71f10f89b290bbd2f7eeea91c313f9e4ee
+index 0000000000000000000000000000000000000000..94fa2c84caac6dd3622441a732df5adb468c0d5d
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,108 @@
 +import UIKit
 +import Display
 +import SwiftSignalKit
@@ -33172,6 +33273,7 @@ index 0000000000000000000000000000000000000000..566b9d71f10f89b290bbd2f7eeea91c3
 +        id: AccountRecordId,
 +        sourceView: UIView,
 +        gesture: ContextGesture?,
++        activate: @escaping () -> Void,
 +        select: @escaping () -> Void,
 +        logout: @escaping () -> Void
 +    ) -> ContextController? {
@@ -33192,9 +33294,7 @@ index 0000000000000000000000000000000000000000..566b9d71f10f89b290bbd2f7eeea91c3
 +            let strings = presentation.strings
 +            var actions: [ContextMenuItem] = []
 +            actions.append(.custom(AccountPeerContextItem(context: owner, account: owner.account, peer: peer, action: { menu, _ in
-+                menu.dismiss(completion: {
-+                    shared.switchToAccount(id: id, fromSettingsController: nil, withChatListController: nil)
-+                })
++                menu.dismiss(completion: activate)
 +            }), true))
 +            actions.append(.separator)
 +            actions.append(.action(ContextMenuActionItem(text: strings.ContactList_Context_Select, icon: { theme in
@@ -34791,10 +34891,10 @@ index db6637da5cc38c958d886184f704d3809394be06..88e0a536aea9a1afaf2d8d1d4894713c
      items[.logout]!.append(PeerInfoScreenActionItem(id: ItemLogout, text: presentationData.strings.Settings_Logout, color: .destructive, alignment: .center, action: {
          interaction.openSettings(.logout)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
-index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..a89a0f28cef59ad8a9883f03cff7336990b2a33b 100644
+index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..1d540be29ab0a6f39dcb69a01e3c895cb5895c02 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
-@@ -13,58 +13,60 @@ import ComponentFlow
+@@ -13,58 +13,63 @@ import ComponentFlow
  import ComponentDisplayAdapters
  import EmojiStatusComponent
  import SettingsUI
@@ -34878,7 +34978,10 @@ index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..a89a0f28cef59ad8a9883f03cff73369
              gesture?.cancel()
 +            return
 +        }
-+        if let menu = XGramAccountPreview.make(accounts: accounts, id: id, sourceView: node.view, gesture: gesture, select: { [weak self] in
++        if let menu = XGramAccountPreview.make(accounts: accounts, id: id, sourceView: node.view, gesture: gesture, activate: { [weak self] in
++            guard let self, self.data?.globalSettings?.accountsAndPeers.contains(where: { $0.0.account.id == id }) == true else { return }
++            self.switchToAccount(id: id)
++        }, select: { [weak self] in
 +            self?.updateAccountSelection(.begin(id))
 +        }, logout: { [weak self] in
 +            self?.logoutAccount(id: id)
@@ -38207,7 +38310,7 @@ index c1d9806f7e04a458c033bb919111b10b3ec3c66c..a8cd8fe6e8037ea75d0280018f0808d1
                  guard let self else {
                      return
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
-index 83cf8fda967fea2e64dee609393222f0de26c953..2ff1953e90821c337de2d86574d860709c07e508 100644
+index 83cf8fda967fea2e64dee609393222f0de26c953..04ba127cf6c40452c7c76a7179da445409209e65 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
 @@ -6,6 +6,8 @@ import TelegramCore
@@ -38236,7 +38339,7 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..2ff1953e90821c337de2d86574d86070
          case let .switchAccount(id):
              #if DEBUG
              if settingsV2DebugFakeRows && id == self.context.account.id {
-@@ -42,33 +54,29 @@ extension SettingsScreen {
+@@ -42,33 +54,32 @@ extension SettingsScreen {
  
      /// Today's: stops the accounts' updates (the tab is about to be rebuilt for the other account) and switches.
      func switchToAccount(id: AccountRecordId) {
@@ -38271,7 +38374,10 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..2ff1953e90821c337de2d86574d86070
 -        let accountContext = self.context.sharedContext.makeTempAccountContext(account: selectedAccount)
 -        let chatListController = accountContext.sharedContext.makeChatListController(context: accountContext, location: .chatList(groupId: EngineChatList.Group(.root)), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
 -        let items = settingsAccountMenuItems(context: accountContext, logout: { [weak self] in
-+        if let menu = XGramAccountPreview.make(accounts: accounts, id: id, sourceView: sourceView, gesture: gesture, select: { [weak self] in
++        if let menu = XGramAccountPreview.make(accounts: accounts, id: id, sourceView: sourceView, gesture: gesture, activate: { [weak self] in
++            guard let self, self.pageView?.component?.data?.globalSettings?.accountsAndPeers.contains(where: { $0.0.account.id == id }) == true else { return }
++            self.switchToAccount(id: id)
++        }, select: { [weak self] in
 +            self?.pageView?.beginAccountSelection(id: id)
 +        }, logout: { [weak self] in
              self?.logoutAccount(id: id)
@@ -38284,7 +38390,7 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..2ff1953e90821c337de2d86574d86070
      }
  
      /// Today's confirmation (its text from `logoutConfirmationText`), then the log out.
-@@ -226,28 +234,6 @@ extension SettingsScreen {
+@@ -226,28 +237,6 @@ extension SettingsScreen {
      }
  }
  
