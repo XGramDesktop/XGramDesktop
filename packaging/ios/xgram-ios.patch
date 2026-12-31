@@ -9634,6 +9634,130 @@ index 0000000000000000000000000000000000000000..943b1dcf68583c40c27cb5e308685e75
 +        self.assertIn("withExtendedLifetime(file)", body)
 +        self.assertIn("changeCount == pasteboardChange", body)
 +        self.assertIn("setItemProviders", body)
+diff --git a/build-system/xgram/test_archive_lifetime.py b/build-system/xgram/test_archive_lifetime.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..c8f317c2812d30bedc8a9d61cdcd19a7a3a1295c
+--- /dev/null
++++ b/build-system/xgram/test_archive_lifetime.py
+@@ -0,0 +1,118 @@
++"""Offline guards for archive batches, partial reads and hidden screens. No user data."""
++from pathlib import Path
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++SETTINGS = MODULES / "SettingsUI/Sources"
++CORE = MODULES / "TelegramCore/Sources/Settings"
++ARCHIVE = (CORE / "XGramMessageArchive.swift").read_text(encoding="utf-8")
++JOURNAL = (CORE / "XGramJournalStore.swift").read_text(encoding="utf-8")
++LOG_UI = (SETTINGS / "XGramJournalController.swift").read_text(encoding="utf-8")
++MEDIA = (SETTINGS / "XGramArchiveMediaView.swift").read_text(encoding="utf-8")
++
++
++class ArchiveLifetime(unittest.TestCase):
++    def test_partial_delete_must_account_for_unreadable_rows_inside_an_open_slot(self):
++        body = ARCHIVE.split("func removeXGramArchiveSelection(", 1)[1].split(
++            "func removeXGramMessageArchive(", 1)[0]
++        self.assertIn("if part.rows.unreadableCount > 0 { inaccessible = true }", body)
++        self.assertLess(body.index("if part.rows.unreadableCount"), body.index("guard kept.count"))
++        self.assertLess(body.index("guard !inaccessible || pending.isEmpty"), body.index("for change in changes"))
++
++    def test_write_only_warning_is_not_a_read_failure_after_last_delete(self):
++        reader = ARCHIVE.split("private func xgramReadArchiveView(", 1)[1].split(
++            "private func removeXGramArchivePart(", 1)[0]
++        self.assertIn("entries: entries.isEmpty && incomplete ? nil : entries", reader)
++        self.assertIn("issue: issue, hasUnreadableEntries: incomplete", reader)
++
++    def test_thumbnails_share_one_decode_per_postbox_and_snapshot(self):
++        self.assertIn("private final class XGramArchiveSources", ARCHIVE)
++        body = ARCHIVE.split("private final class XGramArchiveSources", 1)[1].split(
++            "func loadXGramArchivedAttachment(", 1)[0]
++        self.assertIn("ObjectIdentifier(postbox)", body)
++        self.assertIn("self.pending.removeValue(forKey:", body)
++        self.assertEqual(body.count("postbox.transaction"), 1)
++        self.assertEqual(body.count("try? XGramArchivePart("), 1)
++        self.assertLess(body.index("for (slot, record)"), body.index("try? XGramArchivePart("))
++        self.assertLess(body.index("try? XGramArchivePart("), body.index("for entry in part.rows.entries"))
++        self.assertIn("unresolved.remove(entry.id)", body)
++        self.assertIn("request.expected == nil || request.expected == source?.attachment", body)
++
++    def test_cancelled_source_no_longer_owns_the_screen_or_needs_decryption(self):
++        self.assertIn("private final class XGramArchiveSources", ARCHIVE)
++        body = ARCHIVE.split("private final class XGramArchiveSources", 1)[1].split(
++            "func loadXGramArchivedAttachment(", 1)[0]
++        self.assertIn("ActionDisposable { _ = completion.swap(nil) }", body)
++        self.assertIn("request.completion.swap(nil)", body)
++        self.assertIn("guard requests.contains(where:", body)
++        self.assertLess(body.index("deliverOn(xgramArchiveExportQueue)"), body.index("try? XGramArchivePart("))
++        self.assertLess(body.index("unresolved.contains("), body.index("try? XGramArchivePart("))
++        self.assertIn("autoreleasepool", body)
++
++    def test_large_legacy_payloads_do_not_accumulate_in_a_batch(self):
++        body = ARCHIVE.split("private final class XGramArchiveSources", 1)[1].split(
++            "func loadXGramArchivedAttachment(", 1)[0]
++        self.assertIn("self.running.insert(key).inserted", body)
++        self.assertIn("let legacy = request.expected?.blobId == nil", body)
++        self.assertIn("if legacy && hasLegacy", body)
++        self.assertIn("self.pending[key, default: []].append(request)", body)
++        self.assertIn("self.running.remove(key)", body)
++        self.assertLess(body.index("complete(request.expected"), body.rindex("self.flush(postbox: postbox)"))
++
++    def test_detached_archive_stickers_release_the_temporary_file(self):
++        detached = MEDIA.split("if self.window == nil {", 1)[1].split("guard let file = self.message.attachment", 1)[0]
++        self.assertIn("self.sticker?.visibility = false", detached)
++        self.assertIn("self.sticker?.view.removeFromSuperview()", detached)
++        self.assertIn("self.sticker = nil", detached)
++        self.assertIn("self.stickerSource = nil", detached)
++        self.assertIn("self.symbol.isHidden = false", detached)
++
++    def test_memory_warning_releases_only_detached_images_and_observers(self):
++        detach = MEDIA.split("override func didMoveToWindow()", 1)[1]
++        self.assertIn("UIApplication.didReceiveMemoryWarningNotification", detach)
++        self.assertIn("guard let self, self.window == nil else", detach)
++        self.assertLess(detach.index("guard let self, self.window == nil else"), detach.index("self.image.image = nil"))
++        self.assertIn("self.symbol.isHidden = false", detach.split("self.image.image = nil", 1)[1])
++        self.assertEqual(MEDIA.count("NotificationCenter.default.removeObserver(memoryWarningObserver)"), 2)
++
++    def test_journal_read_does_not_clear_a_failed_write_or_trigger_another_read(self):
++        observe = JOURNAL.split("func xgramJournal(_ kind:", 1)[1].split("func xgramChangeJournal(", 1)[0]
++        self.assertNotIn("transaction.setPreferencesEntry(key: kind.issue, value: nil)", observe)
++        self.assertIn("self.transaction.setPreferencesEntry(key: self.kind.issue, value: nil)", JOURNAL)
++        error = LOG_UI.split("if view.failed", 1)[1].split("if person == nil", 1)[0]
++        self.assertIn("if view.unavailable", error)
++        self.assertIn("после следующей успешной записи", error)
++
++    def test_journal_drops_queued_reads_and_expiry_writes_on_disposal(self):
++        observe = JOURNAL.split("func xgramJournal(_ kind:", 1)[1].split("func xgramChangeJournal(", 1)[0]
++        self.assertIn("cancelled.swap(true)", observe)
++        transaction = observe.split("self.postbox.transaction", 1)[1]
++        self.assertLess(transaction.index("guard !cancelled.with"), transaction.index("try XGramJournalStore("))
++        self.assertIn("guard !cancelled.with", transaction.split("try store.view(", 1)[1].split("try store.commit()", 1)[0])
++        self.assertIn("operation.dispose()", observe)
++        self.assertIn("guard let controller, controller.viewIfLoaded?.window != nil", LOG_UI)
++
++    def test_source_callbacks_do_not_hold_the_complete_snapshot_during_export(self):
++        resolution = ARCHIVE.split("let _ = snapshot.startStandalone(next:", 1)[1].split(
++            "func loadXGramArchivedAttachment(", 1)[0]
++        self.assertIn("xgramArchiveExportQueue.justDispatch { [sources] in", resolution)
++        delivery = resolution.split("xgramArchiveExportQueue.justDispatch { [sources] in", 1)[1]
++        self.assertNotIn("snapshot.", delivery)
++        self.assertIn("request.completion.swap(nil)", delivery)
++
++    def test_late_delete_failure_unlocks_the_page_but_cannot_present_from_a_closed_owner(self):
++        ui = (SETTINGS / "XGramMessageArchiveController.swift").read_text(encoding="utf-8")
++        callback = ui.split("startStandalone(next: { [weak owner] success in", 1)[1].split(
++            "// On success", 1)[0]
++        self.assertIn("guard let owner, owner.viewIfLoaded?.window != nil else { return }", callback)
++        self.assertLess(callback.index("cancelled?()"), callback.index("guard let owner"))
++        self.assertLess(callback.index("guard let owner"), callback.index("owner.present("))
++
++    def test_hidden_journal_does_not_replay_stale_rows_on_a_theme_change(self):
++        flow = LOG_UI.split("let activity =", 1)[1].split("let controller = ItemListController", 1)[0]
++        self.assertIn("let signal = activity", flow)
++        self.assertLess(flow.index("guard active else"), flow.index("return combineLatest("))
++        active = flow.split("guard active else", 1)[1].split("|> map { presentation, view", 1)[0]
++        self.assertIn("context.sharedContext.presentationData, journal", active)
++        self.assertIn("|> deliverOnMainQueue", active)
 diff --git a/build-system/xgram/test_archive_media.py b/build-system/xgram/test_archive_media.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..dcc4fc1891b338c03bd432999be971fec852518b
@@ -23859,10 +23983,10 @@ index 0000000000000000000000000000000000000000..39c5a90d51c60cb6041081704cfc98db
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramArchiveMediaView.swift b/submodules/SettingsUI/Sources/XGramArchiveMediaView.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..bc848234024380d1701fb2b017962cfc7fe402c1
+index 0000000000000000000000000000000000000000..aff7151f7451ef3d3d2d150d32b7886db12a6e7f
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramArchiveMediaView.swift
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,143 @@
 +import AccountContext
 +import AnimatedStickerNode
 +import AsyncDisplayKit
@@ -23879,6 +24003,7 @@ index 0000000000000000000000000000000000000000..bc848234024380d1701fb2b017962cfc
 +    private let viewerRequest = MetaDisposable()
 +    private var sticker: DefaultAnimatedStickerNodeImpl?
 +    private var stickerSource: XGramArchiveStickerSource?
++    private var memoryWarningObserver: NSObjectProtocol?
 +    private let compact: Bool
 +    private let context: AccountContext
 +    private let message: XGramArchivedMessage
@@ -23915,16 +24040,37 @@ index 0000000000000000000000000000000000000000..bc848234024380d1701fb2b017962cfc
 +    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 +
 +    deinit {
++        if let memoryWarningObserver { NotificationCenter.default.removeObserver(memoryWarningObserver) }
 +        self.request.dispose()
 +        self.viewerRequest.dispose()
 +    }
 +
 +    override func didMoveToWindow() {
 +        super.didMoveToWindow()
++        if let memoryWarningObserver {
++            NotificationCenter.default.removeObserver(memoryWarningObserver)
++            self.memoryWarningObserver = nil
++        }
 +        if self.window == nil {
 +            self.request.set(nil)
 +            self.viewerRequest.set(nil)
++            // Preserve quick back-navigation until iOS needs the bitmap memory.
++            if self.image.image != nil {
++                self.memoryWarningObserver = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
++                    guard let self, self.window == nil else { return }
++                    self.image.image = nil
++                    self.symbol.isHidden = false
++                }
++            }
 +            self.sticker?.visibility = false
++            // A reusable or covered cell can remain allocated. Stop owning
++            // the decoder and its temporary file as soon as it leaves the window.
++            if self.sticker != nil {
++                self.sticker?.view.removeFromSuperview()
++                self.sticker = nil
++                self.stickerSource = nil
++                self.symbol.isHidden = false
++            }
 +            return
 +        }
 +        guard let file = self.message.attachment, file.byteCount > 0,
@@ -25192,10 +25338,10 @@ index 0000000000000000000000000000000000000000..8374cc90682d01543623d6090fbc22a3
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramJournalController.swift b/submodules/SettingsUI/Sources/XGramJournalController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c16b229ac4c6af87e961e2b8ffef9d1e3a195674
+index 0000000000000000000000000000000000000000..e862f960314ac3f55d990a1bf9596f8401f649a5
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramJournalController.swift
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,257 @@
 +import AccountContext
 +import AlertUI
 +import Display
@@ -25341,10 +25487,11 @@ index 0000000000000000000000000000000000000000..c16b229ac4c6af87e961e2b8ffef9d1e
 +    |> map { visible, foreground in visible && foreground }
 +    |> distinctUntilChanged
 +    let sortQueue = Queue(name: "XGram.JournalNames", qos: .userInitiated)
-+    let journal = activity
-+    |> mapToSignal { active -> Signal<XGramJournalView, NoError> in
++    let signal = activity
++    |> deliverOnMainQueue
++    |> mapToSignal { active -> Signal<(PresentationData, XGramJournalView), NoError> in
 +        guard active else { return .never() }
-+        return window.get() |> mapToSignal { start in
++        let journal = window.get() |> mapToSignal { start in
 +            return context.account.xgramJournal(kind, peer: person?.0, limit: limit, offset: start)
 +            |> mapToThrottled { snapshot -> Signal<XGramJournalView, NoError> in
 +                guard snapshot.people.count > 1 else { return .single(snapshot) }
@@ -25360,9 +25507,11 @@ index 0000000000000000000000000000000000000000..c16b229ac4c6af87e961e2b8ffef9d1e
 +                |> runOn(sortQueue)
 +            }
 +        }
++        // Drop the combined snapshot too. A theme update must not replay
++        // stale contact rows while the journal is hidden or locked.
++        return combineLatest(context.sharedContext.presentationData, journal)
++        |> deliverOnMainQueue
 +    }
-+    let signal = combineLatest(context.sharedContext.presentationData, journal)
-+    |> deliverOnMainQueue
 +    |> map { presentation, view -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let ru = presentation.strings.baseLanguageCode.hasPrefix("ru")
 +        let data = ItemListPresentationData(presentation)
@@ -25379,8 +25528,12 @@ index 0000000000000000000000000000000000000000..c16b229ac4c6af87e961e2b8ffef9d1e
 +            row(0, "scope", ru ? "Только для этого аккаунта на этом устройстве. После выключения записи сохранятся до конца выбранного срока." : "Only for this account on this device. Turning this off keeps past entries until they expire.")
 +        }
 +        if view.failed {
-+            row(0, "error", ru ? "Не удалось прочитать или сохранить часть записей. Разблокируйте устройство и повторите." : "Some entries could not be read or saved. Unlock your device and try again.")
-+            row(0, "retry", ru ? "Повторить" : "Retry", .retry)
++            if view.unavailable {
++                row(0, "error", ru ? "Не удалось прочитать журнал. Разблокируйте устройство и повторите." : "Could not read the journal. Unlock the device and try again.")
++                row(0, "retry", ru ? "Повторить" : "Retry", .retry)
++            } else {
++                row(0, "error", ru ? "Не все события удалось сохранить. Предупреждение исчезнет после следующей успешной записи." : "Some events could not be saved. This warning will clear after the next successful write.")
++            }
 +        }
 +        if person == nil {
 +            if kind == .reads {
@@ -25440,15 +25593,18 @@ index 0000000000000000000000000000000000000000..c16b229ac4c6af87e961e2b8ffef9d1e
 +    controller.didDisappear = { _ in visibility.set(false) }
 +    controller.didAppear = { _ in visibility.set(true) }
 +    push = { [weak controller] in controller?.push($0) }
-+    present = { [weak controller] in controller?.present($0, in: .window(.root)) }
++    present = { [weak controller] sheet in
++        guard let controller, controller.viewIfLoaded?.window != nil else { return }
++        controller.present(sheet, in: .window(.root))
++    }
 +    return controller
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..30a17ff34e6ecfb150ea5c7543690e6a929a0b07
+index 0000000000000000000000000000000000000000..d82e5445926105bbdfd08de3cb3fb90a15c04361
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
-@@ -0,0 +1,485 @@
+@@ -0,0 +1,486 @@
 +import AccountContext
 +import AlertComponent
 +import AlertUI
@@ -25558,16 +25714,17 @@ index 0000000000000000000000000000000000000000..30a17ff34e6ecfb150ea5c7543690e6a
 +    let confirmation = textAlertController(context: context, title: title, text: body, actions: [
 +        TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {}),
 +        TextAlertAction(type: .destructiveAction, title: strings.Common_Delete, action: { [weak owner] in
-+            guard !submitted, owner?.window != nil else { return }
++            guard !submitted, owner?.window != nil, owner?.viewIfLoaded?.window != nil else { return }
 +            submitted = true
 +            let _ = (context.account.removeXGramArchivedMessages(ids: ids)
 +            |> deliverOnMainQueue).startStandalone(next: { [weak owner] success in
 +                if success {
 +                    committed?()
-+                    if closeDetail { owner?.dismiss() }
++                    if closeDetail, owner?.viewIfLoaded?.window != nil { owner?.dismiss() }
 +                } else {
 +                    cancelled?()
-+                    owner?.present(textAlertController(context: context, title: nil, text: ru ? "Не удалось изменить архив." : "Couldn't update the archive.", actions: [
++                    guard let owner, owner.viewIfLoaded?.window != nil else { return }
++                    owner.present(textAlertController(context: context, title: nil, text: ru ? "Не удалось изменить архив." : "Couldn't update the archive.", actions: [
 +                        TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})
 +                    ]), in: .window(.root))
 +                }
@@ -28775,10 +28932,10 @@ index 0000000000000000000000000000000000000000..7d93bc2b8cd9338c5c0d3fda1a4e4acb
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift b/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d95340aae7b3cd2acfc341491d07601fd15f1d6a
+index 0000000000000000000000000000000000000000..638531d013f9ce2a25d0ce832dabd7134e60d27f
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,356 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -29082,18 +29239,30 @@ index 0000000000000000000000000000000000000000..d95340aae7b3cd2acfc341491d07601f
 +    func xgramJournal(_ kind: XGramJournalKind, peer: EnginePeer.Id?, limit: Int, offset: Int = 0) -> Signal<XGramJournalView, NoError> {
 +        return self.postbox.preferencesView(keys: [kind.slot, kind.issue, kind.choice])
 +        |> mapToSignal { _ -> Signal<XGramJournalView, NoError> in
-+            return self.postbox.transaction { transaction in
-+                do {
-+                    let store = try XGramJournalStore(transaction: transaction, kind: kind)
-+                    try store.trim(now: Int64(Date().timeIntervalSince1970))
-+                    let view = try store.view(peer: peer, limit: limit, offset: offset)
-+                    try store.commit()
-+                    if view.failed {
-+                        transaction.setPreferencesEntry(key: kind.issue, value: nil)
++            return Signal { subscriber in
++                // Postbox transactions already in its queue run even after
++                // disposal. Skip stale key access, page reads and expiry work.
++                let cancelled = Atomic<Bool>(value: false)
++                let operation = self.postbox.transaction { transaction -> XGramJournalView? in
++                    guard !cancelled.with({ $0 }) else { return nil }
++                    do {
++                        let store = try XGramJournalStore(transaction: transaction, kind: kind)
++                        try store.trim(now: Int64(Date().timeIntervalSince1970))
++                        guard !cancelled.with({ $0 }) else { return nil }
++                        let view = try store.view(peer: peer, limit: limit, offset: offset)
++                        guard !cancelled.with({ $0 }) else { return nil }
++                        try store.commit()
++                        // Only a successful write can clear a storage error.
++                        return view
++                    } catch {
++                        return XGramJournalView(enabled: kind.enabled(in: transaction), failed: true, unavailable: true)
 +                    }
-+                    return view
-+                } catch {
-+                    return XGramJournalView(enabled: kind.enabled(in: transaction), failed: true, unavailable: true)
++                }.start(next: { view in
++                    if let view { subscriber.putNext(view) }
++                }, completed: subscriber.putCompletion)
++                return ActionDisposable {
++                    _ = cancelled.swap(true)
++                    operation.dispose()
 +                }
 +            }
 +        }
@@ -29319,10 +29488,10 @@ index 0000000000000000000000000000000000000000..bca4db9113d78fa168cfc820b7100af7
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..ece37adaa85da9f5a336e52fcc686540562720a5
+index 0000000000000000000000000000000000000000..2f6d22b498babc0e2bdf9efe381e141574736712
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
-@@ -0,0 +1,1212 @@
+@@ -0,0 +1,1320 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -30253,7 +30422,7 @@ index 0000000000000000000000000000000000000000..ece37adaa85da9f5a336e52fcc686540
 +            issue = .writeKeychain(code)
 +        }
 +    }
-+    return XGramMessageArchiveView(settings: settings, entries: entries.isEmpty && issue != nil ? nil : entries, issue: issue, hasUnreadableEntries: incomplete)
++    return XGramMessageArchiveView(settings: settings, entries: entries.isEmpty && incomplete ? nil : entries, issue: issue, hasUnreadableEntries: incomplete)
 +}
 +
 +private func removeXGramArchivePart(_ slot: ValueBoxKey, payload: XGramArchivePayload?, mediaPath: String, transaction: Transaction) {
@@ -30285,6 +30454,9 @@ index 0000000000000000000000000000000000000000..ece37adaa85da9f5a336e52fcc686540
 +                inaccessible = true
 +                continue
 +            }
++            // A readable slot may also contain opaque rows. Their ids cannot
++            // be proved absent until each requested id has been accounted for.
++            if part.rows.unreadableCount > 0 { inaccessible = true }
 +            let previous = part.rows.entries
 +            let kept = previous.filter { !ids.contains($0.id) }
 +            guard kept.count != previous.count else { continue }
@@ -30345,16 +30517,121 @@ index 0000000000000000000000000000000000000000..ece37adaa85da9f5a336e52fcc686540
 +    }
 +}
 +
-+private func xgramArchiveSource(postbox: Postbox, id: UUID, expected: XGramArchivedMessage.Attachment? = nil) -> Signal<XGramArchiveSource?, NoError> {
-+    return postbox.transaction { transaction -> XGramArchiveSource? in
-+        guard let part = XGramArchivePart.containing(id, transaction: transaction),
-+              let attachment = part.rows.entries.first(where: { $0.id == id })?.attachment,
-+              attachment.byteCount > 0, expected == nil || expected == attachment else { return nil }
-+        let legacy = attachment.blobId == nil ? transaction.getPreferencesEntry(key: xgramArchiveAttachmentKey(id.uuidString))?.data : nil
-+        let directory = XGramArchiveBlob.directory(mediaPath: postbox.mediaBox.basePath, keyId: part.keyId)
-+        return XGramArchiveSource(key: part.key, id: id, directory: directory, attachment: attachment, legacy: legacy)
++// Rows for several visible thumbnails often share one encrypted slot.
++// Batch only pending requests for the same Postbox. Do not retain decoded
++// messages, keys or source files between snapshots.
++private final class XGramArchiveSources {
++    static let shared = XGramArchiveSources()
++
++    private struct Request {
++        let id: UUID
++        let expected: XGramArchivedMessage.Attachment?
++        let completion: Atomic<((XGramArchiveSource?) -> Void)?>
++
++        var active: Bool { self.completion.with { $0 != nil } }
 +    }
-+    |> deliverOn(xgramArchiveExportQueue)
++
++    private struct Snapshot {
++        var records: [(ValueBoxKey, PreferencesEntry)] = []
++        var legacy: [UUID: Data] = [:]
++    }
++
++    // Only touched on xgramArchiveExportQueue.
++    private var pending: [ObjectIdentifier: [Request]] = [:]
++    private var running = Set<ObjectIdentifier>()
++
++    func source(postbox: Postbox, id: UUID, expected: XGramArchivedMessage.Attachment?) -> Signal<XGramArchiveSource?, NoError> {
++        return Signal { subscriber in
++            let completion = Atomic<((XGramArchiveSource?) -> Void)?>(value: { result in
++                subscriber.putNext(result)
++                subscriber.putCompletion()
++            })
++            let request = Request(id: id, expected: expected, completion: completion)
++            xgramArchiveExportQueue.justDispatch {
++                guard request.active else { return }
++                let key = ObjectIdentifier(postbox)
++                self.pending[key, default: []].append(request)
++                if self.running.insert(key).inserted {
++                    xgramArchiveExportQueue.after(0.005) {
++                        self.flush(postbox: postbox)
++                    }
++                }
++            }
++            return ActionDisposable { _ = completion.swap(nil) }
++        }
++    }
++
++    private func flush(postbox: Postbox) {
++        let key = ObjectIdentifier(postbox)
++        // A legacy entry stores its entire payload in Postbox. Do not retain
++        // a screenful of these files or queue overlapping snapshots per account.
++        var batch: [Request] = []
++        var hasLegacy = false
++        for request in self.pending.removeValue(forKey: key) ?? [] where request.active {
++            let legacy = request.expected?.blobId == nil
++            if legacy && hasLegacy {
++                self.pending[key, default: []].append(request)
++            } else {
++                hasLegacy = hasLegacy || legacy
++                batch.append(request)
++            }
++        }
++        guard !batch.isEmpty else {
++            self.running.remove(key)
++            return
++        }
++        let requests = batch
++        let mediaPath = postbox.mediaBox.basePath
++        let snapshot = postbox.transaction { transaction -> Snapshot in
++            var snapshot = Snapshot()
++            guard requests.contains(where: { $0.active }),
++                  let index = XGramArchiveIndex(transaction.getPreferencesEntry(key: xgramArchiveIndexKey)) else { return snapshot }
++            for slot in index.slots.reversed() {
++                guard requests.contains(where: { $0.active }) else { return Snapshot() }
++                if let record = transaction.getPreferencesEntry(key: slot) {
++                    snapshot.records.append((slot, record))
++                }
++            }
++            for request in requests where request.active && request.expected?.blobId == nil {
++                snapshot.legacy[request.id] = transaction.getPreferencesEntry(key: xgramArchiveAttachmentKey(request.id.uuidString))?.data
++            }
++            return snapshot
++        }
++        |> deliverOn(xgramArchiveExportQueue)
++
++        let _ = snapshot.startStandalone(next: { snapshot in
++            var unresolved = Set(requests.filter { $0.active }.map(\.id))
++            var sources: [UUID: XGramArchiveSource] = [:]
++            for (slot, record) in snapshot.records {
++                guard requests.contains(where: { $0.active && unresolved.contains($0.id) }) else { break }
++                autoreleasepool {
++                    guard let part = try? XGramArchivePart(slot: slot, record: record) else { return }
++                    let directory = XGramArchiveBlob.directory(mediaPath: mediaPath, keyId: part.keyId)
++                    for entry in part.rows.entries {
++                        guard unresolved.remove(entry.id) != nil,
++                              let attachment = entry.attachment, attachment.byteCount > 0 else { continue }
++                        let legacy = attachment.blobId == nil ? snapshot.legacy[entry.id] : nil
++                        sources[entry.id] = XGramArchiveSource(key: part.key, id: entry.id, directory: directory, attachment: attachment, legacy: legacy)
++                        if unresolved.isEmpty { break }
++                    }
++                }
++            }
++            // A subscriber may synchronously export a large attachment. Let
++            // this snapshot go before invoking any of those callbacks.
++            xgramArchiveExportQueue.justDispatch { [sources] in
++                for request in requests {
++                    guard let complete = request.completion.swap(nil) else { continue }
++                    let source = sources[request.id]
++                    complete(request.expected == nil || request.expected == source?.attachment ? source : nil)
++                }
++                self.flush(postbox: postbox)
++            }
++        })
++    }
++}
++
++private func xgramArchiveSource(postbox: Postbox, id: UUID, expected: XGramArchivedMessage.Attachment? = nil) -> Signal<XGramArchiveSource?, NoError> {
++    return XGramArchiveSources.shared.source(postbox: postbox, id: id, expected: expected)
 +}
 +
 +func loadXGramArchivedAttachment(postbox: Postbox, id: UUID) -> Signal<Data?, NoError> {
