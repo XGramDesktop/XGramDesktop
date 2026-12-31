@@ -10889,10 +10889,10 @@ index 0000000000000000000000000000000000000000..02213fe6b06405fcfcbc45e6b432ff87
 +        self.assertIn("B16.clip", content)
 diff --git a/build-system/xgram/test_lab_a18.py b/build-system/xgram/test_lab_a18.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ba97f2fb43f1e51f731f6f773005deba2699878d
+index 0000000000000000000000000000000000000000..80e0b18acffbe91f7587bc0df4a73b486a926a36
 --- /dev/null
 +++ b/build-system/xgram/test_lab_a18.py
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,47 @@
 +from pathlib import Path
 +import unittest
 +
@@ -10912,6 +10912,21 @@ index 0000000000000000000000000000000000000000..ba97f2fb43f1e51f731f6f773005deba
 +        self.assertIn("timer.timeout == viewOnceTimeout", content)
 +        content = (ROOT / "submodules/TelegramUI/Sources/Chat/ChatControllerOpenMessageContextMenu.swift").read_text(encoding='utf-8')
 +        self.assertIn("xgramConfirmedActions", content)
++
++    def test_confirmations_are_bound_to_the_visible_chat_and_sender(self):
++        chat = ROOT / 'submodules/TelegramUI/Sources/Chat'
++        commands = (chat / "XGramConfirmedActions.swift").read_text(encoding="utf-8")
++        for block, command in zip(commands.split(".destructiveAction")[1:], ["xgramConsumeOnce", "clearAuthorHistory"]):
++            before = block.split(command)[0]
++            self.assertIn("!confirmed", before)
++            self.assertIn("confirmed = true", before)
++            self.assertIn("self.viewIfLoaded?.window != nil", before)
++        media = (chat / "ChatControllerXGramMediaConfirmation.swift").read_text(encoding="utf-8")
++        self.assertNotIn("self.navigationController != nil ||", media)
++        self.assertGreaterEqual(media.count("currentSendAsPeerId == sender"), 2)
++        self.assertGreaterEqual(media.count("replyMessageSubject == reply"), 2)
++        read = (chat / "ChatControllerXGramReadThrough.swift").read_text(encoding="utf-8")
++        self.assertIn("guard !applied", read)
 +
 +    def test_only_confirmed_commands(self):
 +        actions = (ROOT / 'submodules/TelegramUI/Sources/Chat/XGramConfirmedActions.swift').read_text(encoding="utf-8")
@@ -40576,10 +40591,10 @@ index 0000000000000000000000000000000000000000..33e0bc2fa89b2d9e0f6ed32b5e062b30
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMediaConfirmation.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMediaConfirmation.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..14e688a12ddd6a4fb25ca8e70bbc963d0da137a8
+index 0000000000000000000000000000000000000000..c144cdd691889a2c83ae33f09fb0c887597b5e67
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramMediaConfirmation.swift
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,94 @@
 +import AccountContext
 +import AlertUI
 +import ChatPresentationInterfaceState
@@ -40629,13 +40644,14 @@ index 0000000000000000000000000000000000000000..14e688a12ddd6a4fb25ca8e70bbc963d
 +        let context = self.context
 +        let peer = self.chatLocation.peerId
 +        let thread = self.chatLocation.threadId
++        let sender = self.presentationInterfaceState.currentSendAsPeerId
 +        let reply = self.presentationInterfaceState.interfaceState.replyMessageSubject
 +        let price = self.presentationInterfaceState.sendPaidMessageStars
 +        let once = XGramMediaOnce { [weak self] in
 +            let _ = (context.sharedContext.activeAccountContexts
 +            |> take(1) |> deliverOnMainQueue).startStandalone(next: { [weak self] logins in
 +                guard let self, self.context === context, logins.accounts.contains(where: { $0.1 === context }),
-+                      self.navigationController != nil || self.viewIfLoaded?.window != nil,
++                      self.viewIfLoaded?.window != nil, self.presentationInterfaceState.currentSendAsPeerId == sender,
 +                      XGramPreferences.enabled(kind.option), self.xgramCanConfirmMedia(kind),
 +                      self.chatLocation.peerId == peer, self.chatLocation.threadId == thread,
 +                      self.presentationInterfaceState.interfaceState.replyMessageSubject == reply,
@@ -40658,11 +40674,16 @@ index 0000000000000000000000000000000000000000..14e688a12ddd6a4fb25ca8e70bbc963d
 +            guard let self else { return }
 +            let location = self.chatLocation
 +            let price = self.presentationInterfaceState.sendPaidMessageStars
++            let sender = self.presentationInterfaceState.currentSendAsPeerId
++            let reply = self.presentationInterfaceState.interfaceState.replyMessageSubject
 +            var consumed = false
 +            self.presentPaidMessageAlertIfNeeded(completion: { [weak self] postpone in
-+                guard let self, !consumed, self.chatLocation == location,
-+                      self.presentationInterfaceState.sendPaidMessageStars == price else { return }
++                guard let self, !consumed else { return }
 +                consumed = true
++                guard !self.context.isFrozen, self.chatLocation == location,
++                      self.presentationInterfaceState.currentSendAsPeerId == sender,
++                      self.presentationInterfaceState.interfaceState.replyMessageSubject == reply,
++                      self.presentationInterfaceState.sendPaidMessageStars == price else { return }
 +                completion(postpone)
 +            })
 +        }
@@ -41107,10 +41128,10 @@ index 0000000000000000000000000000000000000000..8099759f818b449ddc11a412df7f511a
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramReadThrough.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramReadThrough.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6edfe06aff3980f2beb0605fb23318019d574b40
+index 0000000000000000000000000000000000000000..39383bd24a4753a86020d4a85755408460d06f36
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramReadThrough.swift
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,55 @@
 +import AccountContext
 +import AlertUI
 +import AppBundle
@@ -41146,12 +41167,22 @@ index 0000000000000000000000000000000000000000..6edfe06aff3980f2beb0605fb2331801
 +                : "People in this chat may see a read receipt through this message. This cannot be undone."
 +            var sent = false
 +            let confirm = TextAlertAction(type: .destructiveAction, title: self.xgramMessageActionsUseRussian ? "Прочитать" : "Mark as Read", action: { [weak self] in
-+                guard !sent, let self, case .peer = self.chatLocation, self.chatLocation.peerId == id.peerId else { return }
++                guard !sent, let self, !self.context.isFrozen, self.viewIfLoaded?.window != nil,
++                      case .peer = self.chatLocation, self.chatLocation.peerId == id.peerId else { return }
 +                sent = true
-+                let _ = self.context.account.xgramReadThrough(id).startStandalone()
++                let _ = (self.context.account.xgramReadThrough(id)
++                |> deliverOnMainQueue).startStandalone(next: { [weak self] applied in
++                    guard !applied, let self, self.viewIfLoaded?.window != nil, self.chatLocation.peerId == id.peerId else { return }
++                    let message = self.xgramMessageActionsUseRussian
++                        ? "Не удалось отметить сообщения прочитанными. Проверьте, доступно ли сообщение и включён ли режим призрака."
++                        : "Could not mark messages as read. Check that the message is available and Ghost Mode is enabled."
++                    self.present(textAlertController(context: self.context, title: nil, text: message, actions: [
++                        TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})
++                    ]), in: .window(.root))
++                })
 +            })
 +            self.present(textAlertController(context: self.context, title: title, text: notice, actions: [
-+                TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {}), confirm
++                TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: { sent = true }), confirm
 +            ], actionLayout: .vertical), in: .window(.root))
 +        }))
 +    }
@@ -42899,10 +42930,10 @@ index 0000000000000000000000000000000000000000..b9cefbc1b3ac4874f6bc07ca502c387e
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramConfirmedActions.swift b/submodules/TelegramUI/Sources/Chat/XGramConfirmedActions.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..40882848b2706304d4c328569e122f448bf52aaa
+index 0000000000000000000000000000000000000000..541cbad8ca60d5b75cbff864ae2e16e0b4149924
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramConfirmedActions.swift
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,70 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -42929,10 +42960,13 @@ index 0000000000000000000000000000000000000000..40882848b2706304d4c328569e122f44
 +            return [.action(ContextMenuActionItem(text: title, textColor: .destructive, icon: { _ in nil }, action: { [weak self] menu, _ in
 +                menu?.dismiss(completion: { [weak self] in
 +                    guard let self else { return }
++                    var confirmed = false
 +                    self.present(textAlertController(context: self.context, title: title, text: ru ? "Отправитель получит подтверждение просмотра. Вы можете навсегда потерять доступ к этому медиа, даже если его не открывали." : "The sender will receive a view receipt. You may permanently lose access to this media without opening it.", actions: [
-+                        TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_Cancel, action: {}),
++                        TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_Cancel, action: { confirmed = true }),
 +                        TextAlertAction(type: .destructiveAction, title: title, action: { [weak self] in
-+                            guard let self, XGramPreferences.enabled("A26"), self.context.account.id == account.id, self.context.account.peerId == ownId, self.chatLocation.peerId == peerId else { return }
++                            guard let self, !confirmed, !self.context.isFrozen, self.viewIfLoaded?.window != nil,
++                                  XGramPreferences.enabled("A26"), self.context.account.id == account.id, self.context.account.peerId == ownId, self.chatLocation.peerId == peerId else { return }
++                            confirmed = true
 +                            let _ = xgramConsumeOnce(account: account, message: message).startStandalone()
 +                        })
 +                    ], actionLayout: .vertical), in: .window(.root))
@@ -42952,9 +42986,10 @@ index 0000000000000000000000000000000000000000..40882848b2706304d4c328569e122f44
 +                    let summary = ru ? "Удалить для всех сообщения аккаунта «\(me.compactDisplayTitle)» во всей группе «\(group.title)», включая все темы? Отменить это действие нельзя." : "Delete messages by \(me.compactDisplayTitle) for everyone in \(group.title), across all topics? This cannot be undone."
 +                    var confirmed = false
 +                    self.present(textAlertController(context: self.context, title: title, text: summary, actions: [
-+                        TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_Cancel, action: {}),
++                        TextAlertAction(type: .defaultAction, title: self.presentationData.strings.Common_Cancel, action: { confirmed = true }),
 +                        TextAlertAction(type: .destructiveAction, title: ru ? "Удалить для всех" : "Delete for everyone", action: { [weak self] in
-+                            guard let self, !confirmed, XGramPreferences.enabled("A18"), self.context.account.id == account.id, self.context.account.peerId == ownId, self.chatLocation.peerId == peerId else { return }
++                            guard let self, !confirmed, !self.context.isFrozen, self.viewIfLoaded?.window != nil,
++                                  XGramPreferences.enabled("A18"), self.context.account.id == account.id, self.context.account.peerId == ownId, self.chatLocation.peerId == peerId else { return }
 +                            confirmed = true
 +                            var success = false
 +                            let _ = (self.context.engine.messages.clearAuthorHistory(peerId: peerId, memberId: ownId)
