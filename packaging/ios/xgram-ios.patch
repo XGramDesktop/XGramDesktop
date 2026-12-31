@@ -13917,6 +13917,90 @@ index 0000000000000000000000000000000000000000..a98599e496b593ab738fa2a0fff22edc
 +                "submodules/Display/Source/ItemRangeSelection.swift", main, "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
+diff --git a/build-system/xgram/test_settings_lifecycle.py b/build-system/xgram/test_settings_lifecycle.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d33fb49ec66498c69343281680713bd1a5e57813
+--- /dev/null
++++ b/build-system/xgram/test_settings_lifecycle.py
+@@ -0,0 +1,78 @@
++"""Offline checks for settings state subscriptions, filtering and navigation."""
++from pathlib import Path
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++PAGE = (MODULES / "SettingsUI/Sources/XGramSettingsController.swift").read_text(encoding="utf-8")
++CHAT = (MODULES / "ChatListUI/Sources/XGramChatFilterController.swift").read_text(encoding="utf-8")
++APPEARANCE = (MODULES / "SettingsUI/Sources/XGramAppearanceSettingsController.swift").read_text(encoding="utf-8")
++
++
++class SettingsLifecycle(unittest.TestCase):
++    def test_account_observers_are_limited_to_search_and_their_own_pages(self):
++        state = PAGE.split("private func xgramSettingsPage(", 1)[1].split("let strings = presentation.strings", 1)[0]
++        self.assertIn("ValuePromise<Bool>(section != nil)", state)
++        self.assertIn("active && (section == nil || section == 0)", state)
++        self.assertIn("active && (section == nil || section == 1)", state)
++        self.assertIn("section == 11", state)
++        self.assertIn("mapToSignal", state)
++        self.assertIn("if needsDetails != showingDetails", PAGE)
++
++    def test_inactive_sections_do_not_read_unrelated_values(self):
++        page = PAGE.split("private func xgramSettingsPage(", 1)[1]
++        self.assertIn("searching || section == page", page)
++        # If a section reads a preference before the condition, it still pays
++        # the cost even when the resulting row is thrown away.
++        for section, read in [
++            (0, "XGramSendPreferences.quietMode("), (1, "XGramSpyOption.allCases"),
++            (2, "XGramAppearancePreferences.localPremium"), (3, "XGramCryptoPreferences.coin.name"),
++            (4, "XGramMessageFilterPreferences.isEnabled("), (5, "XGramAppearancePreferences.hideStoryStrip"),
++            (6, "XGramAppearancePreferences.hideChatFolderBadges"),
++        ]:
++            with self.subTest(section=section):
++                self.assertIn(f"if includes({section})", page)
++                self.assertIn(read, page.split(f"if includes({section})", 1)[1].split("if includes(", 1)[0])
++
++    def test_hidden_search_parent_stops_observing_the_childs_changes(self):
++        page = PAGE.split("private func xgramSettingsPage(", 1)[1].split("private struct XGramToolRow", 1)[0]
++        self.assertIn("return visible ? state : .never()", page)
++        disappear, appear = page.split("controller.didDisappear =", 1)[1].split("controller.didAppear =", 1)
++        for token in ("pendingSearch?.cancel()", "peerResolution.set(nil)", "visibility.set(false)"):
++            self.assertIn(token, disappear)
++        self.assertLess(appear.index("refresh()"), appear.index("visibility.set(true)"))
++
++    def test_live_music_toggle_does_not_trigger_a_second_manual_reload(self):
++        flag = PAGE.split("case let .flag(key):", 1)[1].split("case .privacy:", 1)[0]
++        self.assertIn("XGramPreferences.set(key, value)", flag)
++        self.assertIn("if key != lyricsKey", flag)
++
++    def test_font_discovery_is_deferred_and_not_repeated_for_unrelated_toggles(self):
++        # Font enumerates the installed faces when this list is first requested.
++        self.assertIn("private func xgramMonospaceFamilies()", APPEARANCE)
++        helper, picker = APPEARANCE.split("private func xgramMonospaceFontPicker(", 1)
++        self.assertLess(helper.index("deferred"), helper.index("Font.xgramAvailableMonospaceFamilies"))
++        self.assertIn("runOn(Queue.concurrentDefaultQueue())", helper)
++        self.assertNotIn("Font.xgramAvailableMonospaceFamilies", picker)
++        self.assertIn("fontFamily.get()\n    |> mapToSignal", picker)
++        self.assertIn("guard let family else { return .single(nil) }", picker)
++        self.assertGreaterEqual(picker.count("deliverOnMainQueue"), 2)
++
++    def test_filter_save_does_not_undo_an_explicit_off_switch(self):
++        self.assertIn("enabledChanged = true", CHAT)
++        self.assertIn("!enabledChanged && previous.isEmpty", CHAT)
++        self.assertNotIn("setEnabled(!draft.isEmpty", CHAT)
++
++    def test_filter_save_skips_unchanged_rules_and_targets_its_own_screen(self):
++        save = CHAT.split("save = { [weak controller]", 1)[1]
++        self.assertIn("if draft != previous", save)
++        self.assertIn("if enabled != shouldEnable", save)
++        self.assertIn("controller.dismiss()", save)
++        self.assertNotIn("popViewController", save)
++        # Both Done on the keyboard and the save row can submit this form.
++        self.assertIn("!saved", save)
++        self.assertLess(save.index("try XGramMessageFilterPreferences.setPattern"), save.index("saved = true"))
++
++
++if __name__ == "__main__":
++    unittest.main()
 diff --git a/build-system/xgram/test_streamer_shield.py b/build-system/xgram/test_streamer_shield.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..8912e770e87a2e6bc680c833a78aef655ae6d35f
@@ -17432,10 +17516,10 @@ index 0000000000000000000000000000000000000000..23726f3d638bcd3c2da1e39b2bd8c944
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramChatFilterController.swift b/submodules/ChatListUI/Sources/XGramChatFilterController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6351f3dda36a5bbc12ff96a272a19d3bd642f3a0
+index 0000000000000000000000000000000000000000..5b076482bd43590107444af66c8955ed57b8d8f7
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramChatFilterController.swift
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,105 @@
 +import Foundation
 +import AccountContext
 +import Display
@@ -17483,9 +17567,12 @@ index 0000000000000000000000000000000000000000..6351f3dda36a5bbc12ff96a272a19d3b
 +    let change = ValuePromise<Int>(0)
 +    var revision = 0
 +    var draft = XGramMessageFilterPreferences.pattern(accountId: accountId, peerId: peerId)
++    var enabledChanged = false
++    var saved = false
 +    var save: (() -> Void)?
 +    let actions: (setEnabled: (Bool) -> Void, edit: (String) -> Void, save: () -> Void) = (
 +        setEnabled: { (enabled: Bool) in
++            enabledChanged = true
 +            XGramMessageFilterPreferences.setEnabled(enabled, accountId: accountId, peerId: peerId)
 +            revision += 1
 +            change.set(revision)
@@ -17498,7 +17585,7 @@ index 0000000000000000000000000000000000000000..6351f3dda36a5bbc12ff96a272a19d3b
 +    |> map { presentation, _ -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let data = ItemListPresentationData(presentation)
 +        let strings = presentation.strings
-+        let russian = strings.baseLanguageCode == "ru"
++        let russian = strings.baseLanguageCode.hasPrefix("ru")
 +        let enabled = XGramMessageFilterPreferences.isEnabled(accountId: accountId, peerId: peerId)
 +        let entries = [
 +            XGramChatFilterEntry(stableId: 0, title: russian ? "Фильтровать этот чат" : "Filter this chat", enabled: enabled, pattern: ""),
@@ -17510,16 +17597,25 @@ index 0000000000000000000000000000000000000000..6351f3dda36a5bbc12ff96a272a19d3b
 +    }
 +    let controller = ItemListController(context: context, state: state)
 +    save = { [weak controller] in
++        guard let controller, !saved else { return }
 +        do {
-+            try XGramMessageFilterPreferences.setPattern(draft, accountId: accountId, peerId: peerId)
-+            XGramMessageFilterPreferences.setEnabled(!draft.isEmpty, accountId: accountId, peerId: peerId)
-+            if let navigationController = controller?.navigationController as? NavigationController {
-+                let _ = navigationController.popViewController(animated: true)
++            let previous = XGramMessageFilterPreferences.pattern(accountId: accountId, peerId: peerId)
++            let enabled = XGramMessageFilterPreferences.isEnabled(accountId: accountId, peerId: peerId)
++            // Activate a new rule once, then respect the user's switch. Each
++            // write invalidates the history cache of every open conversation.
++            let shouldEnable = !draft.isEmpty && (enabled || (!enabledChanged && previous.isEmpty))
++            if draft != previous {
++                try XGramMessageFilterPreferences.setPattern(draft, accountId: accountId, peerId: peerId)
 +            }
++            if enabled != shouldEnable {
++                XGramMessageFilterPreferences.setEnabled(shouldEnable, accountId: accountId, peerId: peerId)
++            }
++            saved = true
++            controller.dismiss()
 +        } catch {
 +            let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
-+            let russian = strings.baseLanguageCode == "ru"
-+            controller?.present(textAlertController(
++            let russian = strings.baseLanguageCode.hasPrefix("ru")
++            controller.present(textAlertController(
 +                context: context,
 +                title: nil,
 +                text: russian ? "Проверь регулярное выражение." : "Check the regular expression.",
@@ -22496,10 +22592,10 @@ index 0000000000000000000000000000000000000000..ebef4c44d20067619b5b211fb9ad4885
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramAppearanceSettingsController.swift b/submodules/SettingsUI/Sources/XGramAppearanceSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..474603cbaa2d55c15f7ffea8ae0176cd6664b842
+index 0000000000000000000000000000000000000000..39c5a90d51c60cb6041081704cfc98db27c97197
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramAppearanceSettingsController.swift
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,198 @@
 +import AccountContext
 +import Display
 +import Foundation
@@ -22629,15 +22725,20 @@ index 0000000000000000000000000000000000000000..474603cbaa2d55c15f7ffea8ae0176cd
 +    }
 +}
 +
++private func xgramMonospaceFamilies() -> Signal<[String], NoError> {
++    // The first access scans the installed fonts and checks every face.
++    return deferred { Signal<[String], NoError>.single(Font.xgramAvailableMonospaceFamilies) }
++    |> runOn(Queue.concurrentDefaultQueue())
++}
++
 +private func xgramMonospaceFontPicker(context: AccountContext, fontFamily: ValuePromise<String?>) -> ViewController {
-+    let families = Font.xgramAvailableMonospaceFamilies
 +    let select: (String?) -> Void = { family in
 +        Font.xgramMonospaceFamily = family
 +        fontFamily.set(family)
 +    }
-+    let signal = combineLatest(context.sharedContext.presentationData, fontFamily.get())
++    let signal = combineLatest(context.sharedContext.presentationData, fontFamily.get(), xgramMonospaceFamilies())
 +    |> deliverOnMainQueue
-+    |> map { presentationData, selected -> (ItemListControllerState, (ItemListNodeState, Any)) in
++    |> map { presentationData, selected, families -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let presentation = ItemListPresentationData(presentationData)
 +        let language = presentationData.strings.baseLanguageCode
 +        let russian = language == "ru" || language.hasPrefix("ru-")
@@ -22666,7 +22767,14 @@ index 0000000000000000000000000000000000000000..474603cbaa2d55c15f7ffea8ae0176cd
 +    }
 +    var openFontPicker: (() -> Void)?
 +    let arguments = XGramAppearanceArguments(update: update, openFontPicker: { openFontPicker?() })
-+    let signal = combineLatest(context.sharedContext.presentationData, preferences.get(), fontFamily.get())
++    let selectedFamily = fontFamily.get()
++    |> mapToSignal { family -> Signal<String?, NoError> in
++        guard let family else { return .single(nil) }
++        return xgramMonospaceFamilies() |> map { families -> String? in
++            return families.contains(family) ? family : "Menlo"
++        }
++    }
++    let signal = combineLatest(context.sharedContext.presentationData, preferences.get(), selectedFamily)
 +    |> deliverOnMainQueue
 +    |> map { presentationData, values, family -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let presentation = ItemListPresentationData(presentationData)
@@ -22675,7 +22783,7 @@ index 0000000000000000000000000000000000000000..474603cbaa2d55c15f7ffea8ae0176cd
 +        var entries: [XGramAppearanceEntry] = [.header(russian ? "Скрыть реакции" : "Hide Reactions")]
 +        entries.append(contentsOf: XGramAppearanceOption.allCases.map { .toggle($0, (focus == $0.rawValue ? "›  " : "") + $0.title(russian: russian), values[$0] ?? false) })
 +        entries.append(.reactionDetails(russian ? "Настройка скрывает реакции в сообщениях на этом устройстве. Ими можно пользоваться через меню сообщения." : "This hides reaction rows on this device. Reactions are still available in the message menu."))
-+        let fontLabel = family.map { Font.xgramAvailableMonospaceFamilies.contains($0) ? $0 : "Menlo" } ?? (russian ? "По умолчанию" : "Default")
++        let fontLabel = family ?? (russian ? "По умолчанию" : "Default")
 +        entries.append(.monospaceFont((focus == 8 ? "›  " : "") + (russian ? "Шрифт кода" : "Monospace Font"), fontLabel))
 +        let state = ItemListControllerState(presentationData: presentation, title: .text(russian ? "Оформление" : "Appearance"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
 +        return (state, (ItemListNodeState(presentationData: presentation, entries: entries.sorted(), style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled), arguments))
@@ -24885,10 +24993,10 @@ index 0000000000000000000000000000000000000000..2472d4b618b974a98b6ddafac0c9489f
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..447dfb6bffdb780a05f9b4f10c13800b0be80caf
+index 0000000000000000000000000000000000000000..5d8b84da9acc8fb08106112d16b9df018891e3e8
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,968 @@
+@@ -0,0 +1,1020 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -25216,7 +25324,7 @@ index 0000000000000000000000000000000000000000..447dfb6bffdb780a05f9b4f10c13800b
 +    var searchTargets: [Int32: Int32] = [:]
 +    let peerIdsKey = "XGram.showPeerIdsInProfiles"
 +    let accountId = context.account.id
-+    var filterDraft = XGramMessageFilterPreferences.pattern(accountId: accountId)
++    var filterDraft = section == 4 ? XGramMessageFilterPreferences.pattern(accountId: accountId) : ""
 +    var ghostExpanded = false
 +    let changes = ValuePromise<Int>(0)
 +    var revision = 0
@@ -25224,83 +25332,120 @@ index 0000000000000000000000000000000000000000..447dfb6bffdb780a05f9b4f10c13800b
 +    let dispatch: (XGramSettingsCommand, Bool?) -> Void = { command, value in
 +        perform?(command, value)
 +    }
-+    let state = combineLatest(
-+        context.sharedContext.presentationData,
-+        context.account.xgramGhostMode,
-+        context.account.xgramArchivePreferences,
-+        combineLatest(changes.get(), xgramPrivacyChanges()
-+            |> map { _ in XGramPreferences.enabled(XGramPreferences.lyricsKey(accountId.int64)) }
-+            |> distinctUntilChanged)
-+    )
++    // Keep observers across edits of the same search. Clearing the query releases
++    // them and the landing page can appear without waiting on either Postbox view.
++    var showingDetails = section != nil
++    let details = ValuePromise<Bool>(section != nil)
++    let accountDetails = details.get()
++    |> mapToSignal { active -> Signal<(XGramGhostModeSettings, XGramMessageArchiveSettings), NoError> in
++        let ghost: Signal<XGramGhostModeSettings, NoError> = active && (section == nil || section == 0)
++            ? context.account.xgramGhostMode : .single(XGramGhostModeSettings())
++        let archive: Signal<XGramMessageArchiveSettings, NoError> = active && (section == nil || section == 1)
++            ? context.account.xgramArchivePreferences : .single(XGramMessageArchiveSettings())
++        return combineLatest(ghost, archive)
++    }
++    let lyricsKey = XGramPreferences.lyricsKey(accountId.int64)
++    let musicChanges: Signal<Bool, NoError> = section == 11 ? (xgramPrivacyChanges()
++        |> map { _ in XGramPreferences.enabled(lyricsKey) }
++        |> distinctUntilChanged) : .single(false)
++    let state = combineLatest(context.sharedContext.presentationData, accountDetails, changes.get(), musicChanges)
 +    |> deliverOnMainQueue
-+    |> map { presentation, ghost, archive, _ -> (ItemListControllerState, (ItemListNodeState, Any)) in
++    |> map { presentation, options, _, _ -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let strings = presentation.strings
 +        let russian = strings.baseLanguageCode == "ru" || strings.baseLanguageCode.hasPrefix("ru-")
 +        let data = ItemListPresentationData(presentation)
-+        let ghostOptions = XGramPrivacyOption.ghostOptions.map { option in
-+            ItemListExpandableSwitchItem.SubItem(id: AnyHashable(option), title: option.labels(isRussian: russian).title, isSelected: ghost[keyPath: option.setting], isEnabled: true)
-+        }
-+        let ghostOptionsCount = ghostOptions.filter(\.isSelected).count
-+        let quietSend = XGramSendPreferences.quietMode(settings: ghost, accountId: accountId)
-+        var entries: [XGramSettingsEntry] = [
-+            XGramSettingsEntry(section: 0, stableId: 0, title: russian ? "Режим призрака" : "Ghost essentials", content: .header, command: nil),
-+            XGramSettingsEntry(section: 0, stableId: 1, title: (russian ? "Режим призрака" : "Ghost Mode") + "  \(ghostOptionsCount)/\(ghostOptions.count)", content: .ghostMode(enabled: ghost.isEnabled, expanded: ghostExpanded, options: ghostOptions), command: nil),
-+            XGramSettingsEntry(section: 0, stableId: 3, title: russian ? "Отправлять без звука" : "Send without Sound", content: .disclosure(label: xgramQuietSendLabel(quietSend, isRussian: russian)), command: .quietSends),
-+            XGramSettingsEntry(section: 0, stableId: 4, title: russian ? "Отправляет сообщения по умолчанию без звука." : "Sends outgoing messages without sound by default.", content: .explanation, command: nil),
-+            XGramSettingsEntry(section: 0, stableId: 5, title: russian ? "Использовать отложку" : "Use scheduled messages", content: .toggle(ghost.useScheduledMessages), command: .scheduleInGhostMode),
-+            XGramSettingsEntry(section: 0, stableId: 6, title: russian ? "В режиме призрака текст отправляется через 12 секунд, вложения — позже, в зависимости от размера. Время, выбранное вручную, сохраняется." : "In Ghost Mode, text is scheduled 12 seconds ahead. Attachments get extra time based on size. Manually scheduled times stay unchanged.", content: .explanation, command: nil),
-+            XGramSettingsEntry(section: 1, stableId: 10, title: russian ? "Режим шпиона" : "Spy essentials", content: .header, command: nil)
-+        ]
-+        entries.insert(XGramSettingsEntry(section: 0, stableId: 2, title: russian ? "Режим призрака и журналы" : "Ghost Mode and Journals", content: .disclosure(label: nil), command: .privacy), at: 2)
-+        for option in XGramSpyOption.allCases {
-+            if option == .downloads && (!archive.archiveDeleted || !archive.saveAttachments) { continue }
-+            entries.append(XGramSettingsEntry(section: 1, stableId: 11 + option.rawValue, title: option.title(russian: russian), content: .toggle(archive[keyPath: option.setting]), command: .spyOption(option)))
-+        }
-+        entries.append(XGramSettingsEntry(section: 1, stableId: 16, title: russian ? "Архив сообщений" : "Message archive", content: .disclosure(label: nil), command: .messageArchive))
-+        let archiveNote = russian
-+            ? "Если включено сохранение удалённых сообщений и вложений, одноразовые фото, видео, кружки и голосовые остаются в чате после просмотра. Архив хранится на этом устройстве до ручного удаления. Отключение сохранения не очищает архив."
-+            : "When saving deleted messages and attachments is on, view-once photos, videos, video messages and voice messages stay in the chat after opening. The archive stays on this device until you delete it. Turning off saving keeps existing records."
-+        entries.append(XGramSettingsEntry(section: 1, stableId: 17, title: archiveNote, content: .explanation, command: nil))
-+        entries.append(contentsOf: [
-+            XGramSettingsEntry(section: 2, stableId: 20, title: russian ? "Другое" : "Other", content: .header, command: nil),
-+            XGramSettingsEntry(section: 2, stableId: 21, title: russian ? "Отключить рекламу" : "Disable Ads", content: .toggle(XGramAppearancePreferences.hideSponsoredMessages), command: .hideSponsoredMessages),
-+            XGramSettingsEntry(section: 2, stableId: 22, title: "ХАБ", content: .toggle(XGramAppearancePreferences.showAccountHub), command: .showAccountHub),
-+            XGramSettingsEntry(section: 2, stableId: 23, title: russian ? "Локальный Telegram Premium" : "Local Telegram Premium", content: .toggle(XGramAppearancePreferences.localPremium), command: .localPremium),
-+            XGramSettingsEntry(section: 2, stableId: 24, title: russian ? "Звезда рядом с вашим именем видна только вам на этом устройстве. Подписка и лимиты Telegram не меняются." : "The star next to your name is visible only to you on this device. Your subscription and Telegram limits stay the same.", content: .explanation, command: nil),
-+            XGramSettingsEntry(section: 3, stableId: 30, title: russian ? "Криптовалюта" : "Cryptocurrency", content: .header, command: nil),
-+            XGramSettingsEntry(section: 3, stableId: 31, title: russian ? "Показывать курс криптовалюты" : "Show cryptocurrency quote", content: .toggle(XGramCryptoPreferences.enabled), command: .showQuotes),
-+            XGramSettingsEntry(section: 3, stableId: 32, title: russian ? "Криптовалюта" : "Cryptocurrency", content: .disclosure(label: XGramCryptoPreferences.coin.name), command: .chooseCoin),
-+            XGramSettingsEntry(section: 3, stableId: 33, title: russian ? "Оформление курса" : "Quote style", content: .disclosure(label: XGramCryptoPreferences.style.title(russian: russian)), command: .quoteStyle),
-+            XGramSettingsEntry(section: 3, stableId: 34, title: russian ? "Пока курс виден в чатах или Хабе, XGram раз в минуту запрашивает цену в USD у \(XGramCryptoPreferences.coin.quoteSourceName)." : "While the quote is visible in Chats or the Hub, XGram requests the USD price from \(XGramCryptoPreferences.coin.quoteSourceName) once a minute.", content: .explanation, command: nil),
-+            XGramSettingsEntry(section: 4, stableId: 40, title: russian ? "Фильтры сообщений" : "Message Filters", content: .header, command: nil),
-+            XGramSettingsEntry(section: 4, stableId: 41, title: russian ? "Включить фильтры" : "Enable Filters", content: .toggle(XGramMessageFilterPreferences.isEnabled(accountId: accountId)), command: .filtersEnabled),
-+            XGramSettingsEntry(section: 4, stableId: 42, title: russian ? "Выражение" : "Expression", content: .pattern(filterDraft), command: nil),
-+            XGramSettingsEntry(section: 4, stableId: 43, title: russian ? "Сохранить фильтр" : "Save Filter", content: .disclosure(label: nil), command: .saveFilter)
-+        ])
-+        entries.append(contentsOf: [
-+            XGramSettingsEntry(section: 5, stableId: 50, title: russian ? "Основные" : "General", content: .header, command: nil),
-+            XGramSettingsEntry(section: 5, stableId: 51, title: russian ? "Показывать ID диалога" : "Show Peer ID", content: .disclosure(label: !UserDefaults.standard.bool(forKey: peerIdsKey) ? (russian ? "Скрыт" : "Hidden") : (XGramPreferences.enabled("B12.bot") ? "Bot API" : "Telegram API")), command: .peerIds),
-+            XGramSettingsEntry(section: 5, stableId: 52, title: russian ? "Скрыть сторис" : "Disable Stories", content: .toggle(XGramAppearancePreferences.hideStoryStrip), command: .hideStories),
-+            XGramSettingsEntry(section: 5, stableId: 53, title: russian ? "Показывать секунды у сообщений" : "Show Message Seconds", content: .toggle(XGramAppearancePreferences.showMessageSeconds), command: .messageSeconds),
-+            XGramSettingsEntry(section: 5, stableId: 54, title: russian ? "Режим стримера" : "Streamer Mode", content: .toggle(XGramAppearancePreferences.streamerMode), command: .streamerMode),
-+            XGramSettingsEntry(section: 5, stableId: 55, title: russian ? "Отключить похожие каналы" : "Disable Similar Channels", content: .toggle(XGramAppearancePreferences.hideSimilarChannelSuggestions), command: .hideSimilarChannelSuggestions),
-+            XGramSettingsEntry(section: 5, stableId: 56, title: russian ? "Скрыть вкладку с похожими каналами" : "Hide Similar Channels Tab", content: .toggle(XGramAppearancePreferences.hideSimilarChannelsTab), command: .hideSimilarChannelsTab),
-+            XGramSettingsEntry(section: 5, stableId: 57, title: russian ? "Отключить приветственный стикер" : "Disable Greeting Sticker", content: .toggle(XGramAppearancePreferences.hideDefaultGreetingStickers), command: .hideDefaultGreetingStickers),
-+            XGramSettingsEntry(section: 6, stableId: 60, title: russian ? "Реакции, пузыри и шрифт" : "Reactions, bubbles and font", content: .disclosure(label: nil), command: .appearance),
-+            XGramSettingsEntry(section: 6, stableId: 61, title: russian ? "Скрыть счётчики уведомлений на папках" : "Hide Notification Counters", content: .toggle(XGramAppearancePreferences.hideChatFolderBadges), command: .hideChatFolderBadges),
-+            XGramSettingsEntry(section: 8, stableId: 80, title: russian ? "Ссылки" : "Links", content: .header, command: nil),
-+            XGramSettingsEntry(section: 8, stableId: 81, title: russian ? "Канал" : "Channel", content: .disclosure(label: "@tomatuvorsov"), command: .channel),
-+            XGramSettingsEntry(section: 8, stableId: 82, title: russian ? "Чаты" : "Chats", content: .disclosure(label: "@xgramtalk"), command: .chat),
-+            XGramSettingsEntry(section: 8, stableId: 83, title: russian ? "Документация" : "Documentation", content: .disclosure(label: "XGramDocs"), command: .documentation),
-+            XGramSettingsEntry(section: 9, stableId: 90, title: russian ? "Поддержка" : "Support", content: .header, command: nil),
-+            XGramSettingsEntry(section: 9, stableId: 91, title: "Boosty", content: .disclosure(label: nil), command: .boosty)
-+        ])
-+        entries.append(contentsOf: XGramDonationWallet.allCases.enumerated().map { index, wallet in
-+            return XGramSettingsEntry(section: 9, stableId: 92 + Int32(index), title: wallet.rawValue, content: .disclosure(label: wallet.network), command: .copyDonationWallet(wallet))
-+        })
++        let (ghost, archive) = options
 +        let pages = xgramSettingsPages(russian)
 +        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
 +        let searching = section == nil && !query.isEmpty
++        // The root only needs the category links. Search includes every page.
++        func includes(_ page: Int32) -> Bool { searching || section == page }
++        var entries: [XGramSettingsEntry] = []
++        if includes(0) {
++            let ghostOptions = XGramPrivacyOption.ghostOptions.map { option in
++                ItemListExpandableSwitchItem.SubItem(id: AnyHashable(option), title: option.labels(isRussian: russian).title, isSelected: ghost[keyPath: option.setting], isEnabled: true)
++            }
++            let ghostOptionsCount = ghostOptions.filter(\.isSelected).count
++            let quietSend = XGramSendPreferences.quietMode(settings: ghost, accountId: accountId)
++            entries.append(contentsOf: [
++                XGramSettingsEntry(section: 0, stableId: 0, title: russian ? "Режим призрака" : "Ghost essentials", content: .header, command: nil),
++                XGramSettingsEntry(section: 0, stableId: 1, title: (russian ? "Режим призрака" : "Ghost Mode") + "  \(ghostOptionsCount)/\(ghostOptions.count)", content: .ghostMode(enabled: ghost.isEnabled, expanded: ghostExpanded, options: ghostOptions), command: nil),
++                XGramSettingsEntry(section: 0, stableId: 2, title: russian ? "Режим призрака и журналы" : "Ghost Mode and Journals", content: .disclosure(label: nil), command: .privacy),
++                XGramSettingsEntry(section: 0, stableId: 3, title: russian ? "Отправлять без звука" : "Send without Sound", content: .disclosure(label: xgramQuietSendLabel(quietSend, isRussian: russian)), command: .quietSends),
++                XGramSettingsEntry(section: 0, stableId: 4, title: russian ? "Отправляет сообщения по умолчанию без звука." : "Sends outgoing messages without sound by default.", content: .explanation, command: nil),
++                XGramSettingsEntry(section: 0, stableId: 5, title: russian ? "Использовать отложку" : "Use scheduled messages", content: .toggle(ghost.useScheduledMessages), command: .scheduleInGhostMode),
++                XGramSettingsEntry(section: 0, stableId: 6, title: russian ? "В режиме призрака текст отправляется через 12 секунд, вложения — позже, в зависимости от размера. Время, выбранное вручную, сохраняется." : "In Ghost Mode, text is scheduled 12 seconds ahead. Attachments get extra time based on size. Manually scheduled times stay unchanged.", content: .explanation, command: nil)
++            ])
++        }
++        if includes(1) {
++            entries.append(XGramSettingsEntry(section: 1, stableId: 10, title: russian ? "Режим шпиона" : "Spy essentials", content: .header, command: nil))
++            for option in XGramSpyOption.allCases {
++                if option == .downloads && (!archive.archiveDeleted || !archive.saveAttachments) { continue }
++                entries.append(XGramSettingsEntry(section: 1, stableId: 11 + option.rawValue, title: option.title(russian: russian), content: .toggle(archive[keyPath: option.setting]), command: .spyOption(option)))
++            }
++            entries.append(XGramSettingsEntry(section: 1, stableId: 16, title: russian ? "Архив сообщений" : "Message archive", content: .disclosure(label: nil), command: .messageArchive))
++            let archiveNote = russian
++                ? "Если включено сохранение удалённых сообщений и вложений, одноразовые фото, видео, кружки и голосовые остаются в чате после просмотра. Архив хранится на этом устройстве до ручного удаления. Отключение сохранения не очищает архив."
++                : "When saving deleted messages and attachments is on, view-once photos, videos, video messages and voice messages stay in the chat after opening. The archive stays on this device until you delete it. Turning off saving keeps existing records."
++            entries.append(XGramSettingsEntry(section: 1, stableId: 17, title: archiveNote, content: .explanation, command: nil))
++        }
++        if includes(2) {
++            entries.append(contentsOf: [
++                XGramSettingsEntry(section: 2, stableId: 20, title: russian ? "Другое" : "Other", content: .header, command: nil),
++                XGramSettingsEntry(section: 2, stableId: 21, title: russian ? "Отключить рекламу" : "Disable Ads", content: .toggle(XGramAppearancePreferences.hideSponsoredMessages), command: .hideSponsoredMessages),
++                XGramSettingsEntry(section: 2, stableId: 22, title: "ХАБ", content: .toggle(XGramAppearancePreferences.showAccountHub), command: .showAccountHub),
++                XGramSettingsEntry(section: 2, stableId: 23, title: russian ? "Локальный Telegram Premium" : "Local Telegram Premium", content: .toggle(XGramAppearancePreferences.localPremium), command: .localPremium),
++                XGramSettingsEntry(section: 2, stableId: 24, title: russian ? "Звезда рядом с вашим именем видна только вам на этом устройстве. Подписка и лимиты Telegram не меняются." : "The star next to your name is visible only to you on this device. Your subscription and Telegram limits stay the same.", content: .explanation, command: nil)
++            ])
++        }
++        if includes(3) {
++            entries.append(contentsOf: [
++                XGramSettingsEntry(section: 3, stableId: 30, title: russian ? "Криптовалюта" : "Cryptocurrency", content: .header, command: nil),
++                XGramSettingsEntry(section: 3, stableId: 31, title: russian ? "Показывать курс криптовалюты" : "Show cryptocurrency quote", content: .toggle(XGramCryptoPreferences.enabled), command: .showQuotes),
++                XGramSettingsEntry(section: 3, stableId: 32, title: russian ? "Криптовалюта" : "Cryptocurrency", content: .disclosure(label: XGramCryptoPreferences.coin.name), command: .chooseCoin),
++                XGramSettingsEntry(section: 3, stableId: 33, title: russian ? "Оформление курса" : "Quote style", content: .disclosure(label: XGramCryptoPreferences.style.title(russian: russian)), command: .quoteStyle),
++                XGramSettingsEntry(section: 3, stableId: 34, title: russian ? "Пока курс виден в чатах или Хабе, XGram раз в минуту запрашивает цену в USD у \(XGramCryptoPreferences.coin.quoteSourceName)." : "While the quote is visible in Chats or the Hub, XGram requests the USD price from \(XGramCryptoPreferences.coin.quoteSourceName) once a minute.", content: .explanation, command: nil)
++            ])
++        }
++        if includes(4) {
++            entries.append(contentsOf: [
++                XGramSettingsEntry(section: 4, stableId: 40, title: russian ? "Фильтры сообщений" : "Message Filters", content: .header, command: nil),
++                XGramSettingsEntry(section: 4, stableId: 41, title: russian ? "Включить фильтры" : "Enable Filters", content: .toggle(XGramMessageFilterPreferences.isEnabled(accountId: accountId)), command: .filtersEnabled),
++                XGramSettingsEntry(section: 4, stableId: 42, title: russian ? "Выражение" : "Expression", content: .pattern(filterDraft), command: nil),
++                XGramSettingsEntry(section: 4, stableId: 43, title: russian ? "Сохранить фильтр" : "Save Filter", content: .disclosure(label: nil), command: .saveFilter)
++            ])
++        }
++        if includes(5) {
++            entries.append(contentsOf: [
++                XGramSettingsEntry(section: 5, stableId: 50, title: russian ? "Основные" : "General", content: .header, command: nil),
++                XGramSettingsEntry(section: 5, stableId: 51, title: russian ? "Показывать ID диалога" : "Show Peer ID", content: .disclosure(label: !UserDefaults.standard.bool(forKey: peerIdsKey) ? (russian ? "Скрыт" : "Hidden") : (XGramPreferences.enabled("B12.bot") ? "Bot API" : "Telegram API")), command: .peerIds),
++                XGramSettingsEntry(section: 5, stableId: 52, title: russian ? "Скрыть сторис" : "Disable Stories", content: .toggle(XGramAppearancePreferences.hideStoryStrip), command: .hideStories),
++                XGramSettingsEntry(section: 5, stableId: 53, title: russian ? "Показывать секунды у сообщений" : "Show Message Seconds", content: .toggle(XGramAppearancePreferences.showMessageSeconds), command: .messageSeconds),
++                XGramSettingsEntry(section: 5, stableId: 54, title: russian ? "Режим стримера" : "Streamer Mode", content: .toggle(XGramAppearancePreferences.streamerMode), command: .streamerMode),
++                XGramSettingsEntry(section: 5, stableId: 55, title: russian ? "Отключить похожие каналы" : "Disable Similar Channels", content: .toggle(XGramAppearancePreferences.hideSimilarChannelSuggestions), command: .hideSimilarChannelSuggestions),
++                XGramSettingsEntry(section: 5, stableId: 56, title: russian ? "Скрыть вкладку с похожими каналами" : "Hide Similar Channels Tab", content: .toggle(XGramAppearancePreferences.hideSimilarChannelsTab), command: .hideSimilarChannelsTab),
++                XGramSettingsEntry(section: 5, stableId: 57, title: russian ? "Отключить приветственный стикер" : "Disable Greeting Sticker", content: .toggle(XGramAppearancePreferences.hideDefaultGreetingStickers), command: .hideDefaultGreetingStickers)
++            ])
++        }
++        if includes(6) {
++            entries.append(contentsOf: [
++                XGramSettingsEntry(section: 6, stableId: 60, title: russian ? "Реакции, пузыри и шрифт" : "Reactions, bubbles and font", content: .disclosure(label: nil), command: .appearance),
++                XGramSettingsEntry(section: 6, stableId: 61, title: russian ? "Скрыть счётчики уведомлений на папках" : "Hide Notification Counters", content: .toggle(XGramAppearancePreferences.hideChatFolderBadges), command: .hideChatFolderBadges)
++            ])
++        }
++        if section == nil && !searching {
++            entries.append(contentsOf: [
++                XGramSettingsEntry(section: 8, stableId: 80, title: russian ? "Ссылки" : "Links", content: .header, command: nil),
++                XGramSettingsEntry(section: 8, stableId: 81, title: russian ? "Канал" : "Channel", content: .disclosure(label: "@tomatuvorsov"), command: .channel),
++                XGramSettingsEntry(section: 8, stableId: 82, title: russian ? "Чаты" : "Chats", content: .disclosure(label: "@xgramtalk"), command: .chat),
++                XGramSettingsEntry(section: 8, stableId: 83, title: russian ? "Документация" : "Documentation", content: .disclosure(label: "XGramDocs"), command: .documentation),
++                XGramSettingsEntry(section: 9, stableId: 90, title: russian ? "Поддержка" : "Support", content: .header, command: nil),
++                XGramSettingsEntry(section: 9, stableId: 91, title: "Boosty", content: .disclosure(label: nil), command: .boosty)
++            ])
++            entries.append(contentsOf: XGramDonationWallet.allCases.enumerated().map { index, wallet in
++                return XGramSettingsEntry(section: 9, stableId: 92 + Int32(index), title: wallet.rawValue, content: .disclosure(label: wallet.network), command: .copyDonationWallet(wallet))
++            })
++        }
 +        var title = "XGram"
 +        var initialScroll: ListViewScrollToItem?
 +        let expanded = xgramCategoryRows(strings, ru: russian, accountId: accountId.int64, only: searching ? nil : section ?? -1)
@@ -25377,8 +25522,21 @@ index 0000000000000000000000000000000000000000..447dfb6bffdb780a05f9b4f10c13800b
 +        let controller = ItemListControllerState(presentationData: data, title: .text(title), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: strings.Common_Back))
 +        return (controller, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, initialScrollToItem: initialScroll, animateChanges: !searching && !UIAccessibility.isReduceMotionEnabled), dispatch))
 +    }
-+    let controller = ItemListController(context: context, state: state)
++    // A search page can stay in the navigation stack while the selected setting
++    // changes. Reconnect once on return instead of rebuilding hidden results.
++    let visibility = ValuePromise<Bool>(true, ignoreRepeated: true)
++    let visibleState = visibility.get()
++    |> mapToSignal { visible -> Signal<(ItemListControllerState, (ItemListNodeState, Any)), NoError> in
++        return visible ? state : .never()
++    }
++    let controller = ItemListController(context: context, state: visibleState)
 +    let refresh = {
++        let needsDetails = section != nil || !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
++        if needsDetails != showingDetails {
++            showingDetails = needsDetails
++            details.set(needsDetails)
++            return
++        }
 +        revision += 1
 +        changes.set(revision)
 +    }
@@ -25483,7 +25641,7 @@ index 0000000000000000000000000000000000000000..447dfb6bffdb780a05f9b4f10c13800b
 +            XGramPreferences.set(key, value)
 +            if key == "B08.blocked" { XGramHistoryRules.refresh() }
 +            if key == "B15.all" { XGramAppearancePreferences.updateFolderLayout() }
-+            refresh()
++            if key != lyricsKey { refresh() }
 +        case .privacy:
 +            controller.push(xgramPrivacySettingsController(context: context))
 +        case .ghostMaster:
@@ -25669,6 +25827,7 @@ index 0000000000000000000000000000000000000000..447dfb6bffdb780a05f9b4f10c13800b
 +        }
 +    }
 +    controller.didDisappear = { _ in
++        visibility.set(false)
 +        pendingSearch?.cancel()
 +        pendingSearch = nil
 +        peerResolution.set(nil)
@@ -25677,6 +25836,7 @@ index 0000000000000000000000000000000000000000..447dfb6bffdb780a05f9b4f10c13800b
 +        if !first {
 +            refresh()
 +        }
++        visibility.set(true)
 +    }
 +    return controller
 +}
