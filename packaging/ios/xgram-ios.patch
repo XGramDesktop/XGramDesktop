@@ -12660,6 +12660,64 @@ index 0000000000000000000000000000000000000000..8912e770e87a2e6bc680c833a78aef65
 +                SOURCES / "XGramStreamerSession.swift", main, "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
+diff --git a/build-system/xgram/test_xgram_journals.py b/build-system/xgram/test_xgram_journals.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d006e4370556ae396f897dcd81293c10fce5fd9b
+--- /dev/null
++++ b/build-system/xgram/test_xgram_journals.py
+@@ -0,0 +1,52 @@
++"""Guard the automatic read routes without changing explicit read actions."""
++from pathlib import Path
++import unittest
++
++
++CORE = Path(__file__).resolve().parents[2] / "submodules/TelegramCore/Sources"
++
++
++class ReadPrivacyTests(unittest.TestCase):
++    def test_incoming_messages_check_ghost_before_queuing_mentions_or_reactions(self):
++        code = (CORE / "TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift").read_text(encoding="utf-8")
++        store, updates = code.split("func addOrUpdate(messages:")
++        self.assertLess(store.index("ghostMode.suppressesAutomaticRead(for: id)"),
++                        store.index("consumeMessageIds.append(id)"))
++        self.assertIn("ghostMode.suppressesAutomaticRead(for: index.id)", updates)
++        self.assertLess(updates.index("ghostMode.suppressesAutomaticRead(for: index.id)"),
++                        updates.index("readReactionIds[index.id]"))
++
++    def test_visible_rows_use_current_account_preferences_at_commit(self):
++        code = (CORE / "State/AccountViewTracker.swift").read_text(encoding="utf-8")
++        for method in ("updateMarkMentionsSeenForMessageIds", "updateMarkReactionsAndVotesSeenForMessageIds"):
++            body = code.split("public func " + method + "(")[1].split("public func ")[0]
++            self.assertIn("xgramGhostModeSettings(transaction:", body)
++            self.assertLess(body.index("account.postbox.transaction"), body.index("xgramGhostModeSettings(transaction:"))
++            self.assertIn("suppressesAutomaticRead(for:", body)
++            self.assertNotIn("updatedSeenPersonalMessageIds.insert", body)
++        for manual in ("updateMarkAllMentionsSeen", "updateMarkAllReactionsAndPollVotesSeen"):
++            body = code.split("public func " + manual + "(")[1].split("public func ")[0]
++            self.assertNotIn("suppressesAutomaticRead", body)
++
++    def test_locked_journal_does_not_render_guessed_retention_or_watch_settings(self):
++        store = (CORE / "Settings/XGramJournalStore.swift").read_text(encoding="utf-8")
++        ui = (CORE.parents[1] / "SettingsUI/Sources/XGramJournalController.swift").read_text(encoding="utf-8")
++        self.assertIn("failed: true, unavailable: true", store)
++        self.assertIn("if !view.unavailable", ui.split('row(1, "retention"')[0])
++        self.assertIn("!view.unavailable, kind == .activity", ui.split('row(1, "watch"')[0])
++        self.assertLess(ui.index('row(0, "retry"'), ui.index("if !view.unavailable"))
++
++    def test_clear_returns_journal_to_first_page_after_success(self):
++        ui = (CORE.parents[1] / "SettingsUI/Sources/XGramJournalController.swift").read_text(encoding="utf-8")
++        change = ui.split("xgramChangeJournal(kind, change)")[1].split("let run:")[0]
++        self.assertIn("if case .clear = change", change)
++        self.assertIn("offset = 0", change)
++        self.assertIn("window.set(offset)", change)
++
++    def test_restore_shown_only_for_markers_that_affect_the_current_counts(self):
++        code = (CORE / "Settings/XGramLocalReadCounters.swift").read_text(encoding="utf-8")
++        display = code.split("func display(")[1].split("public enum XGramReadScope")[0]
++        self.assertIn("self.hasEffect(", display)
++        selection = code.split("func xgramReadSelection(")[1].split("func xgramSetLocalRead(")[0]
++        self.assertIn("marker.hasEffect(incoming: data.maxIncomingReadId", selection)
++        self.assertIn("marker.hasEffect(incoming: incoming", selection)
 diff --git a/build-system/xgram/test_xgram_people.py b/build-system/xgram/test_xgram_people.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..5ec1a51fffbcd0428cd794ab0aa71ddb2373b45b
@@ -21033,10 +21091,10 @@ index 0000000000000000000000000000000000000000..52d03889a33ddd060b9c6900932ac9f6
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramJournalController.swift b/submodules/SettingsUI/Sources/XGramJournalController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..18d202f7f30cd703f16f2d22acfeed4f8843f336
+index 0000000000000000000000000000000000000000..af0e46a63b12ea4624acece7b216ecd25d92833f
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramJournalController.swift
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,223 @@
 +import AccountContext
 +import AlertUI
 +import Display
@@ -21109,7 +21167,13 @@ index 0000000000000000000000000000000000000000..18d202f7f30cd703f16f2d22acfeed4f
 +    let change: (XGramJournalChange) -> Void = { change in
 +        let _ = (context.account.xgramChangeJournal(kind, change)
 +        |> deliverOnMainQueue).startStandalone(next: { ok in
-+            guard !ok else { return }
++            if ok {
++                if case .clear = change, offset != 0 {
++                    offset = 0
++                    window.set(offset)
++                }
++                return
++            }
 +            let strings = context.sharedContext.currentPresentationData.with { $0.strings }
 +            let ru = strings.baseLanguageCode.hasPrefix("ru")
 +            var notice = ru ? "Не удалось изменить журнал. Проверьте доступ к защищённым данным." : "Could not update the journal. Make sure protected data is accessible."
@@ -21200,19 +21264,21 @@ index 0000000000000000000000000000000000000000..18d202f7f30cd703f16f2d22acfeed4f
 +                row(1, "about", ru ? "Только ваши исходящие в личных чатах. «Замечено» — момент получения отметки. Точное время появится, если Telegram вернёт его при открытии сведений о прочтении." : "Your outgoing private messages only. Observed is when the app received the read update. Telegram may return the exact time when you open read details.")
 +            } else {
 +                row(1, "about", ru ? "Только видимые изменения статуса выбранных контактов. Первый статус задаёт точку отсчёта. Пропуски не восстанавливаются." : "Only visible changes for selected contacts. The first status sets a baseline. Gaps are never filled.")
-+                if view.enabled {
++                if view.enabled && !view.unavailable {
 +                    row(1, "add", ru ? "Выбрать контакт" : "Select Contact", .chooseContact)
 +                }
 +            }
-+            row(1, "retention", ru ? "Хранить записи" : "Keep Entries", .retention(view.days), xgramRetentionLabel(view.days, ru: ru))
-+            row(1, "expiry", ru ? "При сокращении срока старые записи удаляются сразу." : "Shortening the period removes older entries immediately.")
++            if !view.unavailable {
++                row(1, "retention", ru ? "Хранить записи" : "Keep Entries", .retention(view.days), xgramRetentionLabel(view.days, ru: ru))
++                row(1, "expiry", ru ? "При сокращении срока старые записи удаляются сразу." : "Shortening the period removes older entries immediately.")
++            }
 +            if view.people.isEmpty && !view.failed { row(2, "empty", ru ? "Записей пока нет." : "No entries yet.") }
 +            for peer in view.people {
 +                let prefix = peer.watched ? "✓ " : ""
 +                row(2, "peer.\(peer.id.toInt64())", peer.title, .person(peer.id, peer.title), prefix + String(peer.count))
 +            }
 +        } else {
-+            if kind == .activity && (view.enabled || view.watched) {
++            if !view.unavailable, kind == .activity && (view.enabled || view.watched) {
 +                row(1, "watch", ru ? "Сохранять изменения статуса" : "Save Status Changes", .watch(view.watched))
 +            }
 +            let formatter = DateFormatter()
@@ -24372,10 +24438,10 @@ index 0000000000000000000000000000000000000000..2360e50dfc3e2e080b876f2188d79402
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift b/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e303270bbe00c2526e8897687ed5fe812b76db9e
+index 0000000000000000000000000000000000000000..31373bc69c9407d2865e77139167c6db01eea117
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift
-@@ -0,0 +1,350 @@
+@@ -0,0 +1,353 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -24426,6 +24492,9 @@ index 0000000000000000000000000000000000000000..e303270bbe00c2526e8897687ed5fe81
 +    public var hasMore = false
 +    public var watched = false
 +    public var failed = false
++    // A previous failed write can coexist with a readable journal. A failed
++    // open, however, has no trustworthy retention or watch-list values.
++    public var unavailable = false
 +}
 +
 +private enum JournalError: Error { case unavailable }
@@ -24696,7 +24765,7 @@ index 0000000000000000000000000000000000000000..e303270bbe00c2526e8897687ed5fe81
 +                    }
 +                    return view
 +                } catch {
-+                    return XGramJournalView(enabled: kind.enabled(in: transaction), failed: true)
++                    return XGramJournalView(enabled: kind.enabled(in: transaction), failed: true, unavailable: true)
 +                }
 +            }
 +        }
@@ -24728,10 +24797,10 @@ index 0000000000000000000000000000000000000000..e303270bbe00c2526e8897687ed5fe81
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramLocalReadCounters.swift b/submodules/TelegramCore/Sources/Settings/XGramLocalReadCounters.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c580e67297de771387576260037cd48b3a7f857f
+index 0000000000000000000000000000000000000000..4d3c9a49b0da1865c1ed73b733410e8b61b30ebc
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramLocalReadCounters.swift
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,153 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -24745,12 +24814,17 @@ index 0000000000000000000000000000000000000000..c580e67297de771387576260037cd48b
 +    let count: Int32
 +    let marked: Bool
 +
++    func hasEffect(incoming: Int32, count: Int32, marked: Bool) -> Bool {
++        return incoming == self.incoming && self.count >= 0 && count >= self.count
++            && (self.count > 0 || (self.marked && marked))
++    }
++
 +    func display(_ counters: EnginePeerReadCounters) -> EnginePeerReadCounters {
 +        guard let state = counters._asReadCounters() else { return counters }
 +        let states = state.states.map { namespace, state -> (MessageId.Namespace, PeerReadState) in
 +            guard namespace == Namespaces.Message.Cloud,
 +                  case let .idBased(incoming, outgoing, known, count, marked) = state,
-+                  incoming == self.incoming, count >= self.count else { return (namespace, state) }
++                  self.hasEffect(incoming: incoming, count: count, marked: marked) else { return (namespace, state) }
 +            return (namespace, .idBased(maxIncomingReadId: incoming, maxOutgoingReadId: outgoing, maxKnownId: known, count: count - self.count, markedUnread: marked && !self.marked))
 +        }
 +        return EnginePeerReadCounters(state: CombinedPeerReadState(states: states), isMuted: counters.isMuted)
@@ -24821,6 +24895,8 @@ index 0000000000000000000000000000000000000000..c580e67297de771387576260037cd48b
 +            var peers = Set<PeerId>()
 +            var topics: [Int64] = []
 +            var topicPeer: PeerId?
++            let markers = xgramReadMarkers(transaction.getPreferencesEntry(key: xgramLocalCountersKey))
++            var hasLocalMarks = false
 +            switch scope {
 +            case let .lists(items):
 +                for (group, predicate) in items {
@@ -24833,20 +24909,24 @@ index 0000000000000000000000000000000000000000..c580e67297de771387576260037cd48b
 +                    topicPeer = id
 +                    topics = Set(ids).filter { thread in
 +                        guard let data = transaction.getMessageHistoryThreadInfo(peerId: id, threadId: thread)?.data.get(MessageHistoryThreadData.self) else { return false }
++                        if !hasLocalMarks, let marker = markers.values["\(id.toInt64())/\(thread)"] {
++                            hasLocalMarks = marker.hasEffect(incoming: data.maxIncomingReadId, count: data.incomingUnreadCount, marked: data.isMarkedUnread)
++                        }
 +                        return data.incomingUnreadCount > 0 || data.isMarkedUnread
 +                    }.sorted()
 +                }
 +            }
 +            let cloud = peers.filter { id in
-+                guard isXGramCloudChat(id), let peer = transaction.getPeer(id), peerKeepsReadState(peer) else { return false }
-+                return transaction.getCombinedPeerReadState(id)?.isUnread == true
++                guard isXGramCloudChat(id), let peer = transaction.getPeer(id), peerKeepsReadState(peer),
++                      let state = transaction.getCombinedPeerReadState(id), state.isUnread else { return false }
++                if !hasLocalMarks, let marker = markers.values[String(id.toInt64())],
++                   let cloudState = state.states.first(where: { $0.0 == Namespaces.Message.Cloud })?.1,
++                   case let .idBased(incoming, _, _, count, marked) = cloudState {
++                    hasLocalMarks = marker.hasEffect(incoming: incoming, count: count, marked: marked)
++                }
++                return true
 +            }
-+            let markers = xgramReadMarkers(transaction.getPreferencesEntry(key: xgramLocalCountersKey))
 +            let name = transaction.getPeer(self.peerId)?.debugDisplayTitle ?? String(self.peerId.toInt64())
-+            let hasLocalMarks = cloud.contains { markers.values[String($0.toInt64())] != nil } || topics.contains { id in
-+                guard let topicPeer else { return false }
-+                return markers.values["\(topicPeer.toInt64())/\(id)"] != nil
-+            }
 +            return XGramReadSelection(owner: self.id, name: name, peers: Array(cloud), topicPeer: topicPeer, topics: topics, hasLocalMarks: hasLocalMarks)
 +        }
 +    }
@@ -26648,6 +26728,57 @@ index c456728136cd1a7060e5543d729855aeda6eedd1..d79fb123aaa0c86c71c050d34b6b0cc8
          }
          
          fileprivate var storyUpdatesPipe: ValuePipe<[InternalStoryUpdate]> {
+diff --git a/submodules/TelegramCore/Sources/State/AccountViewTracker.swift b/submodules/TelegramCore/Sources/State/AccountViewTracker.swift
+index 22a5128f21667ea9a35c5c69c454bab15b593e41..7402aabe5dc3a318104616cf9c21ba0d3904e017 100644
+--- a/submodules/TelegramCore/Sources/State/AccountViewTracker.swift
++++ b/submodules/TelegramCore/Sources/State/AccountViewTracker.swift
+@@ -410,7 +410,6 @@ public final class AccountViewTracker {
+     private var refreshCanSendMessagesForPeerIdsDebounceDisposable: Disposable?
+     private var pendingRefreshCanSendMessagesForPeerIds: [PeerId] = []
+     
+-    private var updatedSeenPersonalMessageIds = Set<MessageId>()
+     private var updatedReactionsSeenForMessageIds = Set<MessageId>()
+     
+     private var cachedDataContexts: [PeerId: PeerCachedDataContext] = [:]
+@@ -1707,20 +1706,14 @@ public final class AccountViewTracker {
+     
+     public func updateMarkMentionsSeenForMessageIds(messageIds: Set<MessageId>) {
+         self.queue.async {
+-            var addedMessageIds: [MessageId] = []
+-            for messageId in messageIds {
+-                if !self.updatedSeenPersonalMessageIds.contains(messageId) {
+-                    self.updatedSeenPersonalMessageIds.insert(messageId)
+-                    addedMessageIds.append(messageId)
+-                }
+-            }
+-            if !addedMessageIds.isEmpty {
+-                if let account = self.account {
+-                    let _ = (account.postbox.transaction { transaction -> Void in
+-                        markMentionsSeenInteractively(transaction: transaction, ids: addedMessageIds)
+-                    }).start()
+-                }
+-            }
++            guard !messageIds.isEmpty, let account = self.account else { return }
++            let _ = account.postbox.transaction { transaction -> Void in
++                // The persistent consumed/pending flags already deduplicate mentions.
++                // A suppressed visit must not block a later normal visit.
++                let ghostMode = xgramGhostModeSettings(transaction: transaction)
++                let allowed = messageIds.filter { !ghostMode.suppressesAutomaticRead(for: $0) }
++                markMentionsSeenInteractively(transaction: transaction, ids: Array(allowed))
++            }.start()
+         }
+     }
+     
+@@ -1742,7 +1735,8 @@ public final class AccountViewTracker {
+             if !addedMessageIds.isEmpty {
+                 if let account = self.account {
+                     let _ = (account.postbox.transaction { transaction -> Void in
+-                        for id in addedMessageIds {
++                        let ghostMode = xgramGhostModeSettings(transaction: transaction)
++                        for id in addedMessageIds where !ghostMode.suppressesAutomaticRead(for: id) {
+                             if let _ = transaction.getMessage(id) {
+                                 transaction.updateMessage(id, update: { currentMessage in
+                                     let hasUnseenReactions = currentMessage.attributes.contains(where: { ($0 as? ReactionsMessageAttribute)?.hasUnseen == true })
 diff --git a/submodules/TelegramCore/Sources/State/ApplyUpdateMessage.swift b/submodules/TelegramCore/Sources/State/ApplyUpdateMessage.swift
 index f99d09bd94c777e9f230ff1f3f83a3293cadd9f2..38dc0b4f40f4c31c783ae97a8404e4eec1fe638e 100644
 --- a/submodules/TelegramCore/Sources/State/ApplyUpdateMessage.swift
@@ -27416,7 +27547,7 @@ index e32a434f3e6bcbd30fe0d80479c30eb57ae5636a..5d873bc2a1dfb4dcd6ccb8fb1787e10f
      if !uniqueIds.isEmpty && removeIfPossiblyDelivered {
          stateManager?.removePossiblyDeliveredMessages(uniqueIds: uniqueIds)
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift
-index 949bad168bd5890c21deea9c4ce37c73a2875965..2ed6ba55b9d8de1b367e8a2f6d4ce109179030de 100644
+index 949bad168bd5890c21deea9c4ce37c73a2875965..d2448de1a380e7aafb686891d01f60517f59307f 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/InstallInteractiveReadMessagesAction.swift
 @@ -5,6 +5,7 @@ import SwiftSignalKit
@@ -27427,15 +27558,29 @@ index 949bad168bd5890c21deea9c4ce37c73a2875965..2ed6ba55b9d8de1b367e8a2f6d4ce109
          var consumeMessageIds: [MessageId] = []
          var readReactionOrPollVotesIds: [MessageId] = []
          
-@@ -51,7 +52,7 @@ func _internal_installInteractiveReadMessagesAction(postbox: Postbox, stateManag
-                     readReactionOrPollVotesIds.append(id)
+@@ -12,7 +13,7 @@ func _internal_installInteractiveReadMessagesAction(postbox: Postbox, stateManag
+         
+         for message in messages {
+             if case let .Id(id) = message.id {
+-                if Namespaces.Message.allEphemeral.contains(id.namespace) {
++                if Namespaces.Message.allEphemeral.contains(id.namespace) || ghostMode.suppressesAutomaticRead(for: id) {
+                     continue
                  }
-                 
--                if !message.flags.intersection(.IsIncomingMask).isEmpty {
-+                if !message.flags.intersection(.IsIncomingMask).isEmpty && !ghostMode.suppressesAutomaticRead(for: id) {
-                     let index = MessageIndex(id: id, timestamp: message.timestamp)
-                     let current = readMessageIndexByNamespace[id.namespace]
-                     if current == nil || current! < index {
+                 if threadId == nil || message.threadId == threadId {
+@@ -190,11 +191,12 @@ private final class StoreOrUpdateMessageActionImpl: StoreOrUpdateMessageAction {
+             return
+         }
+         
++        let ghostMode = xgramGhostModeSettings(transaction: transaction)
+         for message in messages {
+             guard let index = message.index else {
+                 continue
+             }
+-            if Namespaces.Message.allEphemeral.contains(index.id.namespace) {
++            if Namespaces.Message.allEphemeral.contains(index.id.namespace) || ghostMode.suppressesAutomaticRead(for: index.id) {
+                 continue
+             }
+             if !visibleRange.contains(index: index) {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift
 index 6d85a25a3dd3186a4bee0eac14006a995f645747..74dbc301e21c60594f4ead71f32b0fa64a192ad3 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift
@@ -29268,15 +29413,25 @@ index 0000000000000000000000000000000000000000..ffb88b8d13298dda63cfaf9fd33516cc
 +}
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramLocalReadCounterTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramLocalReadCounterTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c39789a3e0f9e721016f8b72b306e11bf0ff7bcb
+index 0000000000000000000000000000000000000000..f4bf118680ef22bae69fecfa4a0083d658dcd231
 --- /dev/null
 +++ b/submodules/TelegramCore/Tests/StateSync/XGramLocalReadCounterTests.swift
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,30 @@
 +import Postbox
 +import XCTest
 +@testable import TelegramCore
 +
 +final class XGramLocalReadCounterTests: XCTestCase {
++    func testOnlyEffectiveLocalMarkersCanBeRestored() {
++        let marker = XGramLocalReadMarker(incoming: 5, count: 3, marked: true)
++        XCTAssertTrue(marker.hasEffect(incoming: 5, count: 4, marked: false))
++        XCTAssertFalse(marker.hasEffect(incoming: 9, count: 4, marked: true))
++        XCTAssertFalse(marker.hasEffect(incoming: 5, count: 2, marked: true))
++        let flag = XGramLocalReadMarker(incoming: 5, count: 0, marked: true)
++        XCTAssertTrue(flag.hasEffect(incoming: 5, count: 0, marked: true))
++        XCTAssertFalse(flag.hasEffect(incoming: 5, count: 1, marked: false))
++    }
++
 +    func testOnlyPresentationChangesAndNewMessagesRemainUnread() {
 +        let marker = XGramLocalReadMarker(incoming: 5, count: 3, marked: true)
 +        let current = EnginePeerReadCounters(incomingReadId: 5, outgoingReadId: 4, count: 3, markedUnread: true)
