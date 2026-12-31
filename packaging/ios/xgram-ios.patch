@@ -12041,6 +12041,81 @@ index 0000000000000000000000000000000000000000..a8fed932536eb4e161c3bdfd8b9a56a2
 +                "build-system/xgram/HubArchiveChecks.swift", "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
+diff --git a/build-system/xgram/test_hub_lifetime.py b/build-system/xgram/test_hub_lifetime.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..054277bea902d423bdd52f49c02024b898a0592a
+--- /dev/null
++++ b/build-system/xgram/test_hub_lifetime.py
+@@ -0,0 +1,69 @@
++"""Offline source guards for hidden quote owners and interrupted range selection."""
++from pathlib import Path
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++LIST = MODULES / "ChatListUI/Sources"
++HUB = (LIST / "XGramAccountHub.swift").read_text(encoding="utf-8")
++V2 = MODULES / "TelegramUI/Components/ChatList/ChatListV2Screen/Sources"
++ACCOUNT = MODULES / "TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources"
++
++
++class HubLifetimeTests(unittest.TestCase):
++    def test_inactive_chat_lists_do_not_receive_quote_repaints(self):
++        screens = ((LIST / "ChatListController.swift", "xgramCryptoObserver", "requestLayout"),
++                   (V2 / "ChatListV2Screen.swift", "xgramQuoteObserver", "headerContentUpdated"))
++        for path, token, update in screens:
++            with self.subTest(path=path):
++                source = path.read_text(encoding="utf-8")
++                hide = source.split("override public func viewWillDisappear(", 1)[1].split("\n    }", 1)[0]
++                self.assertIn(f"NotificationCenter.default.removeObserver({token})", hide)
++                self.assertLess(hide.index(f"self.{token} = nil"), hide.index("setVisible(self, visible: false)"))
++                show = source.split("override public func viewDidAppear(", 1)[1].split("\n    }", 1)[0]
++                self.assertIn("!self.previewing, !self.isSideList", show)
++                self.assertIn(f"if self.{token} == nil", show)
++                # Another visible owner means setVisible may not post a notification.
++                self.assertIn(f"self.{update}(transition: .immediate)", show)
++                self.assertIn("XGramCryptoQuotes.didChange", show)
++
++    def test_hub_does_not_fetch_for_hidden_or_unmounted_quote(self):
++        show = HUB.split("override func viewDidAppear(", 1)[1].split("override func viewDidDisappear", 1)[0]
++        self.assertNotIn("setVisible(self, visible: true, inHub: true)", show)
++        self.assertIn("self.requestLayout(transition: .immediate)", show)
++        layout = HUB.split("override func containerLayoutUpdated(", 1)[1].split("private func layoutQuote(", 1)[0]
++        self.assertIn("self.updateQuoteVisibility()", layout)
++        visibility = HUB.split("private func updateQuoteVisibility()", 1)[1].split("\n    }", 1)[0]
++        for guard in ("!self.hubCovered", "self.quoteObserver != nil", "!self.isSelecting", "self.quoteView?.view?.superview != nil"):
++            self.assertIn(guard, visibility)
++        self.assertLess(visibility.index("DispatchQueue.main.async"), visibility.index("setVisible(self, visible: visible"))
++        self.assertIn("self.quoteVisible == visible", visibility)
++        hide = HUB.split("override func viewDidDisappear(", 1)[1].split("override func displayNodeDidLoad", 1)[0]
++        self.assertLess(hide.index("self.quoteVisible = false"), hide.index("setVisible(self, visible: false"))
++
++    def test_account_drag_never_overwrites_a_new_selection_or_replaced_rows(self):
++        gesture = (ACCOUNT / "XGramAccountSelectionGesture.swift").read_text(encoding="utf-8")
++        prepare, rest = gesture.split("}, viewport:", 1)
++        update = rest.split("}, update:", 1)[1].split("}, scroll:", 1)[0]
++        finish = rest.split("}, finish:", 1)[1]
++        self.assertIn("Set(ids).count == ids.count", prepare)
++        self.assertIn("expected = initial", prepare)
++        self.assertIn("current == expected", update)
++        self.assertIn("expected = next", update)
++        self.assertIn("current == expected", finish)
++        self.assertIn("cancelled || !sameRows", finish)
++        self.assertIn("=== views[", finish)
++        self.assertIn("expected = nil", finish)
++        self.assertNotIn("rows()", update)
++
++    def test_invalidated_contact_order_rolls_back_only_the_active_stroke(self):
++        contact = (MODULES / "ContactListUI/Sources/ContactListNode.swift").read_text(encoding="utf-8")
++        drag = contact.split("private func enableContactRangeSelection()", 1)[1].split("private func contactId", 1)[0]
++        self.assertIn("func restoreSelection(", drag)
++        self.assertIn("intersection(available)", drag)
++        update = drag.split("}, update:", 1)[1].split("}, scroll:", 1)[0]
++        self.assertLess(update.index("self.contactSelectionRevision == current.revision"), update.index("restoreSelection("))
++        finish = drag.split("}, finish:", 1)[1]
++        self.assertIn("self.contactSelectionRevision == drag.revision", finish)
++        self.assertIn("cancelled || drag.order != available", finish)
++        self.assertIn("restoreSelection(", finish)
 diff --git a/build-system/xgram/test_hub_regressions.py b/build-system/xgram/test_hub_regressions.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..ce9ebd2eeb585b47b97475e0cdf68f3b45396649
@@ -15847,7 +15922,7 @@ index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..4b73813ec565c95c24e2262472a9a00f
          if isUnread {
              items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAsRead, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor) }, action: { _, f in
 diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
-index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d06637cf36e8 100644
+index 044aa75575c1c99de0ccec2c298fe2c91223b199..58a77af6801344021a898b65702cdbf17052751a 100644
 --- a/submodules/ChatListUI/Sources/ChatListController.swift
 +++ b/submodules/ChatListUI/Sources/ChatListController.swift
 @@ -65,6 +65,10 @@ import AlertComponent
@@ -15915,30 +15990,34 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
              case let .peer(peerId):
                  StoryContainerScreen.openPeerStories(context: self.context, peerId: peerId, parentController: self, avatarNode: itemNode.avatarNode, sharedProgressDisposable: self.sharedOpenStoryProgressDisposable)
              }
-@@ -2260,6 +2279,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -2260,6 +2279,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      override public func viewDidAppear(_ animated: Bool) {
          super.viewDidAppear(animated)
          if case .chatList(.root) = self.location, !self.previewing, !self.isSideList {
 +            if self.xgramCryptoObserver == nil {
++                XGramCryptoQuotes.shared.setVisible(self, visible: true)
 +                self.xgramCryptoObserver = NotificationCenter.default.addObserver(forName: XGramCryptoQuotes.didChange, object: nil, queue: .main) { [weak self] _ in
 +                    self?.requestLayout(transition: .immediate)
 +                }
++                // A different visible header may already own the current quote.
++                self.requestLayout(transition: .immediate)
 +            }
-+            XGramCryptoQuotes.shared.setVisible(self, visible: true)
              self.isOnScreenForListViews = true
              if self.inForegroundDisposable == nil {
                  self.inForegroundDisposable = (self.context.sharedContext.applicationBindings.applicationInForeground
-@@ -2757,6 +2782,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -2757,6 +2784,11 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      
      override public func viewWillDisappear(_ animated: Bool) {
          super.viewWillDisappear(animated)
-+        if self.xgramCryptoObserver != nil {
++        if let xgramCryptoObserver = self.xgramCryptoObserver {
++            NotificationCenter.default.removeObserver(xgramCryptoObserver)
++            self.xgramCryptoObserver = nil
 +            XGramCryptoQuotes.shared.setVisible(self, visible: false)
 +        }
          self.isOnScreenForListViews = false
          self.updateListViewsNode()
          
-@@ -2826,7 +2854,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -2826,7 +2858,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
          
          return (primaryContent, secondaryContent)
      }
@@ -15947,7 +16026,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
      override public func updateNavigationBarLayout(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
          super.updateNavigationBarLayout(layout, transition: transition)
      }
-@@ -3625,6 +3653,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3625,6 +3657,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          return nil
                      }
                  })
@@ -15961,7 +16040,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
                  return updatedFilters
              }
              |> deliverOnMainQueue).startStandalone(completed: { [weak self] in
-@@ -3942,15 +3977,19 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3942,15 +3981,19 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      }
      
      private var initializedFilters = false
@@ -15983,7 +16062,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
              guard let strongSelf = self else {
                  return
              }
-@@ -3958,7 +3997,24 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3958,7 +4001,24 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
              let isPremium = peerView.peers[peerView.peerId]?.isPremium
              strongSelf.isPremium = isPremium ?? false
              
@@ -16009,7 +16088,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
              var filterItems: [ChatListFilterTabEntry] = []
              
              for (filter, unreadCount, hasUnmutedUnread) in items {
-@@ -3980,7 +4036,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3980,7 +4040,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                  resolvedItems = []
              }
              
@@ -16018,7 +16097,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
              let firstItemEntryId: ChatListFilterTabEntryId
              switch firstItem {
                  case .allChats:
-@@ -3990,13 +4046,21 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -3990,13 +4050,21 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
              }
              
              var selectedEntryId = !strongSelf.initializedFilters ? firstItemEntryId : strongSelf.chatListDisplayNode.mainContainerNode.currentItemFilter
@@ -16042,7 +16121,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
                              if resolvedItems.contains(where: { $0.id == tabContainerData.0[i].id }) {
                                  selectedEntryId = tabContainerData.0[i].id
                                  found = true
-@@ -4005,17 +4069,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4005,17 +4073,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          }
                      }
                      if !found {
@@ -16064,7 +16143,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
                  switch item.0 {
                      case .allChats:
                          hasAllChats = true
-@@ -4062,8 +4127,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4062,8 +4131,8 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                  firstUpdate?()
              }
              
@@ -16075,7 +16154,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
              }
          }))
      }
-@@ -4230,6 +4295,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4230,6 +4299,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      }
      
      public func openStoriesFromNotification(peerId: EnginePeer.Id, storyId: Int32) {
@@ -16088,7 +16167,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
          let presentationData = self.presentationData
          let progressSignal = Signal<Never, NoError> { [weak self] subscriber in
              let controller = OverlayStatusController(theme: presentationData.theme, type: .loading(cancelled: nil))
-@@ -4293,6 +4364,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4293,6 +4368,12 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
      }
      
      public func openStories(peerId: EnginePeer.Id, completion: @escaping (StoryContainerScreen) -> Void = { _ in }) {
@@ -16101,7 +16180,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
          if let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View {
              if navigationBarView.storiesUnlocked {
                  self.shouldFixStorySubscriptionOrder = true
-@@ -4942,30 +5019,25 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4942,30 +5023,25 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
          let peerIds = self.chatListDisplayNode.effectiveContainerNode.currentItemNode.currentState.selectedPeerIds
          let threadIds = self.chatListDisplayNode.effectiveContainerNode.currentItemNode.currentState.selectedThreadIds
          if case .left = action {
@@ -16146,7 +16225,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
          } else if case .right = action {
              if !threadIds.isEmpty, case let .forum(peerId) = self.chatListDisplayNode.effectiveContainerNode.location {
                  let alertScreen = AlertScreen(
-@@ -5058,8 +5130,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5058,8 +5134,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      var havePrivateChats = false
                      var haveNonPrivateChats = false
@@ -16161,7 +16240,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
                              switch peer {
                              case .user, .secretChat:
                                  havePrivateChats = true
-@@ -5217,11 +5295,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5217,11 +5299,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          actions.append(AlertScreen.Action(title: self.presentationData.strings.Common_Cancel))
                      }
                      
@@ -16182,7 +16261,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
                          actions: actions
                      )
                      self.present(alertScreen, in: .window(.root))
-@@ -5589,15 +5674,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5589,15 +5678,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      if canStop {
                          actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.DialogList_DeleteBotConversationConfirmation, type: .destructive, action: {
@@ -16199,7 +16278,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d066
                          }))
                      }
                      
-@@ -7250,14 +7327,17 @@ private final class ChatListLocationContext {
+@@ -7250,14 +7331,17 @@ private final class ChatListLocationContext {
          let peerStatus: Signal<NetworkStatusTitle.Status?, NoError>
          switch self.location {
          case .chatList(.root):
@@ -16687,10 +16766,10 @@ index 5c7f1190b2dabfd3981a25c262510f1645f46448..44ed0da34b8e147cb72acd669f5a95f6
      public let theme: PresentationTheme
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..db0ec793eb4d9a341450cdf8e419c66e01dfd259
+index 0000000000000000000000000000000000000000..a7184d20907e42a0d07eb9da93def77591ece881
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1686 @@
+@@ -0,0 +1,1703 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -17050,6 +17129,7 @@ index 0000000000000000000000000000000000000000..db0ec793eb4d9a341450cdf8e419c66e
 +    private var pendingPages: (pages: [XGramAccountHubPage], count: Int)?
 +    private var quoteObserver: NSObjectProtocol?
 +    private var quoteView: ComponentView<Empty>?
++    private var quoteVisible = false
 +    private var menuShowsQuote = XGramCryptoPreferences.hubEnabled
 +    private var rows: [XGramAccountHubChatKey: XGramAccountHubRow] = [:]
 +    private var orderedKeys: [XGramAccountHubChatKey] = []
@@ -17149,7 +17229,9 @@ index 0000000000000000000000000000000000000000..db0ec793eb4d9a341450cdf8e419c66e
 +                self.requestLayout(transition: .immediate)
 +            }
 +        }
-+        XGramCryptoQuotes.shared.setVisible(self, visible: true, inHub: true)
++        if self.menuShowsQuote != XGramCryptoPreferences.hubEnabled {
++            self.updateAccountMenu()
++        }
 +        self.requestLayout(transition: .immediate)
 +    }
 +
@@ -17162,6 +17244,7 @@ index 0000000000000000000000000000000000000000..db0ec793eb4d9a341450cdf8e419c66e
 +            NotificationCenter.default.removeObserver(quoteObserver)
 +            self.quoteObserver = nil
 +        }
++        self.quoteVisible = false
 +        XGramCryptoQuotes.shared.setVisible(self, visible: false, inHub: true)
 +    }
 +
@@ -17328,8 +17411,21 @@ index 0000000000000000000000000000000000000000..db0ec793eb4d9a341450cdf8e419c66e
 +        if let view = self.quoteView?.view {
 +            transition.updateAlpha(view: view, alpha: self.isSelecting ? 0.0 : 1.0, beginWithCurrentState: true)
 +        }
++        self.updateQuoteVisibility()
 +        transition.updateFrame(view: self.emptyLabel, frame: tableFrame.insetBy(dx: 20.0, dy: 0.0))
 +        transition.updatePosition(layer: self.activity.layer, position: CGPoint(x: tableFrame.midX, y: tableFrame.midY))
++    }
++
++    private func updateQuoteVisibility() {
++        let visible = !self.hubCovered && self.quoteObserver != nil && !self.isSelecting && self.quoteView?.view?.superview != nil
++        guard visible != self.quoteVisible else { return }
++        self.quoteVisible = visible
++        // Changing the last consumer posts a synchronous layout notification.
++        // Leave the current layout first and ignore superseded transitions.
++        DispatchQueue.main.async { [weak self] in
++            guard let self, self.quoteVisible == visible else { return }
++            XGramCryptoQuotes.shared.setVisible(self, visible: visible, inHub: true)
++        }
 +    }
 +
 +    private func layoutQuote(width: CGFloat, top: CGFloat, leading: CGFloat, buttonWidth: CGFloat, rtl: Bool, transition: ContainedViewLayoutTransition) -> CGFloat {
@@ -19786,7 +19882,7 @@ index 00879c09e3311d0a4c1d5c5b2ca7be41872d5f8f..0a2083f211fff49c8b712b4dd5b27c4c
                  }
                  
 diff --git a/submodules/ContactListUI/Sources/ContactListNode.swift b/submodules/ContactListUI/Sources/ContactListNode.swift
-index 65047bf5075ee18565d81b7e258b9475bfaccbb2..86918325b449216b5fc541cc18e435f8ef86c802 100644
+index 65047bf5075ee18565d81b7e258b9475bfaccbb2..150c6506570b77e530f5293e8cf80e84846416f6 100644
 --- a/submodules/ContactListUI/Sources/ContactListNode.swift
 +++ b/submodules/ContactListUI/Sources/ContactListNode.swift
 @@ -54,6 +54,7 @@ private enum ContactListNodeEntryId: Hashable {
@@ -19918,7 +20014,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..86918325b449216b5fc541cc18e435f8
              self?.activateSearch?()
          }, authorize: {
              authorizeImpl?()
-@@ -2164,9 +2199,81 @@ public final class ContactListNode: ASDisplayNode {
+@@ -2164,9 +2199,93 @@ public final class ContactListNode: ASDisplayNode {
              self?.openPrivacyPolicy?()
          }
          
@@ -19934,6 +20030,10 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..86918325b449216b5fc541cc18e435f8
 +        guard self.contactRangeGesture == nil, let list = self.listNode as? ListViewImpl else { return }
 +        var drag: (initial: ContactListNodeGroupSelectionState, range: ItemRangeSelection<ContactListPeerId>, order: [ContactListPeerId], revision: Int)?
 +        var last: ContactListPeerId?
++        func restoreSelection(_ initial: ContactListNodeGroupSelectionState, available: [ContactListPeerId]) -> ContactListNodeGroupSelectionState {
++            let retained = Set(initial.selectedPeerIndices.keys).intersection(available)
++            return initial.replacingContactSelection(retained, order: available)
++        }
 +        let gesture = ItemRangeSelectionGesture(prepare: { [weak self] point in
 +            guard let self, let state = self.selectionState, let id = self.contactId(at: point) else { return nil }
 +            let order = self.selectableContactIds()
@@ -19951,7 +20051,11 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..86918325b449216b5fc541cc18e435f8
 +            guard let self, let current = drag, self.contactSelectionRevision == current.revision,
 +                  let id = self.contactId(at: point), id != last else { return }
 +            // Never extend a range across a presence reorder or a contacts refresh.
-+            guard current.order == self.selectableContactIds() else {
++            let available = self.selectableContactIds()
++            guard current.order == available else {
++                if last != nil {
++                    self.updateSelectionState { _ in restoreSelection(current.initial, available: available) }
++                }
 +                self.contactSelectionRevision &+= 1
 +                return
 +            }
@@ -19964,9 +20068,13 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..86918325b449216b5fc541cc18e435f8
 +        }, scroll: { [weak list] distance in
 +            _ = list?.scrollWithDirection(distance < 0.0 ? .up : .down, distance: abs(distance))
 +        }, finish: { [weak self] cancelled in
-+            if cancelled, let self, let drag, self.contactSelectionRevision == drag.revision,
-+               self.selectionState != nil, drag.order == self.selectableContactIds() {
-+                self.updateSelectionState { _ in drag.initial }
++            if let self, let drag, last != nil, self.contactSelectionRevision == drag.revision, self.selectionState != nil {
++                // A presence change can reorder rows while the finger stays on
++                // the same peer, so update() may not have seen it yet.
++                let available = self.selectableContactIds()
++                if cancelled || drag.order != available {
++                    self.updateSelectionState { _ in restoreSelection(drag.initial, available: available) }
++                }
 +            }
 +            drag = nil
 +            last = nil
@@ -20000,7 +20108,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..86918325b449216b5fc541cc18e435f8
      public func updateSelectedChatLocation(_ chatLocation: ChatLocation?, progress: CGFloat, transition: ContainedViewLayoutTransition) {
          self.interaction?.itemHighlighting.update(chatLocation: chatLocation, progress: progress)
          
-@@ -2189,6 +2296,31 @@ public final class ContactListNode: ASDisplayNode {
+@@ -2189,6 +2308,31 @@ public final class ContactListNode: ASDisplayNode {
          }
      }
      
@@ -20032,7 +20140,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..86918325b449216b5fc541cc18e435f8
      public func updatePendingRemovalPeerIds(_ f: (Set<EnginePeer.Id>) -> Set<EnginePeer.Id>) {
          let updatedPendingRemovalPeerIds = f(self.pendingRemovalPeerIds)
          if updatedPendingRemovalPeerIds != self.pendingRemovalPeerIds {
-@@ -2324,8 +2456,11 @@ public final class ContactListNode: ASDisplayNode {
+@@ -2324,8 +2468,11 @@ public final class ContactListNode: ASDisplayNode {
                      self.hasContactsUpdated?(isFirstContents)
                  }
                  
@@ -37669,7 +37777,7 @@ index 939dbdb96b50cd507daa34a2aff569a0b64bd684..f04615ee2badcff69aa55e8cd876ef50
                  } else {
                      return nil
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift
-index 2166c0811bda26dcd63a5a55b8b06ac62fe103aa..b7f1b764a41d0c550f47df13491b2d2dd9c17704 100644
+index 2166c0811bda26dcd63a5a55b8b06ac62fe103aa..062d53745d0fb0aa90c4f5ecc16eacffbc72a7e2 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift
 +++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2Screen.swift
 @@ -26,6 +26,7 @@ import ArchiveInfoScreen
@@ -37711,26 +37819,29 @@ index 2166c0811bda26dcd63a5a55b8b06ac62fe103aa..b7f1b764a41d0c550f47df13491b2d2d
          self.presentationDataDisposable?.dispose()
          self.sideListTopicIconsDisposable.dispose()
          self.storySubscriptionsDisposable?.dispose()
-@@ -388,6 +395,14 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
+@@ -388,6 +395,15 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
  
      override public func viewDidAppear(_ animated: Bool) {
          super.viewDidAppear(animated)
 +        if case .chatList(.root) = self.location, !self.previewing, !self.isSideList {
 +            if self.xgramQuoteObserver == nil {
++                XGramCryptoQuotes.shared.setVisible(self, visible: true)
 +                self.xgramQuoteObserver = NotificationCenter.default.addObserver(forName: XGramCryptoQuotes.didChange, object: nil, queue: .main) { [weak self] _ in
 +                    self?.headerContentUpdated(transition: .immediate)
 +                }
++                self.headerContentUpdated(transition: .immediate)
 +            }
-+            XGramCryptoQuotes.shared.setVisible(self, visible: true)
 +        }
          // The server's top icons follow the forum's topics (cached there for up to five minutes): fetched again on
          // every open of the side list (CLC:2246-2248).
          self.updateSideListTopicIcons()
-@@ -399,6 +414,9 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
+@@ -399,6 +415,11 @@ public final class ChatListV2Screen: ViewControllerComponentContainer, ChatListC
  
      override public func viewWillDisappear(_ animated: Bool) {
          super.viewWillDisappear(animated)
-+        if self.xgramQuoteObserver != nil {
++        if let xgramQuoteObserver = self.xgramQuoteObserver {
++            NotificationCenter.default.removeObserver(xgramQuoteObserver)
++            self.xgramQuoteObserver = nil
 +            XGramCryptoQuotes.shared.setVisible(self, visible: false)
 +        }
          // A pending delete is sent the moment the user opens a chat, switches tab or pops the screen (CLC:2728-2736).
@@ -39238,10 +39349,10 @@ index 0000000000000000000000000000000000000000..6f37164726d79ff80b8e10c9e8c8edb2
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelectionGesture.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelectionGesture.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d6257e91e0757d28ae990fb394171a84f11ce64f
+index 0000000000000000000000000000000000000000..0e82a1f11e101f4d5ef8e40a95d62f3c012591df
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelectionGesture.swift
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,85 @@
 +import UIKit
 +import TelegramCore
 +import Display
@@ -39257,28 +39368,35 @@ index 0000000000000000000000000000000000000000..d6257e91e0757d28ae990fb394171a84
 +        scroll: @escaping (CGFloat) -> Void,
 +        apply: @escaping (Set<AccountRecordId>?) -> Void
 +    ) {
-+        // Both Settings pages keep the account rows mounted. Resolve their order
-+        // once per stroke, then use live coordinates as the page scrolls.
++        // Keep the display-link path cheap. Check the full order and view
++        // identities only at the two ends of the stroke.
 +        var views: [UIView] = []
 +        var order: [AccountRecordId] = []
 +        var range: ItemRangeSelection<AccountRecordId>?
++        var expected: Set<AccountRecordId>?
 +        var last: AccountRecordId?
++
++        func orderedRows(in host: UIView) -> [(id: AccountRecordId, view: UIView, frame: CGRect)] {
++            return rows().map { row in
++                (id: row.id, view: row.view, frame: row.view.convert(row.view.bounds, to: host))
++            }.sorted { $0.frame.midY < $1.frame.midY }
++        }
 +
 +        let gesture = ItemRangeSelectionGesture(prepare: { [weak host] point in
 +            guard let host, let initial = selection() else { return nil }
-+            let ordered = rows().map { row in
-+                (id: row.id, view: row.view, frame: row.view.convert(row.view.bounds, to: host))
-+            }.sorted { $0.frame.midY < $1.frame.midY }
-+            guard let start = ordered.first(where: { $0.frame.contains(point) }) else { return nil }
++            let ordered = orderedRows(in: host)
++            let ids = ordered.map { $0.id }
++            guard Set(ids).count == ids.count, let start = ordered.first(where: { $0.frame.contains(point) }) else { return nil }
 +            views = ordered.map { $0.view }
-+            order = ordered.map { $0.id }
++            order = ids
++            expected = initial
 +            range = ItemRangeSelection(anchor: start.id, initial: initial)
 +            return point.x < max(viewport().minX, start.frame.minX) + 54.0 ? .check : .row
 +        }, viewport: {
-+            guard selection() != nil else { return .zero }
++            guard let current = selection(), expected == nil || current == expected else { return .zero }
 +            return viewport()
 +        }, update: { [weak host] point in
-+            guard let host, let range, let current = selection() else { return }
++            guard let host, let range, let current = selection(), current == expected else { return }
 +            // Stay in the range if the finger drifts sideways or passes the first/last row.
 +            guard let index = XGramAccountSelection.rowIndex(y: point.y, count: views.count, bottom: { i in
 +                let row = views[i]
@@ -39287,6 +39405,7 @@ index 0000000000000000000000000000000000000000..d6257e91e0757d28ae990fb394171a84
 +            let id = order[index]
 +            guard last != id, let next = range.selection(in: order, through: id) else { return }
 +            last = id
++            expected = next
 +            if next != current { apply(next) }
 +        }, scroll: { [weak host] distance in
 +            guard let host, let first = views.first, let last = views.last, selection() != nil else { return }
@@ -39297,16 +39416,21 @@ index 0000000000000000000000000000000000000000..d6257e91e0757d28ae990fb394171a84
 +                last: last.convert(last.bounds, to: host).maxY, top: frame.minY, bottom: frame.maxY
 +            )
 +            if delta != 0.0 { scroll(delta) }
-+        }, finish: { cancelled in
++        }, finish: { [weak host] cancelled in
 +            defer {
 +                views.removeAll()
 +                order.removeAll()
 +                range = nil
++                expected = nil
 +                last = nil
 +            }
 +            // A tap or a normal page swipe can prepare without ever starting a range.
-+            guard last != nil, let drag = range, let current = selection() else { return }
-+            let next = XGramAccountSelection.finished(current, initial: drag.initial, cancelled: cancelled, available: rows().map { $0.id })
++            guard let host, last != nil, let drag = range, let current = selection(), current == expected else { return }
++            let live = orderedRows(in: host)
++            let sameRows = host.window != nil && live.count == order.count && live.indices.allSatisfy { i in
++                live[i].id == order[i] && live[i].view === views[i]
++            }
++            let next = XGramAccountSelection.finished(current, initial: drag.initial, cancelled: cancelled || !sameRows, available: live.map { $0.id })
 +            if next != current { apply(next) }
 +        })
 +        gesture.autoscrollOffset = scrollOffset
