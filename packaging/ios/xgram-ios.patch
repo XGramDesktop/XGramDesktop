@@ -13967,6 +13967,53 @@ index 0000000000000000000000000000000000000000..a98599e496b593ab738fa2a0fff22edc
 +                "submodules/Display/Source/ItemRangeSelection.swift", main, "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
+diff --git a/build-system/xgram/test_scroll_boundaries.py b/build-system/xgram/test_scroll_boundaries.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..403b3f3651558277eafbeb67708cfef7aad9652e
+--- /dev/null
++++ b/build-system/xgram/test_scroll_boundaries.py
+@@ -0,0 +1,41 @@
++"""One-finger selection should back off at a stationary list edge in all list engines."""
++from pathlib import Path
++import unittest
++
++ROOT = Path(__file__).resolve().parents[2] / "submodules"
++PEER = ROOT / "TelegramUI/Components/PeerInfo"
++DISPLAY = ROOT / "Display/Source"
++
++
++class ScrollBoundaries(unittest.TestCase):
++    def test_compare_live_positions_across_the_scroll_request(self):
++        gesture = (DISPLAY / "ItemRangeSelectionGesture.swift").read_text(encoding="utf-8")
++        step = gesture.split("private func step(", 1)[1].split("public override func touchesEnded", 1)[0]
++        self.assertIn("self.autoscrollOffset?() ?? self.autoscrollView?.contentOffset.y", gesture)
++        self.assertIn("let before = self.scrollPosition", step)
++        self.assertIn("before == self.scrollPosition", step)
++        self.assertLess(step.index("let before"), step.index("self.scroll("))
++        self.assertLess(step.index("self.scroll("), step.index("before == self.scrollPosition"))
++        self.assertIn("self.displayLink === link", step)
++        self.assertIn("link.isPaused = true", step)
++
++    def test_both_chat_engines_report_position(self):
++        gesture = (ROOT / "ChatListUI/Sources/XGramChatRangeSelection.swift").read_text(encoding="utf-8")
++        self.assertIn("gesture.autoscrollOffset = scrollOffset", gesture)
++        old = (ROOT / "ChatListUI/Sources/Node/ChatListNode.swift").read_text(encoding="utf-8")
++        new = (ROOT / "TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2SelectionPan.swift").read_text(encoding="utf-8")
++        self.assertIn("scrollOffset: { [weak self] in self?.scroller.contentOffset.y }", old)
++        self.assertIn("scrollOffset: { [weak page] in page?.listView.coreList.currentScrollOffset }", new)
++
++    def test_contact_scroller_is_observed_without_retaining_its_list(self):
++        contacts = (ROOT / "ContactListUI/Sources/ContactListNode.swift").read_text(encoding="utf-8")
++        self.assertIn("gesture.autoscrollView = list.scroller", contacts)
++        self.assertIn("weak var autoscrollView", (DISPLAY / "ItemRangeSelectionGesture.swift").read_text(encoding="utf-8"))
++
++    def test_both_account_screens_use_their_own_offsets(self):
++        gesture = (PEER / "AccountPeerContextItem/Sources/XGramAccountSelectionGesture.swift").read_text(encoding="utf-8")
++        self.assertIn("gesture.autoscrollOffset = scrollOffset", gesture)
++        modern = (PEER / "ProfileScreen/Sources/Settings/SettingsScreenComponent.swift").read_text(encoding="utf-8")
++        legacy = (PEER / "PeerInfoScreen/Sources/PeerInfoScreen.swift").read_text(encoding="utf-8")
++        self.assertIn("scrollOffset: { [weak self] in self?.core.pageScroller.offset }", modern)
++        self.assertIn("scrollOffset: { [weak self] in self?.scrollNode.view.contentOffset.y }", legacy)
 diff --git a/build-system/xgram/test_selection_resources.py b/build-system/xgram/test_selection_resources.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..35285f166d9244275d472595559954a33e618ff7
@@ -15830,7 +15877,7 @@ index fda06c0cf362cda89da209587540aed9b5c87523..b591aeb966602886b5ddfbd7775fd1ba
                  peerRevealOptions = []
                  peerLeftRevealOptions = []
 diff --git a/submodules/ChatListUI/Sources/Node/ChatListNode.swift b/submodules/ChatListUI/Sources/Node/ChatListNode.swift
-index ab60a3b2be1443a836aa864ec0ac8539e939a530..d1aa73189ad0662dea40cb76cc1390039e10518a 100644
+index ab60a3b2be1443a836aa864ec0ac8539e939a530..802b00610db8aa3b2c3bf6f2435a3c870c2518e3 100644
 --- a/submodules/ChatListUI/Sources/Node/ChatListNode.swift
 +++ b/submodules/ChatListUI/Sources/Node/ChatListNode.swift
 @@ -1549,6 +1549,7 @@ public final class ChatListNode: ListViewImpl {
@@ -15878,7 +15925,7 @@ index ab60a3b2be1443a836aa864ec0ac8539e939a530..d1aa73189ad0662dea40cb76cc139003
 +                return Array(entries.reversed())
 +            }, peerAt: { [weak self] point in
 +                self?.peerAtPoint(point)?.id
-+            }, scroll: { [weak self] distance in
++            }, scrollOffset: { [weak self] in self?.scroller.contentOffset.y }, scroll: { [weak self] distance in
 +                _ = self?.scrollWithDirection(distance < 0.0 ? .up : .down, distance: abs(distance))
 +            }, apply: { [weak self] ids, peers in
 +                guard let self else { return }
@@ -17725,10 +17772,10 @@ index 0000000000000000000000000000000000000000..5b076482bd43590107444af66c8955ed
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramChatRangeSelection.swift b/submodules/ChatListUI/Sources/XGramChatRangeSelection.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..ea63ef3bf32bd9cb7e532e5441e635cd53253153
+index 0000000000000000000000000000000000000000..e54ef1566fe29eae8fba3168933e70af9997ab08
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramChatRangeSelection.swift
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,82 @@
 +import UIKit
 +import TelegramCore
 +import Display
@@ -17744,6 +17791,7 @@ index 0000000000000000000000000000000000000000..ea63ef3bf32bd9cb7e532e5441e635cd
 +        limit: @escaping () -> Int,
 +        entries: @escaping () -> [ChatListNodeEntry],
 +        peerAt: @escaping (CGPoint) -> EnginePeer.Id?,
++        scrollOffset: @escaping () -> CGFloat?,
 +        scroll: @escaping (CGFloat) -> Void,
 +        apply: @escaping (Set<EnginePeer.Id>, [EnginePeer.Id: EnginePeer]) -> Void
 +    ) {
@@ -17805,6 +17853,7 @@ index 0000000000000000000000000000000000000000..ea63ef3bf32bd9cb7e532e5441e635cd
 +            initialMap = [:]
 +            last = nil
 +        })
++        gesture.autoscrollOffset = scrollOffset
 +        view.addGestureRecognizer(gesture)
 +        pan?.require(toFail: gesture)
 +    }
@@ -18989,7 +19038,7 @@ index 00879c09e3311d0a4c1d5c5b2ca7be41872d5f8f..0a2083f211fff49c8b712b4dd5b27c4c
                  }
                  
 diff --git a/submodules/ContactListUI/Sources/ContactListNode.swift b/submodules/ContactListUI/Sources/ContactListNode.swift
-index 65047bf5075ee18565d81b7e258b9475bfaccbb2..fcc9ae154d90aebf7d0483e6805b654308127d02 100644
+index 65047bf5075ee18565d81b7e258b9475bfaccbb2..86918325b449216b5fc541cc18e435f8ef86c802 100644
 --- a/submodules/ContactListUI/Sources/ContactListNode.swift
 +++ b/submodules/ContactListUI/Sources/ContactListNode.swift
 @@ -54,6 +54,7 @@ private enum ContactListNodeEntryId: Hashable {
@@ -19121,7 +19170,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..fcc9ae154d90aebf7d0483e6805b6543
              self?.activateSearch?()
          }, authorize: {
              authorizeImpl?()
-@@ -2164,9 +2199,80 @@ public final class ContactListNode: ASDisplayNode {
+@@ -2164,9 +2199,81 @@ public final class ContactListNode: ASDisplayNode {
              self?.openPrivacyPolicy?()
          }
          
@@ -19174,6 +19223,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..fcc9ae154d90aebf7d0483e6805b6543
 +            drag = nil
 +            last = nil
 +        })
++        gesture.autoscrollView = list.scroller
 +        self.contactRangeGesture = gesture
 +        gesture.isEnabled = self.selectionState != nil
 +        list.view.addGestureRecognizer(gesture)
@@ -19202,7 +19252,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..fcc9ae154d90aebf7d0483e6805b6543
      public func updateSelectedChatLocation(_ chatLocation: ChatLocation?, progress: CGFloat, transition: ContainedViewLayoutTransition) {
          self.interaction?.itemHighlighting.update(chatLocation: chatLocation, progress: progress)
          
-@@ -2189,6 +2295,31 @@ public final class ContactListNode: ASDisplayNode {
+@@ -2189,6 +2296,31 @@ public final class ContactListNode: ASDisplayNode {
          }
      }
      
@@ -19234,7 +19284,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..fcc9ae154d90aebf7d0483e6805b6543
      public func updatePendingRemovalPeerIds(_ f: (Set<EnginePeer.Id>) -> Set<EnginePeer.Id>) {
          let updatedPendingRemovalPeerIds = f(self.pendingRemovalPeerIds)
          if updatedPendingRemovalPeerIds != self.pendingRemovalPeerIds {
-@@ -2324,8 +2455,11 @@ public final class ContactListNode: ASDisplayNode {
+@@ -2324,8 +2456,11 @@ public final class ContactListNode: ASDisplayNode {
                      self.hasContactsUpdated?(isFirstContents)
                  }
                  
@@ -20268,10 +20318,10 @@ index 0000000000000000000000000000000000000000..890c099fbdd72c0c76ff54c7570d797b
 +}
 diff --git a/submodules/Display/Source/ItemRangeSelectionGesture.swift b/submodules/Display/Source/ItemRangeSelectionGesture.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..bb5a8b9af28607fc5a4d04dc869b0893ba1ab192
+index 0000000000000000000000000000000000000000..2fb0ca7db78a0dd5e763135f4d7e2bc26ce9e9d7
 --- /dev/null
 +++ b/submodules/Display/Source/ItemRangeSelectionGesture.swift
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,198 @@
 +import UIKit
 +
 +/// Installed on a stationary viewport. Fast vertical swipes off the checks
@@ -20289,11 +20339,16 @@ index 0000000000000000000000000000000000000000..bb5a8b9af28607fc5a4d04dc869b0893
 +    private var startTime: TimeInterval = 0.0
 +    private var point = CGPoint.zero
 +    private var displayLink: CADisplayLink?
++    private var pauseRevision: UInt64 = 0
 +    private var active = false
 +
-+    // UIKit-backed lists can tell when a scroll request hit a boundary.
-+    // Other list engines retain their own scrolling and pagination behavior.
++    // Measure the actual scroll engine, which may be separate from the host
++    // view of the recognizer. An absent measurement keeps full-rate tracking.
 +    public weak var autoscrollView: UIScrollView?
++    public var autoscrollOffset: (() -> CGFloat?)?
++    private var scrollPosition: CGFloat? {
++        return self.autoscrollOffset?() ?? self.autoscrollView?.contentOffset.y
++    }
 +
 +    private var trackingRange: Bool {
 +        return self.active && self.isEnabled && (self.state == .began || self.state == .changed)
@@ -20340,6 +20395,7 @@ index 0000000000000000000000000000000000000000..bb5a8b9af28607fc5a4d04dc869b0893
 +        }
 +        self.point = touch.location(in: view)
 +        if !self.active {
++            guard self.state == .possible else { return }
 +            let dx = abs(self.point.x - self.origin.x)
 +            let dy = abs(self.point.y - self.origin.y)
 +            guard max(dx, dy) >= 6.0 else {
@@ -20405,16 +20461,21 @@ index 0000000000000000000000000000000000000000..bb5a8b9af28607fc5a4d04dc869b0893
 +            return
 +        }
 +        let dt = min(1.0 / 30.0, link.targetTimestamp - link.timestamp)
-+        let before = self.autoscrollView?.contentOffset.y
++        let before = self.scrollPosition
 +        self.scroll(self.velocity(in: rect) * CGFloat(dt))
 +        guard self.displayLink === link, self.trackingRange else { return }
 +        self.trackPoint()
-+        if let before, before == self.autoscrollView?.contentOffset.y, self.displayLink === link {
++        if let before, before == self.scrollPosition, self.displayLink === link {
 +            // At either end, periodically check for a newly loaded page. A
 +            // finger movement resumes full-rate tracking immediately.
 +            link.isPaused = true
++            // A movement can resume and pause this same link several times
++            // within 120 ms. Only the most recent pause may schedule a frame.
++            self.pauseRevision &+= 1
++            let revision = self.pauseRevision
 +            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self, weak link] in
-+                guard let self, let link, self.displayLink === link else { return }
++                guard let self, let link, self.displayLink === link,
++                      self.pauseRevision == revision, link.isPaused else { return }
 +                guard self.trackingRange else { self.stopScrolling(); return }
 +                link.isPaused = false
 +            }
@@ -36572,7 +36633,7 @@ index 2e1ee6eb8b848b7d7165ab9f31ca9561cabbf182..15462ca8ace269c73e6f0f1a91c9ee33
          if self.componentView?.headerHost?.headerView?.storiesUnlocked == true {
              self.shared.shouldFixStoryOrder = true
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2SelectionPan.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2SelectionPan.swift
-index 5311b3c3fa33c58c5f1dfaecfb87e202569cd6cb..d5278a4c129c4780124f2e5c4b825385c4726ade 100644
+index 5311b3c3fa33c58c5f1dfaecfb87e202569cd6cb..ca931fc5101dab88d42bef04123706d69325a2a3 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2SelectionPan.swift
 +++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2SelectionPan.swift
 @@ -31,6 +31,35 @@ final class ChatListV2SelectionPan: NSObject {
@@ -36592,7 +36653,7 @@ index 5311b3c3fa33c58c5f1dfaecfb87e202569cd6cb..d5278a4c129c4780124f2e5c4b825385
 +                page?.data.current?.entries ?? []
 +            }, peerAt: { [weak self] point in
 +                self?.row(at: point)?.peer.id
-+            }, scroll: { [weak page] distance in
++            }, scrollOffset: { [weak page] in page?.listView.coreList.currentScrollOffset }, scroll: { [weak page] distance in
 +                _ = page?.listView.coreList.scroll(by: -distance)
 +            }, apply: { [weak page] ids, peers in
 +                guard let host = page?.data.interactionHost else { return }
@@ -37778,10 +37839,10 @@ index 0000000000000000000000000000000000000000..6f37164726d79ff80b8e10c9e8c8edb2
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelectionGesture.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelectionGesture.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..da657593b688370288eca432aee11b242523d420
+index 0000000000000000000000000000000000000000..d6257e91e0757d28ae990fb394171a84f11ce64f
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountSelectionGesture.swift
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +import UIKit
 +import TelegramCore
 +import Display
@@ -37793,6 +37854,7 @@ index 0000000000000000000000000000000000000000..da657593b688370288eca432aee11b24
 +        viewport: @escaping () -> CGRect,
 +        rows: @escaping () -> [(id: AccountRecordId, view: UIView)],
 +        selection: @escaping () -> Set<AccountRecordId>?,
++        scrollOffset: @escaping () -> CGFloat?,
 +        scroll: @escaping (CGFloat) -> Void,
 +        apply: @escaping (Set<AccountRecordId>?) -> Void
 +    ) {
@@ -37848,6 +37910,7 @@ index 0000000000000000000000000000000000000000..da657593b688370288eca432aee11b24
 +            let next = XGramAccountSelection.finished(current, initial: drag.initial, cancelled: cancelled, available: rows().map { $0.id })
 +            if next != current { apply(next) }
 +        })
++        gesture.autoscrollOffset = scrollOffset
 +        host.addGestureRecognizer(gesture)
 +        pan.require(toFail: gesture)
 +    }
@@ -38592,7 +38655,7 @@ index 7dcf0dc078351fe5d565bbcfeb611a12b2f7aead..ea1276b704a8867a790d3992a5810d6b
          var canAddMembers = false
          if case let .legacyGroup(group) = data.peer {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
-index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..77a2e383b29753005396b5b67c18de5ab25ca992 100644
+index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..579ed12218d43c2472aa2315c130331cb529c815 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 @@ -165,6 +165,8 @@ enum PeerInfoContextSubject {
@@ -38997,7 +39060,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..77a2e383b29753005396b5b67c18de5a
 +            }
 +        }, selection: { [weak self] in
 +            return self?.selectedAccountIds
-+        }, scroll: { [weak self] delta in
++        }, scrollOffset: { [weak self] in self?.scrollNode.view.contentOffset.y }, scroll: { [weak self] delta in
 +            guard let scroll = self?.scrollNode.view else { return }
 +            let maximum = max(0.0, scroll.contentSize.height + scroll.contentInset.bottom - scroll.bounds.height)
 +            scroll.contentOffset.y = min(maximum, max(0.0, scroll.contentOffset.y + delta))
@@ -43854,7 +43917,7 @@ index e7cec918b759ea3ea2b456e97a93cfd885c64b74..d954fbbc3a34280d890467a7d39f2ec9
          |> deliverOnMainQueue).startStrict(next: { [weak self] data, presentationData in
              guard let self else {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
-index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..050c0ff7b55500ebfa8df3c99422bb6207648951 100644
+index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..c7ae2ff03f3d73c1b3961ea7888244ba52dcde11 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
 @@ -18,6 +18,7 @@ import ItemListPeerItem
@@ -43934,7 +43997,7 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..050c0ff7b55500ebfa8df3c99422bb62
 +                }
 +            }, selection: { [weak self] in
 +                return self?.selectedAccountIds
-+            }, scroll: { [weak self] delta in
++            }, scrollOffset: { [weak self] in self?.core.pageScroller.offset }, scroll: { [weak self] delta in
 +                guard let page = self?.core.pageScroller else { return }
 +                page.setOffset(min(page.maxOffset, max(0.0, page.offset + delta)))
 +            }, apply: { [weak self] selected in
