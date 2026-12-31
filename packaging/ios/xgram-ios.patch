@@ -14626,10 +14626,10 @@ index 0000000000000000000000000000000000000000..af3f18afb6b657aa2fc6735d856d4781
 +    unittest.main()
 diff --git a/build-system/xgram/test_player_lifetime.py b/build-system/xgram/test_player_lifetime.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ecd4f6316eedcaaf370039f4308a3e8211b1fc40
+index 0000000000000000000000000000000000000000..0bb65e3a60dc238e01c408920ffd8ea9b5b9044b
 --- /dev/null
 +++ b/build-system/xgram/test_player_lifetime.py
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,131 @@
 +"""Offline source guards for player handoff, queue changes and idle work."""
 +from pathlib import Path
 +import unittest
@@ -14740,6 +14740,16 @@ index 0000000000000000000000000000000000000000..ecd4f6316eedcaaf370039f4308a3e82
 +        self.assertIn("self.stateValue?.loading == true", control)
 +        self.assertIn("self.scheduledPlaybackAction = .pause", control)
 +        self.assertIn("self.scheduledPlaybackAction = .play", control)
++
++    def test_paused_music_restores_saved_position_without_starting_playback(self):
++        apply = section(self.player, "switch scheduledPlaybackAction {", "if strongSelf.currentPlayedToEnd")
++        paused = section(apply, "case .pause:", "case .togglePlayPause:")
++        self.assertIn("strongSelf.type == .music, let scheduledStartTime", paused)
++        self.assertIn("case let .audio(player) = playbackItem", paused)
++        self.assertIn("player.seek(timestamp: scheduledStartTime, play: false)", paused)
++        self.assertIn("playbackItem.pause()", paused)
++        self.assertNotIn(".play()", paused)
++        self.assertNotIn("playOnceWithSound", paused)
 +
 +    def test_cover_preferences_do_not_relayout_player_on_unrelated_changes(self):
 +        node = (UI / "OverlayAudioPlayerControllerNode.swift").read_text(encoding="utf-8")
@@ -55434,7 +55444,7 @@ index 6182073cca8334142f9da00c7d9ca1e54567820e..7c6f31bd734b875aa311419116a1bc3a
                  if let primaryId = primaryId {
                      if let index = self.activeAccountsValue?.accounts.firstIndex(where: { $0.0 == primaryId }) {
 diff --git a/submodules/TelegramUI/Sources/SharedMediaPlayer.swift b/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
-index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..f711fe34cf5356d424fccea1f700f5b7da6f9abd 100644
+index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..fd3234ac4281e85e17eae274b7127172a3bb39b5 100644
 --- a/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
 +++ b/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
 @@ -158,9 +158,13 @@ final class SharedMediaPlayer {
@@ -55512,7 +55522,22 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..f711fe34cf5356d424fccea1f700f5b7
                                      switch strongSelf.playlist.looping {
                                          case .item:
                                              strongSelf.playbackItem?.seek(0.0)
-@@ -335,6 +367,13 @@ final class SharedMediaPlayer {
+@@ -306,7 +338,13 @@ final class SharedMediaPlayer {
+                                             }
+                                     }
+                                 case .pause:
+-                                    playbackItem.pause()
++                                    // A pause during the first load replaces the
++                                    // play command but keeps its resume position.
++                                    if strongSelf.type == .music, let scheduledStartTime, case let .audio(player) = playbackItem {
++                                        player.seek(timestamp: scheduledStartTime, play: false)
++                                    } else {
++                                        playbackItem.pause()
++                                    }
+                                 case .togglePlayPause:
+                                     playbackItem.togglePlayPause()
+                             }
+@@ -335,6 +373,13 @@ final class SharedMediaPlayer {
                  
                  let updatePlaybackState = strongSelf.stateValue != state || strongSelf.playbackItem != previousPlaybackItem
                  strongSelf.stateValue = state
@@ -55526,7 +55551,7 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..f711fe34cf5356d424fccea1f700f5b7
                  
                  if updatePlaybackState {
                      let playlistId = strongSelf.playlist.id
-@@ -419,6 +458,7 @@ final class SharedMediaPlayer {
+@@ -419,6 +464,7 @@ final class SharedMediaPlayer {
          self.markItemAsPlayedDisposable.dispose()
          self.inForegroundDisposable?.dispose()
          self.playbackStateValueDisposable?.dispose()
@@ -55534,7 +55559,7 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..f711fe34cf5356d424fccea1f700f5b7
          self.prefetchDisposable.dispose()
          self.audioLevelDisposable.dispose()
          
-@@ -437,9 +477,18 @@ final class SharedMediaPlayer {
+@@ -437,9 +483,18 @@ final class SharedMediaPlayer {
          }
      }
      
@@ -55553,7 +55578,7 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..f711fe34cf5356d424fccea1f700f5b7
                  self.scheduledPlaybackAction = .play
                  self.playlist.control(.next)
              case .previous:
-@@ -447,10 +496,32 @@ final class SharedMediaPlayer {
+@@ -447,10 +502,32 @@ final class SharedMediaPlayer {
                  if let playbackStateValue = self._playbackStateValue, case let .item(item) = playbackStateValue, item.status.duration > threshold, item.status.timestamp > threshold {
                      self.control(.seek(0.0))
                  } else {
@@ -55586,7 +55611,7 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..f711fe34cf5356d424fccea1f700f5b7
                  if let playbackItem = self.playbackItem {
                      switch action {
                          case .play:
-@@ -489,6 +560,12 @@ final class SharedMediaPlayer {
+@@ -489,6 +566,12 @@ final class SharedMediaPlayer {
      }
      
      func stop() {
@@ -55599,7 +55624,7 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..f711fe34cf5356d424fccea1f700f5b7
          if let playbackItem = self.playbackItem {
              switch playbackItem {
                  case let .audio(player):
-@@ -501,7 +578,7 @@ final class SharedMediaPlayer {
+@@ -501,7 +584,7 @@ final class SharedMediaPlayer {
      
      private func updatePrefetchItems(item: SharedMediaPlaylistItem?, previousItem: SharedMediaPlaylistItem?, nextItem: SharedMediaPlaylistItem?, ordering: MusicPlaybackSettingsOrder) {
          var prefetchItems: (SharedMediaPlaybackDataSource, SharedMediaPlaybackDataSource)?
