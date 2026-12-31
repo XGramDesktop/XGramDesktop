@@ -10502,10 +10502,10 @@ index 0000000000000000000000000000000000000000..e2cbb2c3884a0beb78deb03d3f36dcca
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
 diff --git a/build-system/xgram/test_lab.py b/build-system/xgram/test_lab.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ec3a097bf1c8aabadf20f2fdbe9b195b0a0a925d
+index 0000000000000000000000000000000000000000..92bf74530448c29b77075fe829f058b16bcc5aed
 --- /dev/null
 +++ b/build-system/xgram/test_lab.py
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,94 @@
 +from pathlib import Path
 +import tempfile
 +import platform
@@ -10576,6 +10576,17 @@ index 0000000000000000000000000000000000000000..ec3a097bf1c8aabadf20f2fdbe9b195b
 +    prefs.migrate(defaults: store)
 +    precondition(!on("A10.gif") && on("A09") && on("B06") && !on("B15.avatar"))
 +    precondition(on("A11") == (active == true))
++    prefs.setQuickAction("pin", at: 1, defaults: store)
++    precondition(prefs.quickActions(defaults: store) == ["reply", "pin", "forward", "select", "delete"])
++    prefs.setQuickAction("", at: 2, defaults: store)
++    prefs.setQuickAction("delete", at: 0, defaults: store)
++    precondition(prefs.quickActions(defaults: store) == ["delete", "pin", "", "select", "reply"])
++    store.set(["reply", "reply", "unknown"], forKey: prefs.prefix + "order")
++    prefs.setQuickAction("edit", at: 4, defaults: store)
++    prefs.setQuickAction("copy", at: -1, defaults: store)
++    precondition(prefs.quickActions(defaults: store) == ["reply", "", "", "", "edit"])
++    prefs.reset(defaults: store)
++    precondition(prefs.quickActions(defaults: store) == ["reply", "copy", "forward", "select", "delete"])
 +    precondition(store.string(forKey: "archive") == "sample")
 +    precondition(store.string(forKey: prefs.prefix + "untouched") == "keep")
 +    precondition(store.data(forKey: "XGram.ghost.sharedOptions") == Data([1, 2, 3]))
@@ -21585,10 +21596,10 @@ index 0000000000000000000000000000000000000000..2472d4b618b974a98b6ddafac0c9489f
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..3bfbb7e373137fed442fca2e7f2136895c9a4e44
+index 0000000000000000000000000000000000000000..699d349c37038872ac4829ee802ec628708db8c4
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
-@@ -0,0 +1,977 @@
+@@ -0,0 +1,968 @@
 +import Foundation
 +import AccountContext
 +import AlertUI
@@ -21841,11 +21852,11 @@ index 0000000000000000000000000000000000000000..3bfbb7e373137fed442fca2e7f213689
 +        group(130, "Меню сообщения", "Message menu")
 +        toggle(131, "A09", "Панель быстрых действий", "Quick action bar", "кнопки порядок контекстное меню")
 +        toggle(132, "B16", "Дополнительные команды в «Ещё»", "Group extra actions under More")
-+        let orderKeys = ["reply", "copy", "forward", "edit", "pin", "select", "delete"]
++        let orderKeys = XGramPreferences.quickActionKeys
 +        let labels = [strings.Conversation_ContextMenuReply, strings.Conversation_ContextMenuCopy, strings.Conversation_ContextMenuForward, strings.Conversation_MessageDialogEdit, strings.Conversation_Pin, strings.Conversation_ContextMenuSelect, strings.Conversation_ContextMenuDelete]
-+        let priority = UserDefaults.standard.stringArray(forKey: XGramPreferences.prefix + "order") ?? ["reply", "copy", "forward", "select", "delete"]
-+        for slot in 0 ..< 5 {
-+            let item = priority.indices.contains(slot) ? orderKeys.firstIndex(of: priority[slot]) : nil
++        let priority = XGramPreferences.quickActions()
++        for slot in priority.indices {
++            let item = orderKeys.firstIndex(of: priority[slot])
 +            let label = item.map { labels[$0] } ?? "—"
 +            row(Int32(133 + slot), "Действие \(slot + 1)", "Action \(slot + 1)", .disclosure(label: label), .quickSlot(slot), label + " порядок меню quick actions")
 +        }
@@ -22149,20 +22160,11 @@ index 0000000000000000000000000000000000000000..3bfbb7e373137fed442fca2e7f213689
 +        case let .quickSlot(slot):
 +            let strings = context.sharedContext.currentPresentationData.with { $0.strings }
 +            let ru = strings.baseLanguageCode.hasPrefix("ru")
-+            let keys = ["reply", "copy", "forward", "edit", "pin", "select", "delete", ""]
++            let keys = XGramPreferences.quickActionKeys + [""]
 +            let labels = [strings.Conversation_ContextMenuReply, strings.Conversation_ContextMenuCopy, strings.Conversation_ContextMenuForward, strings.Conversation_MessageDialogEdit, strings.Conversation_Pin, strings.Conversation_ContextMenuSelect, strings.Conversation_ContextMenuDelete, ru ? "Убрать" : "Remove"]
 +            var actions = zip(keys, labels).map { key, label in
 +                TextAlertAction(type: .genericAction, title: label, action: {
-+                    var order = UserDefaults.standard.stringArray(forKey: XGramPreferences.prefix + "order") ?? ["reply", "copy", "forward", "select", "delete"]
-+                    if key.isEmpty {
-+                        if order.indices.contains(slot) { order.remove(at: slot) }
-+                    } else if let other = order.firstIndex(of: key), order.indices.contains(slot) {
-+                        order.swapAt(other, slot)
-+                    } else {
-+                        order.removeAll { $0 == key }
-+                        order.insert(key, at: min(slot, order.count))
-+                    }
-+                    UserDefaults.standard.set(Array(order.prefix(5)), forKey: XGramPreferences.prefix + "order")
++                    XGramPreferences.setQuickAction(key, at: slot)
 +                    refresh()
 +                })
 +            }
@@ -25909,10 +25911,10 @@ index 0000000000000000000000000000000000000000..9bff1e25f3938ae4f618175433d7fd7a
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramPreferences.swift b/submodules/TelegramCore/Sources/Settings/XGramPreferences.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..75c4c121c970f0cda0cd2da420c43482b77916bf
+index 0000000000000000000000000000000000000000..6208ee8108073ae31cb999b2ee91c7bbec09e9ab
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramPreferences.swift
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,128 @@
 +import Foundation
 +
 +/// User choices only. Commands are available when the current content permits them.
@@ -25994,6 +25996,32 @@ index 0000000000000000000000000000000000000000..75c4c121c970f0cda0cd2da420c43482
 +        if let value { defaults.set(value, forKey: prefix + key) }
 +        else { defaults.removeObject(forKey: prefix + key) }
 +        NotificationCenter.default.post(name: changed, object: key)
++    }
++
++    public static let quickActionKeys = ["reply", "copy", "forward", "edit", "pin", "select", "delete"]
++    private static let defaultActions = ["reply", "copy", "forward", "select", "delete"]
++
++    public static func quickActions(defaults: UserDefaults = .standard) -> [String] {
++        prepare(defaults)
++        let saved = defaults.stringArray(forKey: prefix + "order") ?? defaultActions
++        var seen = Set<String>()
++        return defaultActions.indices.map { index in
++            guard saved.indices.contains(index) else { return "" }
++            let key = saved[index]
++            return quickActionKeys.contains(key) && seen.insert(key).inserted ? key : ""
++        }
++    }
++
++    public static func setQuickAction(_ key: String, at slot: Int, defaults: UserDefaults = .standard) {
++        var order = quickActions(defaults: defaults)
++        guard order.indices.contains(slot), key.isEmpty || quickActionKeys.contains(key) else { return }
++        if !key.isEmpty, let previous = order.firstIndex(of: key) {
++            order.swapAt(previous, slot)
++        } else {
++            order[slot] = key
++        }
++        defaults.set(order, forKey: prefix + "order")
++        NotificationCenter.default.post(name: changed, object: "order")
 +    }
 +
 +    public static func lyricsKey(_ accountId: Int64) -> String {
@@ -45548,7 +45576,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f4
          var appliedDeleteAnimationCorrelationIds = Set<UInt32>()
          if !self.currentDeleteAnimationCorrelationIds.isEmpty && self.allowDustEffect {
 diff --git a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
-index 43adb0dd86aca259958daf4f835bc24383ff683d..d8c08a3869eb66355c3592f31256a5eea924a0b2 100644
+index 43adb0dd86aca259958daf4f835bc24383ff683d..cc8635274c08b95e93f19e2e01996cd5681d690f 100644
 --- a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
 +++ b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
 @@ -491,7 +491,7 @@ private func ephemeralReplacementContextMenuItems(chatPresentationInterfaceState
@@ -45627,7 +45655,7 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..d8c08a3869eb66355c3592f31256a5ee
 +    if !quick && !more { return result }
 +    var shortcuts: [ContextMenuActionItem] = []
 +    if quick {
-+        let priority = UserDefaults.standard.stringArray(forKey: XGramPreferences.prefix + "order") ?? ["reply", "copy", "forward", "select", "delete"]
++        let priority = XGramPreferences.quickActions()
 +        let map: [String: [String]] = [
 +            "reply": [strings.Conversation_ContextMenuReply],
 +            "copy": [strings.Conversation_ContextMenuCopy],
@@ -45637,7 +45665,7 @@ index 43adb0dd86aca259958daf4f835bc24383ff683d..d8c08a3869eb66355c3592f31256a5ee
 +            "select": [strings.Conversation_ContextMenuSelect],
 +            "delete": [strings.Conversation_ContextMenuDelete]
 +        ]
-+        for key in priority.prefix(5) {
++        for key in priority where !key.isEmpty {
 +            guard let titles = map[key], let i = result.firstIndex(where: { entry in
 +                if case let .action(a) = entry, a.action != nil, titles.contains(a.text) {
 +                    if case .disabled = a.textColor { return false }
