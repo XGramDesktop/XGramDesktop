@@ -7092,10 +7092,10 @@ index 0000000000000000000000000000000000000000..d6f75634eb2a0f580e4e6068670e9e85
 +}
 diff --git a/build-system/xgram/ChatToolChecks.swift b/build-system/xgram/ChatToolChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b9d1f4c85b51dc9393417f9af9a5732737189ed7
+index 0000000000000000000000000000000000000000..8832b6d74d4943a72dcd0cefc311f5002ee09fc2
 --- /dev/null
 +++ b/build-system/xgram/ChatToolChecks.swift
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,95 @@
 +import Foundation
 +
 +@main
@@ -7136,6 +7136,11 @@ index 0000000000000000000000000000000000000000..b9d1f4c85b51dc9393417f9af9a57327
 +        precondition(XGramTextTools.shortSummary("").isEmpty)
 +        precondition(XGramTextTools.shortSummary("Раз.\nДва.\nРаз.") == "• Раз.\n• Два.")
 +        precondition(XGramTextTools.shortSummary("A\nB\nC", limit: 2).split(separator: "\n").count == 2)
++        precondition(XGramTextTools.shortSummary("A\nB\nC?", limit: 2) == "• A\n• C?")
++        precondition(XGramTextTools.shortSummary("День\nДЕНЬ\nНочь", limit: 0).isEmpty)
++        precondition(XGramTextTools.shortSummary("Alpha\nALPHA\nbeta\nGamma", limit: 2) == "• Alpha\n• beta")
++        precondition(XGramTextTools.shortSummary(String(repeating: "abc def\n", count: 3000)) == "• abc def")
++        precondition(XGramTextTools.clean(" \n\n a \t b \r\n   \n \n c   \n") == "a b\n\nc")
 +        let library = XGramTextLibrary(replies: [XGramTextEntry("Добрый день!")], searches: [XGramTextEntry("order,invoice")])
 +        let copy = try JSONDecoder().decode(XGramTextLibrary.self, from: JSONEncoder().encode(library))
 +        precondition(copy == library)
@@ -15208,10 +15213,10 @@ index 0000000000000000000000000000000000000000..8912e770e87a2e6bc680c833a78aef65
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
 diff --git a/build-system/xgram/test_text_resources.py b/build-system/xgram/test_text_resources.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b3b1a603a0ab26b750200904a92a4e7751d4a3d0
+index 0000000000000000000000000000000000000000..7ee965196a2727be4f970bef421db151645b0558
 --- /dev/null
 +++ b/build-system/xgram/test_text_resources.py
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,54 @@
 +"""Guards for chat text work and cancellation. Executable cases in ChatToolChecks.swift."""
 +from pathlib import Path
 +import unittest
@@ -15224,6 +15229,23 @@ index 0000000000000000000000000000000000000000..b3b1a603a0ab26b750200904a92a4e77
 +
 +
 +class TextResources(unittest.TestCase):
++    def test_long_summaries_do_not_retain_all_sentences_twice_or_sort_every_score(self):
++        body = TOOLS.split("static func shortSummary(", 1)[1].split("static func clean(", 1)[0]
++        self.assertNotIn("unique.indices.sorted", body)
++        self.assertNotIn("var words: [Set<String>]", body)
++        self.assertNotIn("let lines = text.split", body)
++        self.assertIn("best.count > limit", body)
++        self.assertIn("guard limit > 0", body)
++        self.assertIn("guard !Task.isCancelled", body.split("var best:", 1)[1])
++
++    def test_old_transform_can_stop_before_materializing_the_next_line(self):
++        task = VIEW.split("private func runText(", 1)[1].split("private func transform(", 1)[0]
++        self.assertNotIn("conversation?.map(", task)
++        self.assertIn("guard !Task.isCancelled", task.split("for line in conversation", 1)[1])
++        clean = TOOLS.split("static func clean(", 1)[1].split("static func extractLinks(", 1)[0]
++        self.assertIn("Task.isCancelled", clean)
++        self.assertNotIn("text.split(", clean)
++
 +    def test_editor_actions_cannot_block_render_or_overwrite_a_new_draft(self):
 +        for name in ("links", "clean", "uppercase", "lowercase", "summary"):
 +            self.assertIn("runText(." + name, VIEW)
@@ -49940,10 +49962,10 @@ index 0000000000000000000000000000000000000000..f80d05815ebd40ffbbcdc255714be930
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift b/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9d2ade3ba4f1069520c7a0792a3792927915abc7
+index 0000000000000000000000000000000000000000..60899a04409d31ced0942fa6d53a0cc5507ebecf
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift
-@@ -0,0 +1,592 @@
+@@ -0,0 +1,598 @@
 +import Foundation
 +#if canImport(TelegramCore)
 +import TelegramCore
@@ -50148,7 +50170,13 @@ index 0000000000000000000000000000000000000000..9d2ade3ba4f1069520c7a0792a379292
 +            guard !Task.isCancelled else { return }
 +            let worker = Task.detached(priority: .userInitiated) {
 +                guard !Task.isCancelled else { return "" }
-+                let input = conversation?.map(\.display).joined(separator: "\n") ?? original
++                guard let conversation else { return operation.apply(original) }
++                var input = ""
++                for line in conversation {
++                    guard !Task.isCancelled else { return "" }
++                    if !input.isEmpty { input.append("\n") }
++                    input += line.display
++                }
 +                guard !Task.isCancelled else { return "" }
 +                return operation.apply(input)
 +            }
@@ -52830,10 +52858,10 @@ index 0000000000000000000000000000000000000000..e5d1cbfeadc0d89f0b5ab0fbf4c9cae7
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramTextTools.swift b/submodules/TelegramUI/Sources/Chat/XGramTextTools.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..938ab9eb716015fcd60c34fa9874239b05385528
+index 0000000000000000000000000000000000000000..702254579401754c15d776fd556a97eaec7e9e87
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramTextTools.swift
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,277 @@
 +import Foundation
 +
 +struct XGramTextEntry: Identifiable, Codable, Equatable, Sendable {
@@ -52982,48 +53010,94 @@ index 0000000000000000000000000000000000000000..938ab9eb716015fcd60c34fa9874239b
 +    }
 +
 +    static func shortSummary(_ text: String, limit: Int = 5) -> String {
-+        let lines = text.split(whereSeparator: \.isNewline).flatMap { line -> [String] in
-+            guard !Task.isCancelled else { return [] }
-+            var sentences: [String] = []
-+            let value = String(line)
-+            value.enumerateSubstrings(in: value.startIndex ..< value.endIndex, options: .bySentences) { part, _, _, stop in
-+                if Task.isCancelled { stop = true; return }
-+                if let part {
-+                    sentences.append(part.trimmingCharacters(in: .whitespacesAndNewlines))
-+                }
-+            }
-+            return sentences.isEmpty ? [value] : sentences
-+        }.filter { !$0.isEmpty }
-+        guard !Task.isCancelled else { return "" }
++        guard limit > 0 else { return "" }
 +        var seen = Set<String>()
 +        var unique: [String] = []
-+        var words: [Set<String>] = []
-+        var counts: [String: Int] = [:]
-+        for line in lines {
++        var wordIds: [String: Int] = [:]
++        var counts: [Int] = []
++        var words: [[Int]] = []
++
++        func record(_ sentence: String) {
++            guard !sentence.isEmpty else { return }
++            let lowered = sentence.lowercased()
++            guard seen.insert(lowered).inserted else { return }
++            var terms = Set<Int>()
++            for token in lowered.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) where token.count > 3 {
++                let word = String(token)
++                let id = wordIds[word, default: counts.count]
++                if id == counts.count {
++                    wordIds[word] = id
++                    counts.append(0)
++                }
++                if terms.insert(id).inserted { counts[id] += 1 }
++            }
++            unique.append(sentence)
++            words.append(Array(terms))
++        }
++
++        // Consume a line at a time instead of retaining the split text, every
++        // sentence, and a set of word strings per sentence simultaneously.
++        var remaining = text[...]
++        while !remaining.isEmpty {
 +            guard !Task.isCancelled else { return "" }
-+            let lowered = line.lowercased()
-+            guard seen.insert(lowered).inserted else { continue }
-+            let terms = Set(lowered.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).filter { $0.count > 3 }.map(String.init))
-+            unique.append(line)
-+            words.append(terms)
-+            for word in terms { counts[word, default: 0] += 1 }
++            let end = remaining.firstIndex(where: \.isNewline) ?? remaining.endIndex
++            if end != remaining.startIndex {
++                autoreleasepool {
++                    let value = String(remaining[..<end])
++                    var found = false
++                    value.enumerateSubstrings(in: value.startIndex ..< value.endIndex, options: .bySentences) { part, _, _, stop in
++                        if Task.isCancelled { stop = true; return }
++                        if let part {
++                            found = true
++                            record(part.trimmingCharacters(in: .whitespacesAndNewlines))
++                        }
++                    }
++                    if !found && !Task.isCancelled { record(value) }
++                }
++            }
++            if end == remaining.endIndex { break }
++            remaining = remaining[remaining.index(after: end)...]
 +        }
-+        let scores = words.enumerated().map { index, terms -> Double in
-+            let sum = terms.reduce(0) { $0 + min(6, counts[$1] ?? 0) }
++        seen.removeAll()
++        wordIds.removeAll()
++
++        // Equal scores keep their first occurrence. Only the small set of
++        // selected sentences needs sorting back into conversation order.
++        var best: [(index: Int, score: Double)] = []
++        for (index, terms) in words.enumerated() {
++            guard !Task.isCancelled else { return "" }
++            let sum = terms.reduce(0) { $0 + min(6, counts[$1]) }
 +            let question = unique[index].contains("?") ? 1.0 : 0.0
-+            return Double(sum) / sqrt(Double(max(1, terms.count))) + question
++            let score = Double(sum) / sqrt(Double(max(1, terms.count))) + question
++            if best.count == limit, let last = best.last, score <= last.score { continue }
++            let position = best.firstIndex(where: { score > $0.score }) ?? best.endIndex
++            best.insert((index, score), at: position)
++            if best.count > limit { best.removeLast() }
 +        }
-+        guard !Task.isCancelled else { return "" }
-+        let ranked = unique.indices.sorted { scores[$0] == scores[$1] ? $0 < $1 : scores[$0] > scores[$1] }
-+        return ranked.prefix(max(0, limit)).sorted().map { "• " + unique[$0] }.joined(separator: "\n")
++        return best.sorted { $0.index < $1.index }.map { "• " + unique[$0.index] }.joined(separator: "\n")
 +    }
 +
 +    static func clean(_ text: String) -> String {
-+        let rows = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map {
-+            $0.split(whereSeparator: \.isWhitespace).joined(separator: " ")
++        var result = ""
++        var newlines = 0
++        var space = false
++        for (index, character) in text.enumerated() {
++            if index.isMultiple(of: 512), Task.isCancelled { return "" }
++            if character.isNewline {
++                newlines = min(2, newlines + 1)
++            } else if character.isWhitespace {
++                space = true
++            } else {
++                if !result.isEmpty {
++                    if newlines > 0 { result += newlines == 1 ? "\n" : "\n\n" }
++                    else if space { result.append(" ") }
++                }
++                result.append(character)
++                space = false
++                newlines = 0
++            }
 +        }
-+        return rows.joined(separator: "\n").replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
-+            .trimmingCharacters(in: .whitespacesAndNewlines)
++        return result
 +    }
 +
 +    static func extractLinks(_ text: String) -> String {
