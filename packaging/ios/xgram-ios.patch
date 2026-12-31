@@ -8340,10 +8340,10 @@ index 0000000000000000000000000000000000000000..8f5300c7c290aeccf1e556c0c77fee73
 +}
 diff --git a/build-system/xgram/MusicChecks.swift b/build-system/xgram/MusicChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..41fe6ef26eccfaddc81b303a5def458b4db80815
+index 0000000000000000000000000000000000000000..1d5383cbc6b6c6131cba0577a22ce2c014589d4a
 --- /dev/null
 +++ b/build-system/xgram/MusicChecks.swift
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,307 @@
 +import Foundation
 +#if canImport(Darwin)
 +import Darwin
@@ -8395,6 +8395,21 @@ index 0000000000000000000000000000000000000000..41fe6ef26eccfaddc81b303a5def458b
 +        precondition(q.next.isEmpty && q.current == nil && !q.edited)
 +        for id in 100 ..< 400 { q.started(id, suggested: id + 1) }
 +        precondition(q.history.count == 200 && q.current == 399 && q.next == [400])
++
++        var cycle = XGramMusicQueue<Int>()
++        cycle.started(1, suggested: nil)
++        cycle.enqueue(2, first: false)
++        cycle.enqueue(3, first: false)
++        cycle.started(3, suggested: nil, wrap: .backward)
++        precondition(cycle.current == 3 && cycle.history.isEmpty && cycle.next == [1, 2])
++        cycle.started(2, suggested: nil, wrap: .backward)
++        precondition(cycle.history.isEmpty && cycle.next == [3, 1])
++        cycle.started(3, suggested: nil)
++        cycle.started(1, suggested: nil)
++        cycle.started(2, suggested: nil, wrap: .forward)
++        precondition(cycle.current == 2 && cycle.history.isEmpty && cycle.next == [3, 1])
++        cycle.started(1, suggested: nil, wrap: .backward)
++        precondition(cycle.current == 1 && cycle.history.isEmpty && cycle.next == [2, 3])
 +
 +        let lrc = "[offset:+150]\n[00:04.25]Вторая\n[00:01.0][00:09.10]Строка 1\n[00:59.999]Конец\n[00:65]Неверно"
 +        let lines = XGramMusicText.parse(Data(lrc.utf8))
@@ -11593,10 +11608,10 @@ index 0000000000000000000000000000000000000000..38bcedd2729d87ab75e8c2720871d023
 +        subprocess.run([executable], check=True, timeout=60)
 diff --git a/build-system/xgram/test_lab_music.py b/build-system/xgram/test_lab_music.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..c8c4cd2f1e27bf09b5e4e4c24b61bf8ff857c811
+index 0000000000000000000000000000000000000000..9d3080b9691d80c2d8e94223f2fa38c231f09f5e
 --- /dev/null
 +++ b/build-system/xgram/test_lab_music.py
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,196 @@
 +from pathlib import Path
 +import platform
 +import shutil
@@ -11610,6 +11625,44 @@ index 0000000000000000000000000000000000000000..c8c4cd2f1e27bf09b5e4e4c24b61bf8f
 +
 +
 +class PlayerTests(unittest.TestCase):
++    def test_playback_tracks_the_source_and_replaced_media(self):
++        sheet = (UI / "XGramMusicController.swift").read_text(encoding="utf-8")
++        session = (UI / "XGramMusicSession.swift").read_text(encoding="utf-8")
++        # A profile item or a forwarded copy can share a file id with the
++        # current song. Choosing it must resolve that source's permissions.
++        self.assertEqual(sheet.count("track.hasSameSource(as: self.nowPlaying)"), 2)
++        self.assertIn("self.messageId == other.messageId", session)
++        self.assertIn("self.peer.id == other.peer.id", session)
++        self.assertIn("XGramMusicTrack.mediaChanged(", sheet)
++        self.assertIn("previous.message !== current.message", session)
++        self.assertIn("Self.from(previous)?.id != Self.from(current)?.id", session)
++        self.assertIn("wrap?.target.hasSameSource(as: current) == true", session)
++        self.assertIn("track.hasSameSource(as: self.current)", session)
++
++    def test_pagination_rechecks_the_current_background_preference(self):
++        catalog = (UI / "XGramMusicLibrary.swift").read_text(encoding="utf-8")
++        for condition in ("page.more", "next != nil"):
++            self.assertIn("remaining > 1 && " + condition + " && !XGramBackgroundRequests.paused()", catalog)
++        # A display name is not a playlist identity. A rename between pages
++        # must neither fork the group nor lose tracks from the open scope.
++        group = catalog.split("extension XGramMusicTrack:", 1)[0]
++        self.assertIn("lhs.peerId == rhs.peerId && lhs.profile == rhs.profile", group)
++        self.assertIn("hasher.combine(self.peerId)", group)
++        self.assertIn("hasher.combine(self.profile)", group)
++        self.assertNotIn("hasher.combine(self.title)", group)
++
++    def test_sleep_and_queue_wrapping_are_bound_to_the_actual_transition(self):
++        session = (UI / "XGramMusicSession.swift").read_text(encoding="utf-8")
++        deadline = session.split("if case let .deadline(date) = mode", 1)[1].split("self.sleepTimer = timer", 1)[0]
++        callback = deadline.split(".startStandalone(next:", 1)[1]
++        self.assertIn("self.sleep", callback)
++        self.assertLess(callback.index("self.cancelSleep()"), callback.index("playlistControl("))
++        self.assertIn("account === context.account", callback)
++        self.assertIn("self.queue.next.isEmpty", session)
++        self.assertIn("self.queue.history.isEmpty", session)
++        self.assertIn("self.pendingWrap", session)
++        self.assertIn("revision == self.queueRevision", session)
++
 +    def test_controller_does_not_override_uikit_tab(self):
 +        controller = (UI / "XGramMusicController.swift").read_text(encoding="utf-8")
 +        self.assertNotIn("var tab: Tab", controller)
@@ -11669,7 +11722,10 @@ index 0000000000000000000000000000000000000000..c8c4cd2f1e27bf09b5e4e4c24b61bf8f
 +    def test_music_commands_reject_stale_sources(self):
 +        source = (UI / "XGramMusicSession.swift").read_text(encoding="utf-8")
 +        started = source.split("func started(", 1)[1].split("func stopped()", 1)[0]
-+        self.assertIn("self.current?.messageId == current.messageId", started)
++        self.assertIn("current.hasSameSource(as: self.current)", started)
++        same = source.split("func hasSameSource(", 1)[1].split("static func mediaChanged(", 1)[0]
++        for field in ("id", "messageId", "peer.id"):
++            self.assertIn(f"self.{field} == other.{field}", same)
 +        self.assertIn("self.suggested?.messageId == suggestion?.messageId", started)
 +        self.assertIn("if !self.queue.edited, let suggestion", started)
 +        resumed = source.split("func resumePlaylist()", 1)[1].split("func cancelPending()", 1)[0]
@@ -12244,10 +12300,10 @@ index 0000000000000000000000000000000000000000..aa2466fb16d101eb676971d8226f0dbf
 +            subprocess.run([exe], cwd=ROOT, timeout=30, check=True)
 diff --git a/build-system/xgram/test_lyrics_lookup.py b/build-system/xgram/test_lyrics_lookup.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..92799ce74c90c625c5c381ae6844004ab80b9560
+index 0000000000000000000000000000000000000000..7b02252dbb4ab1cf082918d44205cb6f2fd5a74a
 --- /dev/null
 +++ b/build-system/xgram/test_lyrics_lookup.py
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,161 @@
 +"""Only synthetic JSON is used. No service is contacted by this test."""
 +import platform
 +from pathlib import Path
@@ -12262,6 +12318,18 @@ index 0000000000000000000000000000000000000000..92799ce74c90c625c5c381ae6844004a
 +
 +
 +class LyricsIntegrationTests(unittest.TestCase):
++    def test_transport_rechecks_consent_on_retries_fallback_and_redirects(self):
++        client = (UI / "XGramLyricsLookup.swift").read_text(encoding="utf-8")
++        sheet = (UI / "XGramMusicController.swift").read_text(encoding="utf-8")
++        self.assertIn("XGramPreferences.enabled(key) && !XGramBackgroundRequests.paused()", sheet)
++        redirects = client.split("willPerformHTTPRedirection", 1)[1].split("func lookup(", 1)[0]
++        self.assertIn("self.permitsRequest()", redirects)
++        for start, end in [("for attempt in", "try await fetch(url)"),
++                           ("break primary\n                }", "try await fetch(query.fallback)"),
++                           ("try query.netEaseLyricsURL(body)", "try await fetch(url)")]:
++            section = client.split(start, 1)[1].split(end, 1)[0]
++            self.assertIn("permitsRequest()", section)
++
 +    def test_metadata_boundary(self):
 +        client = (UI / "XGramLyricsLookup.swift").read_text(encoding="utf-8")
 +        plan = (UI / "XGramLyricsQuery.swift").read_text(encoding="utf-8")
@@ -12347,6 +12415,11 @@ index 0000000000000000000000000000000000000000..92799ce74c90c625c5c381ae6844004a
 +
 +        let client = XGramLyricsLookup()
 +        let query = XGramLyricsQuery(title: "Demo", artist: "Example", duration: 123)!
++        let blocked = Fixture([])
++        let blockedResult = await client.resolve(query, permitsRequest: { false }) { try await blocked.fetch($0) }
++        guard case .empty = blockedResult else { preconditionFailure("unexpected paused result") }
++        let blockedURLs = await blocked.requests
++        precondition(blockedURLs.isEmpty)
 +        let first = Fixture([(429, ""), (200, #"{"syncedLyrics":"[00:02]line-1"}"#)])
 +        let hit = await client.resolve(query, retryDelay: 1) { try await first.fetch($0) }
 +        guard case let .found(synced) = hit else { preconditionFailure("missing primary") }
@@ -47712,10 +47785,10 @@ index 66e74ffebe12e295a3f297687ff5eff0853a9bf4..167c072d5e0a800bb483f669dc607914
      }
 diff --git a/submodules/TelegramUI/Sources/XGramLyricsLookup.swift b/submodules/TelegramUI/Sources/XGramLyricsLookup.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..327d0f91cf8c274f37ba224c7d5f438c75661911
+index 0000000000000000000000000000000000000000..4042f528937cf2feb2b5721b82d7d92c87d2c9ca
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramLyricsLookup.swift
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,130 @@
 +import Foundation
 +
 +/// Only metadata crosses this boundary. Media, messages and account identifiers
@@ -47731,9 +47804,16 @@ index 0000000000000000000000000000000000000000..327d0f91cf8c274f37ba224c7d5f438c
 +    private static let bodyLimit = 2 * 1024 * 1024
 +
 +    private final class Redirects: NSObject, URLSessionTaskDelegate {
++        let permitsRequest: @Sendable () -> Bool
++
++        init(permitsRequest: @escaping @Sendable () -> Bool) {
++            self.permitsRequest = permitsRequest
++            super.init()
++        }
++
 +        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
 +                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-+            guard let next = request.url, let start = task.originalRequest?.url,
++            guard self.permitsRequest(), let next = request.url, let start = task.originalRequest?.url,
 +                  next.scheme == "https", next.host == start.host, (next.port ?? 443) == 443,
 +                  next.user == nil, next.password == nil else {
 +                completionHandler(nil)
@@ -47743,8 +47823,8 @@ index 0000000000000000000000000000000000000000..327d0f91cf8c274f37ba224c7d5f438c
 +        }
 +    }
 +
-+    func lookup(title: String, artist: String, duration: Double) async -> Outcome {
-+        guard !Task.isCancelled, let query = XGramLyricsQuery(title: title, artist: artist, duration: duration) else { return .empty }
++    func lookup(title: String, artist: String, duration: Double, permitsRequest: @escaping @Sendable () -> Bool) async -> Outcome {
++        guard !Task.isCancelled, permitsRequest(), let query = XGramLyricsQuery(title: title, artist: artist, duration: duration) else { return .empty }
 +        let configuration = URLSessionConfiguration.ephemeral
 +        configuration.httpShouldSetCookies = false
 +        configuration.httpCookieStorage = nil
@@ -47752,9 +47832,9 @@ index 0000000000000000000000000000000000000000..327d0f91cf8c274f37ba224c7d5f438c
 +        configuration.urlCache = nil
 +        configuration.timeoutIntervalForRequest = 8
 +        configuration.timeoutIntervalForResource = 12
-+        let session = URLSession(configuration: configuration, delegate: Redirects(), delegateQueue: nil)
++        let session = URLSession(configuration: configuration, delegate: Redirects(permitsRequest: permitsRequest), delegateQueue: nil)
 +        defer { session.invalidateAndCancel() }
-+        return await self.resolve(query, fetch: { url in
++        return await self.resolve(query, permitsRequest: permitsRequest, fetch: { url in
 +            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
 +            request.setValue("application/json", forHTTPHeaderField: "Accept")
 +            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "iOS"
@@ -47776,11 +47856,11 @@ index 0000000000000000000000000000000000000000..327d0f91cf8c274f37ba224c7d5f438c
 +
 +    // One sequential search per open tab. Keep URL generation and response
 +    // ranking independent of the transport for deterministic offline tests.
-+    func resolve(_ query: XGramLyricsQuery, retryDelay: UInt64 = 1_500_000_000, fetch: Fetch) async -> Outcome {
++    func resolve(_ query: XGramLyricsQuery, retryDelay: UInt64 = 1_500_000_000, permitsRequest: @Sendable () -> Bool = { true }, fetch: Fetch) async -> Outcome {
 +        var failed = false
 +        primary: for url in query.primary {
 +            for attempt in 0 ... 1 {
-+                guard !Task.isCancelled else { return .empty }
++                guard !Task.isCancelled, permitsRequest() else { return .empty }
 +                let status: Int
 +                let body: Data
 +                do {
@@ -47816,13 +47896,13 @@ index 0000000000000000000000000000000000000000..327d0f91cf8c274f37ba224c7d5f438c
 +                break
 +            }
 +        }
-+        guard !Task.isCancelled else { return .empty }
++        guard !Task.isCancelled, permitsRequest() else { return .empty }
 +        do {
 +            let (status, body) = try await fetch(query.fallback)
 +            guard !Task.isCancelled else { return .empty }
 +            if status == 200 {
 +                if let url = try query.netEaseLyricsURL(body) {
-+                    try Task.checkCancellation()
++                    guard !Task.isCancelled, permitsRequest() else { return .empty }
 +                    let (code, response) = try await fetch(url)
 +                    try Task.checkCancellation()
 +                    if code == 200 {
@@ -48068,10 +48148,10 @@ index 0000000000000000000000000000000000000000..54d42ba2d92d79cc34f374a4a31a3347
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicController.swift b/submodules/TelegramUI/Sources/XGramMusicController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..ca65cfcf74ba1139264312d89c68b9817dff7a8c
+index 0000000000000000000000000000000000000000..649646a28e84012c8bfea6a325a4c8959b01b52d
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicController.swift
-@@ -0,0 +1,877 @@
+@@ -0,0 +1,882 @@
 +import UIKit
 +import AccountContext
 +import LocalizedPeerData
@@ -48101,8 +48181,8 @@ index 0000000000000000000000000000000000000000..ca65cfcf74ba1139264312d89c68b981
 +        static func == (lhs: Row, rhs: Row) -> Bool {
 +            switch (lhs, rhs) {
 +            case let (.track(a), .track(b)):
-+                return a.id == b.id && a.messageId == b.messageId && a.peer.id == b.peer.id
-+            case let (.collection(a), .collection(b)): return a == b
++                return a.hasSameSource(as: b)
++            case let (.collection(a), .collection(b)): return a == b && a.title == b.title
 +            case let (.more(a), .more(b)), let (.status(a), .status(b)): return a == b
 +            case let (.line(a), .line(b)): return a == b
 +            case (.enableLyrics, .enableLyrics), (.retryLyrics, .retryLyrics), (.openMusic, .openMusic): return true
@@ -48312,7 +48392,9 @@ index 0000000000000000000000000000000000000000..ca65cfcf74ba1139264312d89c68b981
 +                self.updatePlayback(itemChanged: true)
 +                return
 +            }
-+            let changed = self.state?.playerIndex != state.playerIndex || !areSharedMediaPlaylistItemIdsEqual(self.state?.item.id, state.item.id)
++            let changed = self.state?.playerIndex != state.playerIndex ||
++                !areSharedMediaPlaylistItemIdsEqual(self.state?.item.id, state.item.id) ||
++                XGramMusicTrack.mediaChanged(from: self.state?.item, to: state.item)
 +            let timingChanged = self.state?.status.status != state.status.status || self.state?.status.seekId != state.status.seekId || self.state?.status.baseRate != state.status.baseRate || (self.state?.status.generationTimestamp == 0 && state.status.generationTimestamp > 0)
 +            self.state = state
 +            if changed { self.nowPlaying = XGramMusicTrack.from(state.item) }
@@ -48636,7 +48718,7 @@ index 0000000000000000000000000000000000000000..ca65cfcf74ba1139264312d89c68b981
 +        case let .track(track):
 +            label.text = track.metadata.title.isEmpty ? self.data.strings.MediaPlayer_UnknownTrack : track.metadata.title
 +            label.secondaryText = [track.metadata.artist, track.peer.compactDisplayTitle].filter { !$0.isEmpty }.joined(separator: " · ")
-+            if track.id == self.nowPlaying?.id {
++            if track.hasSameSource(as: self.nowPlaying) {
 +                cell.accessibilityTraits.insert(.selected)
 +                label.textProperties.color = colors.itemAccentColor
 +                label.image = UIImage(systemName: "waveform")
@@ -48700,7 +48782,7 @@ index 0000000000000000000000000000000000000000..ca65cfcf74ba1139264312d89c68b981
 +        guard let row = self.row(at: indexPath), self.selectedMusicTab != .music || !self.library.filtering else { return }
 +        switch row {
 +        case let .track(track):
-+            if track.id == self.nowPlaying?.id {
++            if track.hasSameSource(as: self.nowPlaying) {
 +                self.context.sharedContext.mediaManager.playlistControl(.playback(.togglePlayPause), type: .music)
 +            } else {
 +                self.session.play(track, context: self.context)
@@ -48872,9 +48954,12 @@ index 0000000000000000000000000000000000000000..ca65cfcf74ba1139264312d89c68b981
 +            }
 +        }
 +        let length = duration
++        let key = self.lyricsKey
 +        self.lyricsTask = Task { @MainActor [weak self] in
 +            guard !Task.isCancelled, self?.acceptsLyrics(generation, id: id) == true, !XGramBackgroundRequests.paused() else { return }
-+            let result = await XGramLyricsLookup().lookup(title: metadata.title, artist: metadata.artist, duration: length)
++            let result = await XGramLyricsLookup().lookup(title: metadata.title, artist: metadata.artist, duration: length, permitsRequest: {
++                XGramPreferences.enabled(key) && !XGramBackgroundRequests.paused()
++            })
 +            guard !Task.isCancelled, let self, self.acceptsLyrics(generation, id: id), !XGramBackgroundRequests.paused() else { return }
 +            self.lyricsTask = nil
 +            switch result {
@@ -48951,10 +49036,10 @@ index 0000000000000000000000000000000000000000..ca65cfcf74ba1139264312d89c68b981
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicLibrary.swift b/submodules/TelegramUI/Sources/XGramMusicLibrary.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e096417f6409d6ea196b33682c33a418aef04cfb
+index 0000000000000000000000000000000000000000..33fadd7d01e2153168ee1f7e5dc3426683277fbc
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicLibrary.swift
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,288 @@
 +import Foundation
 +import AccountContext
 +import LocalizedPeerData
@@ -48970,6 +49055,17 @@ index 0000000000000000000000000000000000000000..e096417f6409d6ea196b33682c33a418
 +        self.peerId = track.peer.id
 +        self.profile = track.source == .profile
 +        self.title = track.peer.compactDisplayTitle
++    }
++
++    // The local snapshot and a later Telegram page can use different names
++    // for the same peer. Keep the two source kinds distinct across renames.
++    static func == (lhs: Self, rhs: Self) -> Bool {
++        return lhs.peerId == rhs.peerId && lhs.profile == rhs.profile
++    }
++
++    func hash(into hasher: inout Hasher) {
++        hasher.combine(self.peerId)
++        hasher.combine(self.profile)
 +    }
 +}
 +
@@ -49164,7 +49260,9 @@ index 0000000000000000000000000000000000000000..e096417f6409d6ea196b33682c33a418
 +            self.worker.async {
 +                index.append(page.messages.compactMap { XGramMusicTrack(message: $0._asMessage()) })
 +            }
-+            if remaining > 1 && page.more { self.loadMessages(remaining: remaining - 1) }
++            if remaining > 1 && page.more && !XGramBackgroundRequests.paused() {
++                self.loadMessages(remaining: remaining - 1)
++            }
 +            self.refresh()
 +        }))
 +    }
@@ -49189,7 +49287,9 @@ index 0000000000000000000000000000000000000000..e096417f6409d6ea196b33682c33a418
 +            self.worker.async {
 +                index.append(files.compactMap { XGramMusicTrack(file: $0, peer: peer) })
 +            }
-+            if remaining > 1 && next != nil { self.loadProfile(peer, remaining: remaining - 1) }
++            if remaining > 1 && next != nil && !XGramBackgroundRequests.paused() {
++                self.loadProfile(peer, remaining: remaining - 1)
++            }
 +            self.refresh()
 +        }))
 +    }
@@ -49230,10 +49330,10 @@ index 0000000000000000000000000000000000000000..e096417f6409d6ea196b33682c33a418
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicModel.swift b/submodules/TelegramUI/Sources/XGramMusicModel.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..3dc3749ea8d8acaa9facc057efc2aff67ab3deba
+index 0000000000000000000000000000000000000000..6d087c9a116629a77c753d4574db1e5723aaabce
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicModel.swift
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,240 @@
 +import Foundation
 +
 +struct XGramTrackMetadata {
@@ -49388,13 +49488,33 @@ index 0000000000000000000000000000000000000000..3dc3749ea8d8acaa9facc057efc2aff6
 +/// Until the user edits Up Next, Telegram owns navigation, including random order.
 +/// A manual queue is finite. Clearing it must suppress the implicit next track too.
 +struct XGramMusicQueue<Key: Equatable> {
++    enum Wrap { case forward, backward }
++
 +    private(set) var current: Key?
 +    private(set) var history: [Key] = []
 +    private(set) var next: [Key] = []
 +    private(set) var edited = false
 +
-+    mutating func started(_ key: Key, suggested: Key?) {
++    mutating func started(_ key: Key, suggested: Key?, wrap: Wrap? = nil) {
 +        if self.current != key {
++            // Only rotate on an actual repeat-all boundary. Picking the last
++            // upcoming track by hand must remain a regular jump.
++            if self.edited, let previous = self.current, let wrap {
++                switch wrap {
++                case .backward where self.history.isEmpty && self.next.last == key:
++                    self.next.removeLast()
++                    self.next.insert(previous, at: 0)
++                    self.current = key
++                    return
++                case .forward where self.next.isEmpty && self.history.first == key:
++                    self.next = Array(self.history.dropFirst()) + [previous]
++                    self.history.removeAll()
++                    self.current = key
++                    return
++                default:
++                    break
++                }
++            }
 +            self.next.removeAll { $0 == key }
 +            let goingBack = self.edited && self.history.last == key
 +            self.history.removeAll { $0 == key }
@@ -49456,10 +49576,10 @@ index 0000000000000000000000000000000000000000..3dc3749ea8d8acaa9facc057efc2aff6
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicSession.swift b/submodules/TelegramUI/Sources/XGramMusicSession.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..0cd4b975c5456df2a27b78b5ac0ba0e96d28ca6b
+index 0000000000000000000000000000000000000000..76ad3c8673f7d6e2878c0b37ce052c629c2b4bbe
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicSession.swift
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,362 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -49512,6 +49632,21 @@ index 0000000000000000000000000000000000000000..0cd4b975c5456df2a27b78b5ac0ba0e9
 +        guard let item = item as? MessageMediaPlaylistItem else { return nil }
 +        return XGramMusicTrack(message: item.message, profile: item.isSavedMusic)
 +    }
++
++    func hasSameSource(as other: XGramMusicTrack?) -> Bool {
++        guard let other else { return false }
++        return self.id == other.id && self.messageId == other.messageId && self.peer.id == other.peer.id
++    }
++
++    /// The playlist identifier describes the message and its index. An edit
++    /// can replace its file without changing either. Ordinary clock ticks
++    /// reuse the same immutable Message, so they don't reparse audio metadata.
++    static func mediaChanged(from previous: SharedMediaPlaylistItem?, to current: SharedMediaPlaylistItem) -> Bool {
++        guard let previous = previous as? MessageMediaPlaylistItem,
++              let current = current as? MessageMediaPlaylistItem else { return false }
++        if previous.isSavedMusic != current.isSavedMusic { return true }
++        return previous.message !== current.message && Self.from(previous)?.id != Self.from(current)?.id
++    }
 +}
 +
 +/// Main-queue only. The table uses account object identity, so signing in again
@@ -49531,6 +49666,7 @@ index 0000000000000000000000000000000000000000..0cd4b975c5456df2a27b78b5ac0ba0e9
 +    typealias ID = EngineMedia.Id
 +    private var tracks: [ID: XGramMusicTrack] = [:]
 +    private var queue = XGramMusicQueue<ID>()
++    private var pendingWrap: (target: XGramMusicTrack, revision: UInt64, direction: XGramMusicQueue<ID>.Wrap)?
 +    private var suggested: XGramMusicTrack?
 +    private let loading = MetaDisposable()
 +    // The shared manager has one playback destination. A pending resolution in
@@ -49587,12 +49723,19 @@ index 0000000000000000000000000000000000000000..0cd4b975c5456df2a27b78b5ac0ba0e9
 +        self.sleep = mode
 +        if case let .deadline(date) = mode {
 +            let timer = SwiftSignalKit.Timer(timeout: max(date.timeIntervalSinceNow, 0), repeat: false, completion: { [weak self, weak context] in
-+                guard let self, let context, case let .deadline(scheduled) = self.sleep, scheduled == date else { return }
-+                self.cancelSleep()
++                guard let self, case let .deadline(scheduled) = self.sleep, scheduled == date else { return }
++                guard let context else {
++                    self.cancelSleep()
++                    return
++                }
 +                let _ = (context.sharedContext.mediaManager.musicMediaPlayerState
 +                |> take(1)
-+                |> deliverOnMainQueue).startStandalone(next: { value in
-+                    guard let (account, _, type) = value, account === context.account, type == .music else { return }
++                |> deliverOnMainQueue).startStandalone(next: { [weak self, weak context] value in
++                    // A cancellation, account change or a new timer may win the
++                    // race while the current player is being read.
++                    guard let self, case let .deadline(current) = self.sleep, current == date else { return }
++                    self.cancelSleep()
++                    guard let context, let (account, _, type) = value, account === context.account, type == .music else { return }
 +                    context.sharedContext.mediaManager.playlistControl(.playback(.pause), type: .music)
 +                })
 +            }, queue: .mainQueue())
@@ -49638,8 +49781,7 @@ index 0000000000000000000000000000000000000000..0cd4b975c5456df2a27b78b5ac0ba0e9
 +            return
 +        }
 +        let suggestion = XGramMusicTrack.from(suggested)
-+        if self.current?.id == current.id, self.current?.peer.id == current.peer.id,
-+           self.current?.messageId == current.messageId, self.suggested?.id == suggestion?.id,
++        if current.hasSameSource(as: self.current), self.suggested?.id == suggestion?.id,
 +           self.suggested?.peer.id == suggestion?.peer.id,
 +           self.suggested?.messageId == suggestion?.messageId, !self.unavailable { return }
 +        self.suggested = suggestion
@@ -49647,7 +49789,10 @@ index 0000000000000000000000000000000000000000..0cd4b975c5456df2a27b78b5ac0ba0e9
 +        // Keep the user's chosen source until they resume the native playlist.
 +        if !self.queue.edited, let suggestion { self.tracks[suggestion.id] = suggestion }
 +        self.tracks[current.id] = current
-+        self.queue.started(current.id, suggested: suggestion?.id)
++        let wrap = self.pendingWrap
++        self.pendingWrap = nil
++        self.queue.started(current.id, suggested: suggestion?.id,
++            wrap: wrap?.target.hasSameSource(as: current) == true && wrap?.revision == self.queueRevision ? wrap?.direction : nil)
 +        self.unavailable = false
 +        self.notify()
 +    }
@@ -49698,19 +49843,25 @@ index 0000000000000000000000000000000000000000..0cd4b975c5456df2a27b78b5ac0ba0e9
 +
 +    func cancelPending() {
 +        self.request &+= 1
++        self.pendingWrap = nil
 +        self.loading.set(nil)
 +        if Self.resolving === self { Self.resolving = nil }
 +    }
 +
 +    func movePlayback(_ action: SharedMediaPlaylistControlAction, context: AccountContext, item: SharedMediaPlaylistItem?, loop: Bool) -> Bool {
-+        guard self.edited, let track = XGramMusicTrack.from(item), self.queue.current == track.id else { return false }
++        guard self.edited, let track = XGramMusicTrack.from(item), track.hasSameSource(as: self.current) else { return false }
 +        let id: ID?
++        let wrap: XGramMusicQueue<ID>.Wrap?
 +        switch action {
-+        case .next: id = self.queue.next.first ?? (loop ? self.queue.history.first : nil)
-+        case .previous: id = self.queue.history.last ?? (loop ? self.queue.next.last : nil)
++        case .next:
++            id = self.queue.next.first ?? (loop ? self.queue.history.first : nil)
++            wrap = loop && self.queue.next.isEmpty ? .forward : nil
++        case .previous:
++            id = self.queue.history.last ?? (loop ? self.queue.next.last : nil)
++            wrap = loop && self.queue.history.isEmpty ? .backward : nil
 +        }
 +        if let id, let next = self.tracks[id] {
-+            self.play(next, context: context)
++            self.play(next, context: context, wrap: wrap)
 +        } else {
 +            context.sharedContext.mediaManager.playlistControl(.playback(.pause), type: .music)
 +        }
@@ -49719,11 +49870,13 @@ index 0000000000000000000000000000000000000000..0cd4b975c5456df2a27b78b5ac0ba0e9
 +
 +    /// Resolve just the selected message, with its current permissions. Searching
 +    /// itself never installs a playlist or asks the media box for an audio resource.
-+    func play(_ track: XGramMusicTrack, context: AccountContext) {
++    func play(_ track: XGramMusicTrack, context: AccountContext, wrap: XGramMusicQueue<ID>.Wrap? = nil) {
 +        guard Self.get(context.account) === self else { return }
 +        Self.cancelPendingPlayback()
++        self.pendingWrap = nil
 +        Self.resolving = self
 +        let request = self.request
++        let revision = self.queueRevision
 +        let engine = context.engine
 +        let resolved: Signal<Bool, NoError>
 +        if let id = track.messageId {
@@ -49759,6 +49912,9 @@ index 0000000000000000000000000000000000000000..0cd4b975c5456df2a27b78b5ac0ba0e9
 +                location = .savedMusic(context: profile, at: at, canReorder: false)
 +            }
 +            let playlist = PeerMessagesMediaPlaylist(context: context, location: location, chatLocationContextHolder: nil)
++            if let wrap, revision == self.queueRevision {
++                self.pendingWrap = (track, revision, wrap)
++            }
 +            context.sharedContext.mediaManager.setPlaylist((context, playlist), type: .music, control: .playback(.play))
 +        }))
 +    }
