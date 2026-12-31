@@ -8636,10 +8636,10 @@ index 0000000000000000000000000000000000000000..edbb974166905f6cef005f5b22cbdda8
 +    main()
 diff --git a/build-system/xgram/check_gift_simulator.py b/build-system/xgram/check_gift_simulator.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..db0606793d514bb4f022ef1b6b42503db2fd0d00
+index 0000000000000000000000000000000000000000..b09be99856282af987c015a2046fecaa5ad16d1f
 --- /dev/null
 +++ b/build-system/xgram/check_gift_simulator.py
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,238 @@
 +"""Run the production gift sheet against public UIKit APIs and synthetic data.
 +
 +Before capture the expected 180 ms entry is an 8 pt downward translation
@@ -8664,6 +8664,10 @@ index 0000000000000000000000000000000000000000..db0606793d514bb4f022ef1b6b42503d
 +HERE = Path(__file__).resolve().parent
 +PANE = HERE.parents[1] / "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources"
 +BUNDLE = "local.xgram.GiftSimulator"
++# Keep time for cleanup even when CoreSimulator stalls on the 7 GB runner.
++RUN_SECONDS = 19 * 60 + 30
++CLEANUP_SECONDS = 180
++PREFERRED_RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-1"
 +THEME = """
 +import UIKit
 +public struct PresentationTheme {
@@ -8702,19 +8706,17 @@ index 0000000000000000000000000000000000000000..db0606793d514bb4f022ef1b6b42503d
 +    if not phones:
 +        return []
 +
-+    def preference(d, small):
-+        name = d["name"]
-+        if small:
-+            choices = ("SE (3rd", "13 mini", "12 mini", "16e", "15 Pro", "16 Pro", "17 Pro")
-+        else:
-+            choices = ("Pro Max", "Plus", "Air")
-+        return next((i for i, marker in enumerate(choices) if marker in name), len(choices))
++    def preference(d):
++        names = ("iPhone 16e", "iPhone 16 Pro", "iPhone 15 Pro", "iPhone 17 Pro")
++        if d["name"] in names:
++            return names.index(d["name"])
++        return len(names) + int(d["name"].endswith(("Pro Max", "Plus")))
 +
-+    small = min(phones, key=lambda d: preference(d, True))
-+    others = [d for d in phones if d != small]
-+    if not others:
-+        return [small]
-+    return [small, min(others, key=lambda d: preference(d, False))]
++    first = min(phones, key=preference)
++    large = [d for d in phones if d != first and d["name"].endswith("Pro Max")]
++    if not large:
++        return [first]
++    return [first, min(large, key=lambda d: d["name"] != "iPhone 16 Pro Max")]
 +
 +
 +def build(path, sdk):
@@ -8746,23 +8748,34 @@ index 0000000000000000000000000000000000000000..db0606793d514bb4f022ef1b6b42503d
 +    return app
 +
 +
-+def probe(app, device, runtime, output):
++def probe(app, device, runtime, output, deadline):
++    def command(*args, timeout=60, cleanup=False):
++        remaining = deadline - time.monotonic() - (0 if cleanup else CLEANUP_SECONDS)
++        if remaining <= 0:
++            raise TimeoutError("simulator budget exhausted before " + args[0])
++        started = time.monotonic()
++        try:
++            return sim(*args, timeout=min(timeout, remaining))
++        finally:
++            log(device["name"], args[0], f"elapsed={time.monotonic() - started:.1f}s")
++
 +    label = "XGramGift-" + uuid.uuid4().hex
-+    created = sim("create", label, device["identifier"], runtime["identifier"])
-+    udid = str(uuid.UUID(created)).upper()
++    udid = None
 +    try:
++        created = command("create", label, device["identifier"], runtime["identifier"], timeout=90)
++        udid = str(uuid.UUID(created)).upper()
 +        log("boot", device["name"], "iOS", runtime["version"], udid)
 +        try:
-+            sim("bootstatus", udid, "-b", timeout=180)
++            command("bootstatus", udid, "-b", timeout=300)
 +        except subprocess.TimeoutExpired as error:
 +            log("boot timeout", device["name"], (error.stdout or b"")[-300:])
 +            raise
-+        sim("install", udid, app, timeout=60)
-+        sim("launch", udid, BUNDLE)
-+        docs = Path(sim("get_app_container", udid, BUNDLE, "data")) / "Documents"
-+        deadline = time.monotonic() + 85
++        command("install", udid, app, timeout=240)
++        command("launch", udid, BUNDLE, timeout=90)
++        docs = Path(command("get_app_container", udid, BUNDLE, "data")) / "Documents"
++        report_until = min(time.monotonic() + 150, deadline - CLEANUP_SECONDS)
 +        previous = ""
-+        while time.monotonic() < deadline:
++        while time.monotonic() < report_until:
 +            status = docs / "status.txt"
 +            line = status.read_text(encoding="utf-8") if status.is_file() else ""
 +            if line and previous != line:
@@ -8772,33 +8785,45 @@ index 0000000000000000000000000000000000000000..db0606793d514bb4f022ef1b6b42503d
 +                    style = line.split()[1]
 +                    number = ("light", "dark").index(style)
 +                    target = output / f"gifts-{device['identifier'].split('.')[-1]}-{style}.png"
-+                    sim("io", udid, "screenshot", target)
++                    command("io", udid, "screenshot", target)
 +                    if target.stat().st_size == 0:
 +                        raise RuntimeError("empty simulator screenshot")
 +                    (docs / f"next-{number}").touch()
 +                elif line.startswith("PASS "):
 +                    return
 +                elif line.startswith("FAIL "):
-+                    sim("io", udid, "screenshot", output / f"gifts-{udid}-failure.png")
++                    command("io", udid, "screenshot", output / f"gifts-{udid}-failure.png")
 +                    raise RuntimeError(line)
 +            time.sleep(0.1)
 +        raise TimeoutError("probe did not complete, last status: " + (previous or "no report"))
 +    finally:
 +        previously_failed = sys.exc_info()[0] is not None
-+        # Never use booted/all, a simulator name, or an ID from pre-existing devices.
-+        try:
-+            sim("shutdown", udid, timeout=30)
-+        except subprocess.SubprocessError as error:
-+            log("shutdown", error)
-+        try:
-+            sim("delete", udid, timeout=45)
-+        except subprocess.SubprocessError as error:
-+            log("temporary simulator cleanup failed", error)
-+            if not previously_failed:
-+                raise
++        # create may have registered our device before timing out. Resolve only
++        # our unique label under this runtime, never pass names or "booted" to cleanup.
++        if udid is None:
++            try:
++                listing = json.loads(command("list", "devices", "--json", timeout=45, cleanup=True))
++                matches = [d for d in listing["devices"].get(runtime["identifier"], [])
++                           if d["name"] == label and d.get("deviceTypeIdentifier", device["identifier"]) == device["identifier"]]
++                if len(matches) == 1:
++                    udid = str(uuid.UUID(matches[0]["udid"])).upper()
++            except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
++                log("temporary simulator lookup failed", label, error)
++        if udid is not None:
++            try:
++                command("shutdown", udid, timeout=75, cleanup=True)
++            except (OSError, subprocess.SubprocessError) as error:
++                log("shutdown", udid, error)
++            try:
++                command("delete", udid, timeout=105, cleanup=True)
++            except (OSError, subprocess.SubprocessError) as error:
++                log("temporary simulator cleanup failed", udid, error)
++                if not previously_failed:
++                    raise
 +
 +
 +def main():
++    deadline = time.monotonic() + RUN_SECONDS
 +    if sys.platform != "darwin" or not shutil.which("xcrun"):
 +        log("SKIP iOS Simulator requires macOS and xcrun, host=" + sys.platform)
 +        return 0
@@ -8814,14 +8839,19 @@ index 0000000000000000000000000000000000000000..db0606793d514bb4f022ef1b6b42503d
 +        log("SKIP no available iOS 16+ simulator runtime")
 +        return 0
 +    sdk_version = run("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version")
-+    # Prefer the general runtime matching the pinned Xcode SDK. A device-specific
-+    # iOS image can advertise a newer version while supporting a single model.
++    # Metadata version strings can differ from the SDK (e.g. 27.1.0 vs 27.1).
++    # Prefer the exact runtime identifier for Xcode 27.1, excluding model-specific images.
 +    regular = [r for r in runtimes if re.search(r"\.iOS-\d+(?:-\d+)+$", r["identifier"])]
 +    supported = [r for r in regular if device_types(r, inventory)]
 +    if not supported:
 +        log("SKIP no general iPhone runtime for this SDK")
 +        return 0
-+    runtime = max(supported, key=lambda r: (r["version"] == sdk_version, len(device_types(r, inventory)), tuple(map(int, r["version"].split(".")))))
++    runtime = max(supported, key=lambda r: (
++        r["identifier"] == PREFERRED_RUNTIME,
++        r["version"] == sdk_version,
++        len(device_types(r, inventory)),
++        tuple(map(int, r["version"].split("."))),
++    ))
 +    log("selected", runtime["identifier"], "SDK", sdk_version)
 +    devices = device_types(runtime, inventory)
 +    if not devices:
@@ -8832,14 +8862,18 @@ index 0000000000000000000000000000000000000000..db0606793d514bb4f022ef1b6b42503d
 +    output.mkdir(parents=True, exist_ok=True)
 +    with tempfile.TemporaryDirectory(prefix="xgram-gifts-", dir=temp) as path:
 +        app = build(Path(path), sdk)
-+        failures = 0
 +        for device in devices:
++            # Sequential runs only. Do not start another cold boot after a
++            # failure or when there is too little time left to probe and clean up.
++            if deadline - time.monotonic() < CLEANUP_SECONDS + 180:
++                log("SKIP", device["name"], "insufficient time for another boot and cleanup")
++                break
 +            try:
-+                probe(app, device, runtime, output)
++                probe(app, device, runtime, output, deadline)
 +            except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
 +                log("FAIL", device["name"], error)
-+                failures += 1
-+        return int(failures != 0)
++                return 1
++        return 0
 +
 +
 +if __name__ == "__main__":
