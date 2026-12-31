@@ -10943,6 +10943,113 @@ index 0000000000000000000000000000000000000000..e85de5ab3481aef9b053d590f897b817
 +    precondition(count == 20_000, "round \(round)")
 +}
 +"""
+diff --git a/build-system/xgram/test_gift_pending.py b/build-system/xgram/test_gift_pending.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..178c5dba4ebc8876e692ffa601f744d778f17b38
+--- /dev/null
++++ b/build-system/xgram/test_gift_pending.py
+@@ -0,0 +1,101 @@
++"""Pending profile pages and edits to unopened gift collections."""
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import unittest
++
++BASE = Path(__file__).resolve().parents[2] / "submodules/TelegramCore/Sources/TelegramEngine/Payments"
++CORE = (BASE / "StarGiftsCollections.swift").read_text(encoding="utf-8")
++GRID = (BASE / "StarGifts.swift").read_text(encoding="utf-8").split("private final class ProfileGiftsContextImpl", 1)[1]
++
++
++class GiftPending(unittest.TestCase):
++    def test_isolated_cursor_probe_keeps_its_swift_dependencies(self):
++        source = (BASE / "StarGifts.swift").read_text(encoding="utf-8")
++        probe = source.split("private struct ProfileGiftPages<", 1)[1].split("private final class ProfileGiftsContextImpl", 1)[0]
++        self.assertNotIn("XGramGiftMembership", probe)
++        self.assertNotIn("account.postbox", probe)
++
++    def test_editing_unopened_collections_does_not_start_a_grid_request(self):
++        update = CORE.split("public func updateCollection(", 1)[1].split("public func addGifts(", 1)[0]
++        self.assertNotIn("self.giftsContextForCollection(", update)
++        self.assertIn("self.collectionSlot(id: id)", update)
++        self.assertEqual(update.count("self.giftsContexts[id] === giftsContext"), 2)
++        self.assertIn("slot.context == nil", CORE)
++        self.assertIn("change.updateCache(", CORE)
++
++    def test_pending_pages_and_cache_cannot_revert_an_acknowledged_edit(self):
++        edit = GRID.split("func applyCollectionMembership(", 1)[1].split("func insertStarGifts(", 1)[0]
++        self.assertLess(edit.index("membershipDuringLoad.append(change)"), edit.index("guard target ||"))
++        load = GRID.split("func loadMore(reload:", 1)[1].split("private func applyConfirmedVisibility", 1)[0]
++        self.assertIn("self.applyingPendingMembership(to: cachedGifts.gifts)", load)
++        self.assertIn("self.applyingPendingMembership(to: receivedGifts)", load)
++        self.assertGreaterEqual(load.count("self.endPendingGiftUpdates()"), 2)
++        self.assertIn("self.membershipDuringLoad.removeAll()", GRID)
++        self.assertIn("self.endPendingGiftUpdates()", GRID.split("func changeGiftQuery(", 1)[1].split("private func pushState(", 1)[0])
++        self.assertIn("self.endPendingGiftUpdates()", GRID.split("func cancelGiftFilterLoad(", 1)[1].split("func loadMore(", 1)[0])
++
++    def test_changed_reference_does_not_add_a_second_collectible(self):
++        membership = CORE.split("struct XGramGiftMembership", 1)[1].split("private func _internal_update", 1)[0]
++        self.assertIn("knownCollectibles.insert(", membership)
++        self.assertIn("self.addedCollectibles.contains(", membership)
++        self.assertIn("self.removedCollectibles.contains(", membership)
++
++    @unittest.skipUnless(shutil.which("swiftc"), "Requires Swift")
++    def test_model_against_actual_membership_function(self):
++        membership = CORE[CORE.index("struct XGramGiftMembership"):CORE.index("private func _internal_updateStarGiftCollection")]
++        with tempfile.TemporaryDirectory() as work:
++            source = Path(work) / "main.swift"
++            source.write_text(MODEL + membership + PROBE, encoding="utf-8")
++            exe = Path(work) / "Membership"
++            subprocess.run(["swiftc", str(source), "-o", str(exe)], check=True, timeout=180)
++            subprocess.run([str(exe)], check=True, timeout=30)
++
++
++MODEL = """
++typealias StarGiftReference = Int
++enum ProfileGiftsContext {
++    enum State {
++        struct StarGift: Equatable {
++            enum Kind: Equatable {
++                struct Unique: Equatable { let id: Int64 }
++                case generic
++                case unique(Unique)
++            }
++            var gift: Kind
++            var reference: Int?
++            var collectionIds: [Int32]?
++            var pinned = false
++            func withPinnedToTop(_ flag: Bool) -> Self {
++                var copy = self
++                copy.pinned = flag
++                return copy
++            }
++            func withCollectionIds(_ ids: [Int32]?) -> Self {
++                var copy = self
++                copy.collectionIds = ids
++                return copy
++            }
++        }
++    }
++}
++"""
++
++PROBE = """
++typealias Gift = ProfileGiftsContext.State.StarGift
++let a = Gift(gift: .unique(.init(id: 90)), reference: 1, collectionIds: [4], pinned: true)
++let b = Gift(gift: a.gift, reference: 2, collectionIds: [])
++let other = Gift(gift: .generic, reference: 3, collectionIds: [4, 7])
++let change = XGramGiftMembership(id: 7, added: [b, b])
++let rows = change.applying(to: [a, other], target: true)
++precondition(rows == [a.withCollectionIds([4, 7]), other])
++precondition(change.applying(to: rows, target: true) == rows)
++precondition(change.applying(to: [], target: false).isEmpty)
++precondition(change.applying(to: [], target: true).count == 1)
++let remove = XGramGiftMembership(id: 7, removed: [2], removedCollectibles: [90])
++precondition(remove.applying(to: rows, target: false) == [a, other])
++precondition(remove.applying(to: rows, target: true) == [other])
++let deleted = XGramGiftMembership(id: 7, deleted: true)
++precondition(deleted.applying(to: rows, target: false) == [a, other.withCollectionIds([4])])
++"""
 diff --git a/build-system/xgram/test_gift_pins.py b/build-system/xgram/test_gift_pins.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..1129ed60b648835f7772810cc1fe2ad2d8039454
@@ -32656,7 +32763,7 @@ index 7feca91713dd0f921c592c1fe53338911f510605..46133685e9bf17a77c620074d0d07318
          
          public func updateStoriesArePinned(peerId: EnginePeer.Id, ids: [Int32: EngineStoryItem], isPinned: Bool) -> Signal<Never, UpdateStoriesArePinnedError> {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
-index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55a116c1b7 100644
+index 1a515ef41386939f69fafb402421ef4ca581a44b..6c2ca67095445e9adbb5298d95eb2f6147c9c1c3 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
 @@ -1697,7 +1697,9 @@ func _internal_updateStarGiftsPinnedToTop(account: Account, peerId: EnginePeer.I
@@ -32670,7 +32777,28 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
              return .complete()
          }
          return account.network.request(Api.functions.payments.toggleStarGiftsPinnedToTop(peer: inputPeer, stargift: starGifts))
-@@ -2161,8 +2163,70 @@ func giftsEntryId(peerId: EnginePeer.Id, collectionId: Int32?) -> ItemCacheEntry
+@@ -2104,6 +2106,20 @@ func _internal_checkCanSendStarGift(account: Account, giftId: Int64) -> Signal<C
+     }
+ }
+ 
++extension XGramGiftMembership {
++    func updateCache(account: Account, peerId: EnginePeer.Id, collectionId: Int32?, count: Int32) {
++        let target = collectionId == self.id
++        let _ = account.postbox.transaction { transaction in
++            let key = giftsEntryId(peerId: peerId, collectionId: collectionId)
++            guard let cached = transaction.retrieveItemCacheEntry(id: key)?.get(CachedProfileGifts.self) else { return }
++            let rows = self.applying(to: cached.gifts, target: target)
++            guard rows != cached.gifts || (target && cached.count != max(0, count)) else { return }
++            let value = CachedProfileGifts(gifts: rows, count: target ? max(0, count) : cached.count, notificationsEnabled: cached.notificationsEnabled)
++            if let entry = CodableEntry(value) { transaction.putItemCacheEntry(id: key, entry: entry) }
++        }.start()
++    }
++}
++
+ final class CachedProfileGifts: Codable {
+     enum CodingKeys: String, CodingKey {
+         case gifts
+@@ -2161,8 +2177,70 @@ func giftsEntryId(peerId: EnginePeer.Id, collectionId: Int32?) -> ItemCacheEntry
  }
  
  private let confirmedProfileGiftUpdates = ValuePipe<(account: Account, peerId: PeerId, reference: StarGiftReference, gift: StarGift.UniqueGift)>()
@@ -32741,16 +32869,17 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
      private let queue: Queue
      private let account: Account
      private let peerId: PeerId
-@@ -2172,6 +2236,8 @@ private final class ProfileGiftsContextImpl {
+@@ -2172,6 +2250,9 @@ private final class ProfileGiftsContextImpl {
      private let cacheDisposable = MetaDisposable()
      private let actionDisposable = MetaDisposable()
      private let confirmedGiftUpdatesDisposable = MetaDisposable()
 +    private let visibilityDisposable = MetaDisposable()
 +    private var visibilityDuringLoad: [StarGiftReference: Bool] = [:]
++    private var membershipDuringLoad: [XGramGiftMembership] = []
      
      private var sorting: ProfileGiftsContext.Sorting
      private var filter: ProfileGiftsContext.Filters
-@@ -2181,6 +2247,8 @@ private final class ProfileGiftsContextImpl {
+@@ -2181,6 +2262,8 @@ private final class ProfileGiftsContextImpl {
      private var count: Int32?
      private var dataState: ProfileGiftsContext.State.DataState = .ready(canLoadMore: true, nextOffset: nil)
      private var unfilteredDataStateBeforeLoad: ProfileGiftsContext.State.DataState?
@@ -32759,7 +32888,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
      private var loadGeneration = 0
      private var confirmedGiftUpdatesDuringLoad: [Int64: StarGift.UniqueGift] = [:]
      
-@@ -2218,6 +2286,11 @@ private final class ProfileGiftsContextImpl {
+@@ -2218,6 +2301,11 @@ private final class ProfileGiftsContextImpl {
              guard let self, self.account === update.account, self.peerId == update.peerId else { return }
              self.updateUniqueGiftLocally(reference: update.reference, gift: update.gift, confirmed: true)
          }))
@@ -32771,7 +32900,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
          self.loadMore()
      }
      
-@@ -2226,19 +2299,38 @@ private final class ProfileGiftsContextImpl {
+@@ -2226,19 +2314,39 @@ private final class ProfileGiftsContextImpl {
          self.cacheDisposable.dispose()
          self.actionDisposable.dispose()
          self.confirmedGiftUpdatesDisposable.dispose()
@@ -32801,6 +32930,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
 +        self.giftPageFailed = wasFailed
 +        self.loadGeneration &+= 1
 +        self.disposable.set(nil)
++        self.endPendingGiftUpdates()
 +        if self.filter != .All || self.sorting != .date {
 +            self.filteredDataState = previous
 +        } else {
@@ -32814,7 +32944,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
          let peerId = self.peerId
          let collectionId = self.collectionId
          let accountPeerId = self.account.peerId
-@@ -2246,8 +2338,8 @@ private final class ProfileGiftsContextImpl {
+@@ -2246,8 +2354,8 @@ private final class ProfileGiftsContextImpl {
          let postbox = self.account.postbox
          let filter = self.filter
          let sorting = self.sorting
@@ -32825,7 +32955,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
          let isFiltered = self.filter != .All || self.sorting != .date
          if !isFiltered {
              self.filteredGifts = []
-@@ -2261,9 +2353,12 @@ private final class ProfileGiftsContextImpl {
+@@ -2261,9 +2369,11 @@ private final class ProfileGiftsContextImpl {
          guard case let .ready(true, initialNextOffset) = dataState else {
              return
          }
@@ -32833,21 +32963,21 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
 +        self.giftPageFailed = false
          self.loadGeneration &+= 1
          let loadGeneration = self.loadGeneration
-         self.confirmedGiftUpdatesDuringLoad.removeAll()
-+        self.visibilityDuringLoad.removeAll()
+-        self.confirmedGiftUpdatesDuringLoad.removeAll()
++        self.endPendingGiftUpdates()
          if !isFiltered || isUniqueOnlyFilter || isPeerColorFilter, self.gifts.isEmpty, initialNextOffset == nil, !reload {
              self.cacheDisposable.set((self.account.postbox.transaction { transaction -> CachedProfileGifts? in
                  let cachedGifts = transaction.retrieveItemCacheEntry(id: giftsEntryId(peerId: peerId, collectionId: collectionId))?.get(CachedProfileGifts.self)
-@@ -2273,7 +2368,7 @@ private final class ProfileGiftsContextImpl {
+@@ -2273,7 +2383,7 @@ private final class ProfileGiftsContextImpl {
                  guard let self, self.loadGeneration == loadGeneration, let cachedGifts else {
                      return
                  }
 -                let correctedGifts = self.applyingConfirmedGiftUpdates(to: cachedGifts.gifts)
-+                let correctedGifts = applyingGiftVisibility(self.visibilityDuringLoad, to: self.applyingConfirmedGiftUpdates(to: cachedGifts.gifts), restoreDateOrder: collectionId == nil)
++                let correctedGifts = applyingGiftVisibility(self.visibilityDuringLoad, to: self.applyingConfirmedGiftUpdates(to: self.applyingPendingMembership(to: cachedGifts.gifts)), restoreDateOrder: collectionId == nil)
                  if isPeerColorFilter, case .loading = self.filteredDataState {
                      let gifts = correctedGifts.filter({ gift in
                          if case let .unique(uniqueGift) = gift.gift, let _ = uniqueGift.peerColor {
-@@ -2282,7 +2377,8 @@ private final class ProfileGiftsContextImpl {
+@@ -2282,7 +2392,8 @@ private final class ProfileGiftsContextImpl {
                              return false
                          }
                      })
@@ -32857,7 +32987,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
                      self.count = cachedGifts.count
                      self.notificationsEnabled = cachedGifts.notificationsEnabled
                      self.pushState()
-@@ -2294,7 +2390,8 @@ private final class ProfileGiftsContextImpl {
+@@ -2294,7 +2405,8 @@ private final class ProfileGiftsContextImpl {
                              return false
                          }
                      })
@@ -32867,7 +32997,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
                      self.count = cachedGifts.count
                      self.notificationsEnabled = cachedGifts.notificationsEnabled
                      self.pushState()
-@@ -2318,7 +2415,7 @@ private final class ProfileGiftsContextImpl {
+@@ -2318,7 +2430,7 @@ private final class ProfileGiftsContextImpl {
              self.dataState = .loading
          }
          if !reload {
@@ -32876,7 +33006,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
          }
          
          let signal: Signal<([ProfileGiftsContext.State.StarGift], Int32, String?, Bool?), NoError> = self.account.postbox.transaction { transaction -> Api.InputPeer? in
-@@ -2326,7 +2423,7 @@ private final class ProfileGiftsContextImpl {
+@@ -2326,7 +2438,7 @@ private final class ProfileGiftsContextImpl {
          }
          |> mapToSignal { inputPeer -> Signal<([ProfileGiftsContext.State.StarGift], Int32, String?, Bool?), NoError> in
              guard let inputPeer else {
@@ -32885,7 +33015,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
              }
              var flags: Int32 = 0
              if let _ = collectionId {
-@@ -2367,7 +2464,7 @@ private final class ProfileGiftsContextImpl {
+@@ -2367,7 +2479,7 @@ private final class ProfileGiftsContextImpl {
              }
              |> mapToSignal { result -> Signal<([ProfileGiftsContext.State.StarGift], Int32, String?, Bool?), NoError> in
                  guard let result else {
@@ -32894,7 +33024,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
                  }
                  return postbox.transaction { transaction -> ([ProfileGiftsContext.State.StarGift], Int32, String?, Bool?) in
                      switch result {
-@@ -2393,13 +2490,37 @@ private final class ProfileGiftsContextImpl {
+@@ -2393,13 +2505,36 @@ private final class ProfileGiftsContextImpl {
          }
          
          self.disposable.set((signal
@@ -32906,9 +33036,12 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
                  return
              }
 -            let gifts = self.applyingConfirmedGiftUpdates(to: receivedGifts, listedOnly: filter.contains(.onTonSale))
+-            self.confirmedGiftUpdatesDuringLoad.removeAll()
+-            let count = max(0, receivedCount - Int32(receivedGifts.count - gifts.count))
 +            self.giftFilterPageBeforeLoad = nil
 +            let nextOffset = nextOffset?.isEmpty == false ? nextOffset : nil
-+            let correctedGifts = applyingGiftVisibility(self.visibilityDuringLoad, to: self.applyingConfirmedGiftUpdates(to: receivedGifts, listedOnly: filter.contains(.onTonSale)), filter: filter, restoreDateOrder: collectionId == nil && sorting == .date)
++            let correctedGifts = applyingGiftVisibility(self.visibilityDuringLoad, to: self.applyingConfirmedGiftUpdates(to: self.applyingPendingMembership(to: receivedGifts), listedOnly: filter.contains(.onTonSale)), filter: filter, restoreDateOrder: collectionId == nil && sorting == .date)
++            self.endPendingGiftUpdates()
 +            let accepted: [ProfileGiftsContext.State.StarGift]?
 +            if receivedCount < 0 {
 +                accepted = nil
@@ -32927,15 +33060,12 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
 +                self.pushState(appendedCount: 0)
 +                return
 +            }
-+            self.visibilityDuringLoad.removeAll()
-             self.confirmedGiftUpdatesDuringLoad.removeAll()
--            let count = max(0, receivedCount - Int32(receivedGifts.count - gifts.count))
 +            // An overlapping page does not reduce the server's total.
 +            let count = max(0, receivedCount - Int32(receivedGifts.count - correctedGifts.count))
              if isFiltered {
                  if initialNextOffset == nil || reload {
                      self.filteredGifts = gifts
-@@ -2429,176 +2550,210 @@ private final class ProfileGiftsContextImpl {
+@@ -2429,176 +2564,210 @@ private final class ProfileGiftsContextImpl {
              }
              
              self.notificationsEnabled = notificationsEnabled
@@ -33291,27 +33421,38 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
          self.actionDisposable.set(
              (signal |> deliverOn(self.queue)).startStrict(completed: { [weak self] in
                  self?.reload()
-@@ -2744,6 +2899,31 @@ private final class ProfileGiftsContextImpl {
+@@ -2744,6 +2913,42 @@ private final class ProfileGiftsContextImpl {
          self.pushState()
      }
      
++    private func endPendingGiftUpdates() {
++        self.membershipDuringLoad.removeAll()
++        self.visibilityDuringLoad.removeAll()
++        self.confirmedGiftUpdatesDuringLoad.removeAll()
++    }
++
++    private func applyingPendingMembership(to gifts: [ProfileGiftsContext.State.StarGift]) -> [ProfileGiftsContext.State.StarGift] {
++        return self.membershipDuringLoad.reduce(gifts) { rows, change in
++            change.applying(to: rows, target: false)
++        }
++    }
++
 +    func applyCollectionMembership(_ change: XGramGiftMembership, count: Int32) {
 +        let target = self.collectionId == change.id
++        // The target restarts its in-flight query. Other tabs keep their
++        // cursor and replay just the edits confirmed since their request.
++        let replay = !target && (self.dataState == .loading || self.filteredDataState == .loading)
++        if replay { self.membershipDuringLoad.append(change) }
 +        let updated = change.applying(to: self.gifts, target: target)
 +        let filtered = change.applying(to: self.filteredGifts, target: target, insert: false)
-+        guard target || self.gifts != updated || self.filteredGifts != filtered else { return }
++        guard target || self.gifts != updated || self.filteredGifts != filtered else {
++            if replay { change.updateCache(account: self.account, peerId: self.peerId, collectionId: self.collectionId, count: count) }
++            return
++        }
 +        self.gifts = updated
 +        self.filteredGifts = filtered
 +        if target { self.count = max(0, count) }
-+        let peerId = self.peerId
-+        let collectionId = self.collectionId
-+        let _ = self.account.postbox.transaction { transaction in
-+            let key = giftsEntryId(peerId: peerId, collectionId: collectionId)
-+            guard let cached = transaction.retrieveItemCacheEntry(id: key)?.get(CachedProfileGifts.self) else { return }
-+            let rows = change.applying(to: cached.gifts, target: target)
-+            let value = CachedProfileGifts(gifts: rows, count: target ? max(0, count) : cached.count, notificationsEnabled: cached.notificationsEnabled)
-+            if let entry = CodableEntry(value) { transaction.putItemCacheEntry(id: key, entry: entry) }
-+        }.start()
++        change.updateCache(account: self.account, peerId: self.peerId, collectionId: self.collectionId, count: count)
 +        self.pushState()
 +        if target && (self.filter != .All || self.sorting != .date || self.dataState == .loading) {
 +            // Only the server knows whether a newly added gift matches the
@@ -33323,7 +33464,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
      func insertStarGifts(gifts: [ProfileGiftsContext.State.StarGift], afterPinned: Bool = false) {
          if afterPinned {
              var added = false
-@@ -3040,35 +3220,52 @@ private final class ProfileGiftsContextImpl {
+@@ -3040,35 +3245,53 @@ private final class ProfileGiftsContextImpl {
      }
      
      func updateFilter(_ filter: ProfileGiftsContext.Filters) {
@@ -33352,6 +33493,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
 +        // even when loadMore() won't start a replacement.
 +        self.loadGeneration &+= 1
 +        self.disposable.set(nil)
++        self.endPendingGiftUpdates()
 +        self.giftFilterPageBeforeLoad = nil
 +        self.giftPageFailed = false
 +        if let previous = self.unfilteredDataStateBeforeLoad {
@@ -33393,7 +33535,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
              filter: self.filter,
              sorting: self.sorting,
              gifts: self.gifts,
-@@ -3077,6 +3274,8 @@ private final class ProfileGiftsContextImpl {
+@@ -3077,6 +3300,8 @@ private final class ProfileGiftsContextImpl {
              dataState: effectiveDataState,
              notificationsEnabled: self.notificationsEnabled
          )
@@ -33402,7 +33544,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
          self._state = state
          self.stateValue.set(.single(state))
      }
-@@ -3433,6 +3632,10 @@ public final class ProfileGiftsContext {
+@@ -3433,6 +3658,10 @@ public final class ProfileGiftsContext {
          public var sorting: Sorting
          public var gifts: [ProfileGiftsContext.State.StarGift]
          public var filteredGifts: [ProfileGiftsContext.State.StarGift]
@@ -33413,7 +33555,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
          public var count: Int32?
          public var dataState: ProfileGiftsContext.State.DataState
          public var notificationsEnabled: Bool?
-@@ -3480,6 +3683,18 @@ public final class ProfileGiftsContext {
+@@ -3480,6 +3709,18 @@ public final class ProfileGiftsContext {
              impl.loadMore()
          }
      }
@@ -33432,7 +33574,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
      
      public func reload() {
          self.impl.with { impl in
-@@ -3487,6 +3702,20 @@ public final class ProfileGiftsContext {
+@@ -3487,6 +3728,20 @@ public final class ProfileGiftsContext {
          }
      }
      
@@ -33453,7 +33595,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
      public func updateStarGiftAddedToProfile(reference: StarGiftReference, added: Bool) {
          self.impl.with { impl in
              impl.updateStarGiftAddedToProfile(reference: reference, added: added)
-@@ -3551,6 +3780,12 @@ public final class ProfileGiftsContext {
+@@ -3551,6 +3806,12 @@ public final class ProfileGiftsContext {
          }
      }
      
@@ -33467,7 +33609,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..3927fda827376728d24dd99c07ce7d55
          self.impl.with { impl in
              impl.insertStarGifts(gifts: gifts, afterPinned: afterPinned)
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftsCollections.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftsCollections.swift
-index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c285ea10e4 100644
+index 80b367bb6af092b0622186e188216d7da4a772f4..a3e22d67c44731cdb671e474b395f2dcde81f233 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftsCollections.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftsCollections.swift
 @@ -146,6 +146,7 @@ private func _internal_createStarGiftCollection(account: Account, peerId: Engine
@@ -33487,7 +33629,7 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
                      transaction.putItemCacheEntry(id: giftsEntryId(peerId: peerId, collectionId: collection.id), entry: entry)
                  }
              }.start()
-@@ -197,25 +198,59 @@ private func _internal_reorderStarGiftCollections(account: Account, peerId: Engi
+@@ -197,25 +198,83 @@ private func _internal_reorderStarGiftCollections(account: Account, peerId: Engi
      }
  }
  
@@ -33508,32 +33650,55 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
 +    let removed: Set<StarGiftReference>
 +    let deleted: Bool
 +    private let additions: Set<StarGiftReference>
++    private let addedCollectibles: Set<Int64>
++    private let removedCollectibles: Set<Int64>
 +
-+    init(id: Int32, added: [Gift] = [], removed: [StarGiftReference] = [], deleted: Bool = false) {
++    init(id: Int32, added: [Gift] = [], removed: [StarGiftReference] = [], removedCollectibles: Set<Int64> = [], deleted: Bool = false) {
 +        self.id = id
 +        self.added = added
 +        self.removed = Set(removed)
 +        self.deleted = deleted
 +        self.additions = Set(added.compactMap { $0.reference })
++        self.addedCollectibles = Set(added.compactMap(Self.collectible))
++        self.removedCollectibles = removedCollectibles
++    }
++
++    private static func collectible(_ gift: Gift) -> Int64? {
++        if case let .unique(item) = gift.gift { return item.id }
++        return nil
++    }
++
++    private func adds(_ gift: Gift) -> Bool {
++        if let id = Self.collectible(gift), self.addedCollectibles.contains(id) { return true }
++        return gift.reference.map { self.additions.contains($0) } == true
++    }
++
++    private func removes(_ gift: Gift) -> Bool {
++        if self.deleted { return true }
++        if let id = Self.collectible(gift), self.removedCollectibles.contains(id) { return true }
++        return gift.reference.map { self.removed.contains($0) } == true
 +    }
 +
 +    func applying(to gifts: [Gift], target: Bool, insert: Bool = true) -> [Gift] {
 +        if !target && !gifts.contains(where: { gift in
 +            if self.deleted { return gift.collectionIds?.contains(self.id) == true }
-+            guard let reference = gift.reference else { return false }
-+            return self.additions.contains(reference) || self.removed.contains(reference)
++            return self.adds(gift) || self.removes(gift)
 +        }) {
 +            return gifts
 +        }
 +        var known = Set<StarGiftReference>()
++        var knownCollectibles = Set<Int64>()
 +        let updated = gifts.compactMap { gift -> Gift? in
-+            let remove = self.deleted || gift.reference.map { self.removed.contains($0) } == true
++            let remove = self.removes(gift)
 +            if target && remove { return nil }
-+            if target, let reference = gift.reference { known.insert(reference) }
++            if target && insert && !self.added.isEmpty {
++                if let reference = gift.reference { known.insert(reference) }
++                if let id = Self.collectible(gift) { knownCollectibles.insert(id) }
++            }
 +            var ids = gift.collectionIds ?? []
 +            if remove, ids.contains(self.id) {
 +                ids.removeAll { $0 == self.id }
-+            } else if let reference = gift.reference, self.additions.contains(reference), !ids.contains(self.id) {
++            } else if self.adds(gift), !ids.contains(self.id) {
 +                ids.append(self.id)
 +            } else {
 +                return gift
@@ -33546,14 +33711,15 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
 -        default:
 -            break
 +            return gift.withCollectionIds(ids)
-+        }
+         }
 +        guard target && insert && !self.added.isEmpty else { return updated }
 +        let extra = self.added.compactMap { gift -> Gift? in
-+            guard let reference = gift.reference, !self.removed.contains(reference), known.insert(reference).inserted else { return nil }
++            guard let reference = gift.reference, !self.removes(gift), known.insert(reference).inserted else { return nil }
++            if let id = Self.collectible(gift), !knownCollectibles.insert(id).inserted { return nil }
 +            var ids = gift.collectionIds ?? []
 +            if !ids.contains(self.id) { ids.append(self.id) }
 +            return gift.withCollectionIds(ids).withPinnedToTop(false)
-         }
++        }
 +        return extra + updated
      }
 -    
@@ -33563,7 +33729,7 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
      return account.postbox.transaction { transaction -> (Api.InputPeer, (FunctionDescription, Buffer, DeserializeFunctionResponse<Api.StarGiftCollection>))? in
          guard let inputPeer = transaction.getPeer(peerId).flatMap(apiInputPeer) else {
              return nil
-@@ -234,13 +269,18 @@ private func _internal_updateStarGiftCollection(account: Account, peerId: Engine
+@@ -234,13 +293,18 @@ private func _internal_updateStarGiftCollection(account: Account, peerId: Engine
                  title = newTitle
              case let .addGifts(gifts):
                  flags |= (1 << 2)
@@ -33584,17 +33750,49 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
              }
          }
          
-@@ -311,6 +351,9 @@ public final class ProfileGiftsCollectionsContext {
+@@ -311,7 +375,15 @@ public final class ProfileGiftsCollectionsContext {
      private let disposable = MetaDisposable()
      
      private var collections: [StarGiftCollection] = []
+-    private var giftsContexts: [Int32: ProfileGiftsContext] = [:]
 +    private var collectionsRevision = 0
 +    private var lastCollectionOrder = Promise<Bool>(true)
 +    private var lastUpdate: [Int32: Promise<StarGiftCollection?>] = [:]
-     private var giftsContexts: [Int32: ProfileGiftsContext] = [:]
++    // Keep an identity for pending edits without starting a grid subscription
++    // and a getSavedStarGifts request for a tab that was never opened.
++    private final class CollectionSlot {
++        var context: ProfileGiftsContext?
++    }
++    private var giftsContexts: [Int32: CollectionSlot] = [:]
      private var isLoading: Bool = false
      
-@@ -344,18 +387,24 @@ public final class ProfileGiftsCollectionsContext {
+     private let stateValue = Promise<State>()
+@@ -331,31 +403,42 @@ public final class ProfileGiftsCollectionsContext {
+         self.disposable.dispose()
+     }
+     
++    private func collectionSlot(id: Int32) -> CollectionSlot {
++        if let slot = self.giftsContexts[id] { return slot }
++        let slot = CollectionSlot()
++        self.giftsContexts[id] = slot
++        return slot
++    }
++
+     public func giftsContextForCollection(id: Int32) -> ProfileGiftsContext {
+-        if let current = self.giftsContexts[id] {
+-            return current
+-        } else {
+-            let giftsContext = ProfileGiftsContext(account: self.account, peerId: self.peerId, collectionId: id)
+-            self.giftsContexts[id] = giftsContext
+-            return giftsContext
+-        }
++        let slot = self.collectionSlot(id: id)
++        if let context = slot.context { return context }
++        let context = ProfileGiftsContext(account: self.account, peerId: self.peerId, collectionId: id)
++        slot.context = context
++        return context
+     }
+     
      public func reload() {
          guard !self.isLoading else { return }
          
@@ -33624,7 +33822,7 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
          }))
      }
      
-@@ -367,29 +416,66 @@ public final class ProfileGiftsCollectionsContext {
+@@ -367,29 +450,66 @@ public final class ProfileGiftsCollectionsContext {
                  return
              }
              if let collection {
@@ -33644,9 +33842,11 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
          }
      }
      
-     public func updateCollection(id: Int32, actions: [UpdateAction]) -> Signal<StarGiftCollection?, NoError> {
-         let giftsContext = self.giftsContextForCollection(id: id)
+-    public func updateCollection(id: Int32, actions: [UpdateAction]) -> Signal<StarGiftCollection?, NoError> {
+-        let giftsContext = self.giftsContextForCollection(id: id)
 -        return _internal_updateStarGiftCollection(account: self.account, peerId: self.peerId, collectionId: id, giftsContext: giftsContext, allGiftsContext: self.allGiftsContext, actions: actions)
++    public func updateCollection(id: Int32, actions: [UpdateAction], removedCollectibles: Set<Int64> = []) -> Signal<StarGiftCollection?, NoError> {
++        let giftsContext = self.collectionSlot(id: id)
 +        let request = _internal_updateStarGiftCollection(account: self.account, peerId: self.peerId, collectionId: id, actions: actions)
          |> deliverOn(self.queue)
 -        |> afterNext { [weak self] collection in
@@ -33669,9 +33869,9 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
 +                case let .addGifts(gifts):
 +                    self.applyMembership(XGramGiftMembership(id: id, added: gifts), count: collection.count)
 +                case let .removeGifts(references):
-+                    self.applyMembership(XGramGiftMembership(id: id, removed: references), count: collection.count)
++                    self.applyMembership(XGramGiftMembership(id: id, removed: references, removedCollectibles: removedCollectibles), count: collection.count)
 +                case let .reorderGifts(references):
-+                    giftsContext.reorderStarGifts(references: references)
++                    giftsContext.context?.reorderStarGifts(references: references)
 +                case .updateTitle:
 +                    break
                  }
@@ -33680,7 +33880,7 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
 +                self.collections[index] = collection
 +                self.commitCollections()
 +            }
-+        }
+         }
 +        // A newer response must not be overwritten by an older count or
 +        // title. A failed operation emits nil, so it also releases the queue.
 +        return deferred { [weak self] () -> Signal<StarGiftCollection?, NoError> in
@@ -33699,12 +33899,12 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
 +                self.lastUpdate.removeValue(forKey: id)
 +            })
 +            return result.get() |> take(1)
-         }
++        }
 +        |> runOn(self.queue)
      }
      
      public func addGifts(id: Int32, gifts: [ProfileGiftsContext.State.StarGift]) -> Signal<StarGiftCollection?, NoError> {
-@@ -410,41 +496,64 @@ public final class ProfileGiftsCollectionsContext {
+@@ -410,41 +530,69 @@ public final class ProfileGiftsCollectionsContext {
      
      public func reorderCollections(order: [Int32]) -> Signal<Bool, NoError> {
          let peerId = self.peerId
@@ -33733,7 +33933,7 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
 -            self.pushState()
 -            self.updateCache()
 +            self.commitCollections()
-+        }
+         }
 +
 +        // Send each order after the previous reply, including failures. A second
 +        // drag can finish before the first one has reached the server.
@@ -33746,7 +33946,7 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
 +            |> take(1)
 +            |> mapToSignal { _ in request })
 +            return result.get() |> take(1)
-         }
++        }
 +        |> runOn(self.queue)
      }
      
@@ -33770,8 +33970,13 @@ index 80b367bb6af092b0622186e188216d7da4a772f4..a852a18e11afcbdd1c36d5832baf75c2
 +
 +    private func applyMembership(_ change: XGramGiftMembership, count: Int32) {
 +        self.allGiftsContext?.applyCollectionMembership(change, count: count)
-+        for context in self.giftsContexts.values {
-+            context.applyCollectionMembership(change, count: count)
++        for slot in self.giftsContexts.values {
++            if let context = slot.context {
++                context.applyCollectionMembership(change, count: count)
++            }
++        }
++        if let slot = self.giftsContexts[change.id], slot.context == nil {
++            change.updateCache(account: self.account, peerId: self.peerId, collectionId: change.id, count: count)
 +        }
 +    }
 +
@@ -42266,7 +42471,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..2e788ec54a76a2a17e0401d134eaff3f
              return "p_\(peerId.toInt64())_\(id)"
          case let .slug(slug):
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd1297b3ec 100644
+index ce92654c81f09ccc1e98c624d61632b92c682590..e5a63355dbcae91f11b1c7165f916eb974196644 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 @@ -2,6 +2,7 @@ import AsyncDisplayKit
@@ -42466,7 +42671,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
      private func item(at point: CGPoint) -> (AnyHashable, ComponentView<Empty>)? {
          return self.giftsListView.item(at: self.giftsListView.convert(point, from: self.view))
      }
-@@ -275,12 +384,82 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -275,12 +384,86 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                      if let tabSelectorView = self.tabSelector.view as? TabSelectorComponent.View {
                          tabSelectorView.scrollToEnd()
                      }
@@ -42494,7 +42699,11 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
 +        guard self.pendingMembership[id]?.isDisjoint(with: keys) != false else { return }
 +        self.pendingMembership[id, default: []].formUnion(keys)
 +        let action: ProfileGiftsCollectionsContext.UpdateAction = remove ? .removeGifts(references) : .addGifts(gifts)
-+        let _ = (self.profileGiftsCollections.updateCollection(id: id, actions: [action])
++        let removedCollectibles: Set<Int64> = remove ? Set(gifts.compactMap { gift -> Int64? in
++            if case let .unique(item) = gift.gift { return item.id }
++            return nil
++        }) : []
++        let _ = (self.profileGiftsCollections.updateCollection(id: id, actions: [action], removedCollectibles: removedCollectibles)
 +        |> deliverOnMainQueue).startStandalone(next: { [weak self] result in
 +            guard let self else { return }
 +            self.pendingMembership[id]?.subtract(keys)
@@ -42549,7 +42758,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
      public func deleteCollection(id: Int32) {
          guard let params = self.currentParams else {
              return
-@@ -291,12 +470,16 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -291,12 +474,16 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              actions: [
                  .init(title: presentationData.strings.Common_Cancel),
                  .init(title: presentationData.strings.PeerInfo_Gifts_RemoveCollectionAction, type: .defaultDestructive, action: { [weak self] in
@@ -42572,7 +42781,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
                  })
              ],
              updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
-@@ -306,18 +489,26 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -306,18 +493,26 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
      
      public func addGiftsToCollection(id: Int32) {
          var collectionGiftsMaxCount: Int32 = 1000
@@ -42604,7 +42813,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
          })
          self.parentController?.push(screen)
      }
-@@ -331,7 +522,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -331,7 +526,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              guard let self, let value else {
                  return
              }
@@ -42615,7 +42824,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
          })
          self.parentController?.present(promptController, in: .window(.root))
      }
-@@ -344,21 +537,30 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -344,21 +541,30 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.giftsListView.endReordering()
      }
      
@@ -42658,7 +42867,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
                      })
                  }
              }
-@@ -372,14 +574,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -372,14 +578,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
      }
      
      public func scrollToTop() -> Bool {
@@ -42680,7 +42889,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
      public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
          cancelContextGestures(view: scrollView)
      }
-@@ -431,6 +637,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -431,6 +641,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          guard self.currentCollection != collection else {
              return
          }
@@ -42690,7 +42899,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
          var animateRight = false
          if case let .collection(currentId) = self.currentCollection {
              if case let .collection(nextId) = collection {
-@@ -442,7 +651,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -442,7 +655,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              animateRight = true
          }
  
@@ -42704,7 +42913,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
          
          let profileGifts: ProfileGiftsContext
          switch collection {
-@@ -456,6 +671,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -456,6 +675,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          }
  
          self.giftsListView = GiftsListView(context: self.context, peerId: self.peerId, profileGifts: profileGifts, giftsCollections: self.profileGiftsCollections, canSelect: false)
@@ -42713,7 +42922,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
          self.giftsListView.pageColor = self.pageColor
          self.giftsListView.tintsColors = self.followsLookSwitch
          self.giftsListView.baseTheme = self.baseTheme
-@@ -601,7 +818,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -601,7 +822,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.parentController?.presentInGlobalOverlay(contextController)
      }
      
@@ -42722,7 +42931,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
          if let params = self.currentParams {
              let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
                  
-@@ -624,20 +841,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -624,20 +845,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                      title: params.presentationData.strings.PeerInfo_Gifts_Collections_All
                  ))
                                  
@@ -42744,7 +42953,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
                  
                  for collection in effectiveCollections {
                      if !canEditCollections && collection.count == 0 {
-@@ -753,7 +957,25 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -753,7 +961,25 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  })
              }
              
@@ -42770,7 +42979,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
              
              var bottomScrollInset: CGFloat = 0.0
              let size = params.size
-@@ -770,7 +992,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -770,7 +996,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              if !self.canGift || self.resultsAreEmpty {
                  panelVisibility = 0.0
              }
@@ -42780,7 +42989,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
              
              if let current = self.panelContentContainer {
                  panelContentContainer = current
-@@ -780,6 +1003,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -780,6 +1007,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  self.panelContentContainer = panelContentContainer
              }
              
@@ -42788,7 +42997,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
              let panelTransition: ComponentTransition = .immediate
              if let current = self.panelEdgeEffectView {
                  panelEdgeEffectView = current
-@@ -947,26 +1171,44 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -947,26 +1175,44 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              
              ComponentTransition.spring(duration: 0.4).setSublayerTransform(view: panelContentContainer, transform: CATransform3DMakeTranslation(0.0, bottomPanelHeight * (1.0 - panelVisibility), 0.0))
              
@@ -42844,7 +43053,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
      @objc private func buttonPressed() {
          if self.peerId == self.context.account.peerId || self.canManage {
              if case let .collection(id) = self.currentCollection {
-@@ -1072,50 +1314,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1072,50 +1318,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                                  return
                              }
                              
@@ -42896,7 +43105,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
                          })))
                      }
                  }
-@@ -1211,6 +1410,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1211,6 +1414,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              }
          }
          
@@ -42914,7 +43123,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
          if case let .unique(gift) = gift.gift {
              let link = "https://t.me/nft/\(gift.slug)"
              
-@@ -1307,16 +1517,22 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1307,16 +1521,22 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              })))
          }
          
@@ -42945,7 +43154,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
                          var animationFile: TelegramMediaFile?
                          switch gift.gift {
                          case let .generic(gift):
-@@ -1329,14 +1545,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1329,14 +1549,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                                  }
                              }
                          }
@@ -42962,7 +43171,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
                          if let animationFile {
                              let resultController = UndoOverlayController(
                                  presentationData: presentationData,
-@@ -1348,10 +1564,12 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1348,10 +1568,12 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                              )
                              self.parentController?.present(resultController, in: .window(.root))
                          }
@@ -42977,7 +43186,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
              if case let .unique(uniqueGift) = gift.gift {
                  items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Context_Transfer, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Peer Info/TransferIcon"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, f in
                      c?.dismiss(completion: { [weak self] in
-@@ -1430,40 +1648,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1430,40 +1652,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                      return
                  }
                  
@@ -43019,7 +43228,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..08774b91084ba52e7b0a3db5e86841bd
              })))
          }
          
-@@ -1526,13 +1711,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1526,13 +1715,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          
          let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
          
