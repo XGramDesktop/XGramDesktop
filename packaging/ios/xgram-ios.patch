@@ -9902,6 +9902,106 @@ index 0000000000000000000000000000000000000000..61627d34b252126b98a31bc4babe5c58
 +                ROOT / "build-system/xgram/ChatToolChecks.swift", "-o", exe
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
+diff --git a/build-system/xgram/test_contact_deletion.py b/build-system/xgram/test_contact_deletion.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..08278655af4a041139f3cee27efe43d8dbf55d2d
+--- /dev/null
++++ b/build-system/xgram/test_contact_deletion.py
+@@ -0,0 +1,94 @@
++"""Offline guards for the destructive Contacts flow. No device or account access."""
++from pathlib import Path
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++ENGINE = MODULES / "TelegramCore/Sources/TelegramEngine/Contacts"
++UI = MODULES / "ContactListUI/Sources"
++
++
++def section(path, start, end):
++    source = path.read_text(encoding="utf-8")
++    return source[source.index(start):source.index(end, source.index(start) + 1)]
++
++
++class ContactDeletionTests(unittest.TestCase):
++    def setUp(self):
++        self.core = section(ENGINE / "ContactManagement.swift", "func _internal_deleteContacts(",
++                            "func _internal_deleteAllContacts(")
++        self.delete = section(UI / "ContactsController.swift", "public func requestDeleteContacts",
++                              "@objc func addPressed")
++
++    def test_validate_the_entire_batch_before_request(self):
++        preflight = self.core.split("network.request")[0]
++        self.assertNotIn("compactMap", preflight)
++        for check in ("ids.count == peerIds.count", "!ids.contains(account.peerId)",
++                      "ids.isSubset(of: transaction.getContactPeerIds())", "apiInputUser("):
++            self.assertIn(check, preflight)
++        self.assertEqual(self.core.count("Api.functions.contacts.deleteContacts("), 1)
++        self.assertIn("automaticFloodWait: false, failOnServerErrors: true", self.core)
++        self.assertNotIn("retry", self.core.lower())
++
++    def test_rpc_failure_cannot_remove_local_peers(self):
++        request = self.core.split("network.request")[1]
++        self.assertIn("guard let updates", request)
++        failure = request.index("return .single(false)", request.index("guard let updates"))
++        for side_effect in ("addUpdates(", "_internal_updatePeerIsContact(", "replaceContactPeerIds("):
++            self.assertLess(failure, request.index(side_effect))
++        self.assertIn("subtracting(ids)", request)
++        self.assertIn("alternate: .single(nil)", request)
++
++    def test_device_effects_only_after_confirmed_deletion(self):
++        self.assertIn("deleteContactsConfirmed(peerIds:", self.delete)
++        self.assertNotIn("|> then(", self.delete)
++        confirmed = self.delete.index("guard success else")
++        for action in ("deleteContactWithAppSpecificReference(", "deleteSendMessageIntents("):
++            self.assertLess(confirmed, self.delete.index(action))
++        self.assertIn("presentContactDeletionError()", self.delete)
++        self.assertNotIn("ContactList_DeletedContacts", self.delete)
++
++    def test_snapshot_and_overlay_are_single_use(self):
++        for expression in ("contactSelectionRevision == revision", "Set(selection.selectedPeerIndices.keys)",
++                           "pendingRemovalPeerIds.isDisjoint(with: ids)", "!confirmed", "confirmed = true",
++                           "!resolved", "resolved = true"):
++            self.assertIn(expression, self.delete)
++        self.assertEqual(self.delete.count("deleteContactsConfirmed("), 1)
++        self.assertIn("value == .undo", self.delete)
++        self.assertGreaterEqual(self.delete.count("subtracting(ids)"), 2)
++
++    def test_select_all_excludes_pending_and_missing_contacts(self):
++        select_all = section(UI / "ContactsController.swift", "func selectAllTelegramContacts",
++                             "public func requestDeleteContacts")
++        self.assertIn("!list.pendingRemovalPeerIds.contains(peer.id)", select_all)
++        self.assertNotIn(".union(ids)", select_all)
++        self.assertIn("replacingContactSelection(Set(ids)", select_all)
++
++    def test_success_stays_hidden_until_the_throttled_list_catches_up(self):
++        self.assertIn("list.confirmContactRemoval(ids)", self.delete)
++        self.assertLess(self.delete.index("guard success else"), self.delete.index("list.confirmContactRemoval(ids)"))
++        source = (UI / "ContactListNode.swift").read_text(encoding="utf-8")
++        self.assertIn("func confirmContactRemoval(", source)
++        refresh = section(UI / "ContactListNode.swift", "func confirmContactRemoval(",
++                          "public func updatePendingRemovalPeerIds")
++        for guard in ("contactPeersViewPromise.get()", "view.0.peers.contains", "timeout(",
++                      "take(1)", "deliverOnMainQueue", "subtracting(ids)"):
++            self.assertIn(guard, refresh)
++
++    def test_prune_disappeared_checks_only_after_displaying_the_change(self):
++        source = (UI / "ContactListNode.swift").read_text(encoding="utf-8")
++        applied = source.split("updateOpaqueState: transition.contactOrder")[-1]
++        self.assertIn("reconcileContactSelection", applied)
++        self.assertIn("selected.intersection(", source)
++        self.assertIn("if interaction.supportsRangeSelection && (!deletions.isEmpty", source)
++
++    def test_drag_uses_displayed_order_and_does_not_restore_stale_selection(self):
++        source = (UI / "ContactListNode.swift").read_text(encoding="utf-8")
++        gesture = section(UI / "ContactListNode.swift", "func enableContactRangeSelection",
++                          "public func updateSelectedChatLocation")
++        self.assertIn("updateOpaqueState: transition.contactOrder", source)
++        self.assertIn("listNode.opaqueTransactionState", gesture)
++        self.assertNotIn("previousEntries", gesture)
++        self.assertIn("contactRangeGesture == nil", gesture)
++        self.assertIn("let order =", gesture.split("viewport:")[0])
++        self.assertIn("contactSelectionRevision == drag.revision", gesture.split("finish:")[1])
 diff --git a/build-system/xgram/test_crypto_quotes.py b/build-system/xgram/test_crypto_quotes.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..7a263321ce179d7b7d7528e2723858090d56c1f0
@@ -17808,18 +17908,28 @@ index 00879c09e3311d0a4c1d5c5b2ca7be41872d5f8f..0a2083f211fff49c8b712b4dd5b27c4c
                  }
                  
 diff --git a/submodules/ContactListUI/Sources/ContactListNode.swift b/submodules/ContactListUI/Sources/ContactListNode.swift
-index 65047bf5075ee18565d81b7e258b9475bfaccbb2..48e8e1ef2fc0c637feb6107d5b890727cac1c17d 100644
+index 65047bf5075ee18565d81b7e258b9475bfaccbb2..9e34d3a6f87772e1f1feba130cc633e41799df82 100644
 --- a/submodules/ContactListUI/Sources/ContactListNode.swift
 +++ b/submodules/ContactListUI/Sources/ContactListNode.swift
 @@ -54,6 +54,7 @@ private enum ContactListNodeEntryId: Hashable {
  }
  
  private final class ContactListNodeInteraction {
-+    var supportsRangeSelection = false
++    let supportsRangeSelection: Bool
      fileprivate let activateSearch: () -> Void
      fileprivate let authorize: () -> Void
      fileprivate let suppressWarning: () -> Void
-@@ -210,6 +211,9 @@ private enum ContactListNodeEntry: Comparable, Identifiable {
+@@ -67,7 +68,8 @@ private final class ContactListNodeInteraction {
+     
+     let itemHighlighting = ContactItemHighlighting()
+     
+-    init(activateSearch: @escaping () -> Void, authorize: @escaping () -> Void, suppressWarning: @escaping () -> Void, openPeer: @escaping (ContactListPeer, ContactListAction, ASDisplayNode?, ContextGesture?) -> Void, openDisabledPeer: @escaping (EnginePeer, ChatListDisabledPeerReason) -> Void, contextAction: ((EnginePeer, ASDisplayNode, ContextGesture?, CGPoint?, Bool) -> Void)?, openStories: @escaping (EnginePeer, ASDisplayNode) -> Void, deselectAll: @escaping () -> Void, toggleSelection: @escaping ([EnginePeer], Bool) -> Void, openContactAccessPicker: @escaping () -> Void) {
++    init(supportsRangeSelection: Bool, activateSearch: @escaping () -> Void, authorize: @escaping () -> Void, suppressWarning: @escaping () -> Void, openPeer: @escaping (ContactListPeer, ContactListAction, ASDisplayNode?, ContextGesture?) -> Void, openDisabledPeer: @escaping (EnginePeer, ChatListDisabledPeerReason) -> Void, contextAction: ((EnginePeer, ASDisplayNode, ContextGesture?, CGPoint?, Bool) -> Void)?, openStories: @escaping (EnginePeer, ASDisplayNode) -> Void, deselectAll: @escaping () -> Void, toggleSelection: @escaping ([EnginePeer], Bool) -> Void, openContactAccessPicker: @escaping () -> Void) {
++        self.supportsRangeSelection = supportsRangeSelection
+         self.activateSearch = activateSearch
+         self.authorize = authorize
+         self.suppressWarning = suppressWarning
+@@ -210,6 +212,9 @@ private enum ContactListNodeEntry: Comparable, Identifiable {
                      status = .addressName("")
                  }
                  var itemContextAction: ((ASDisplayNode, ContextGesture?, CGPoint?) -> Void)?
@@ -17829,7 +17939,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..48e8e1ef2fc0c637feb6107d5b890727
                  if isContextActionEnabled, let contextAction = interaction.contextAction {
                      itemContextAction = { node, gesture, location in
                          switch itemPeer {
-@@ -245,7 +249,7 @@ private enum ContactListNodeEntry: Comparable, Identifiable {
+@@ -245,7 +250,7 @@ private enum ContactListNodeEntry: Comparable, Identifiable {
                  if case .blocks = listStyle, let id = header?.id.id.base as? Int64 {
                      sectionId = Int32(clamping: id)
                  }
@@ -17838,7 +17948,36 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..48e8e1ef2fc0c637feb6107d5b890727
                          interaction.openPeer(peer, .generic, nil, nil)
                  }, disabledAction: { _ in
                      if case let .peer(peer, _, _) = peer {
-@@ -1010,6 +1014,16 @@ public struct ContactListNodeGroupSelectionState: Equatable {
+@@ -921,7 +926,19 @@ private func preparedContactListNodeTransition(context: AccountContext, presenta
+         }
+     })
+     
+-    return ContactsListNodeTransition(deletions: deletions, insertions: insertions, updates: updates, indexSections: indexSections, firstTime: firstTime, isEmpty: isEmpty, hasOptions: hasOptions, hasContacts: hasContacts, scrollToItem: scrollToItem, animation: animation)
++    // ListView applies empty transactions immediately, even when older changes
++    // are queued. Only replace the visible order together with actual row changes.
++    let contactOrder: [ContactListPeerId]?
++    if interaction.supportsRangeSelection && (!deletions.isEmpty || !insertions.isEmpty || !updates.isEmpty) {
++        contactOrder = toEntries.compactMap { entry in
++            guard case let .peer(_, peer, _, _, _, _, _, _, _, _, _, _, true, _, _, _) = entry,
++                  case let .peer(id) = peer.id, id != context.account.peerId else { return nil }
++            return peer.id
++        }
++    } else {
++        contactOrder = nil
++    }
++    return ContactsListNodeTransition(deletions: deletions, insertions: insertions, updates: updates, indexSections: indexSections, firstTime: firstTime, isEmpty: isEmpty, hasOptions: hasOptions, hasContacts: hasContacts, scrollToItem: scrollToItem, animation: animation, contactOrder: contactOrder)
+ }
+ 
+ private struct ContactsListNodeTransition {
+@@ -935,6 +952,7 @@ private struct ContactsListNodeTransition {
+     let hasContacts: Bool
+     let scrollToItem: ListViewScrollToItem?
+     let animation: ContactListAnimation
++    let contactOrder: [ContactListPeerId]?
+ }
+ 
+ public enum ContactListPresentation {
+@@ -1010,6 +1028,16 @@ public struct ContactListNodeGroupSelectionState: Equatable {
              return ContactListNodeGroupSelectionState(selectedPeerIndices: updatedIndices, foundPeers: self.foundPeers, selectedPeerMap: self.selectedPeerMap, nextSelectionIndex: self.nextSelectionIndex + 1)
          }
      }
@@ -17855,18 +17994,41 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..48e8e1ef2fc0c637feb6107d5b890727
      
      public func withFoundPeers(_ foundPeers: [ContactListPeer]) -> ContactListNodeGroupSelectionState {
          return ContactListNodeGroupSelectionState(selectedPeerIndices: self.selectedPeerIndices, foundPeers: foundPeers, selectedPeerMap: self.selectedPeerMap, nextSelectionIndex: self.nextSelectionIndex)
-@@ -1044,8 +1058,10 @@ public final class ContactListNode: ASDisplayNode {
+@@ -1044,8 +1072,14 @@ public final class ContactListNode: ASDisplayNode {
      let storySubscriptions = Promise<EngineStorySubscriptions?>(nil)
      
      private let selectionStatePromise = Promise<ContactListNodeGroupSelectionState?>(nil)
++    private var contactRangeGesture: ItemRangeSelectionGesture?
 +    private(set) var contactSelectionRevision = 0
      private var selectionStateValue: ContactListNodeGroupSelectionState? {
          didSet {
 +            self.contactSelectionRevision &+= 1
++            if (oldValue == nil) != (self.selectionStateValue == nil) {
++                self.contactRangeGesture?.isEnabled = self.selectionStateValue != nil
++            }
              self.selectionStatePromise.set(.single(self.selectionStateValue))
              self.selectionStateUpdated?(self.selectionStateValue)
          }
-@@ -1313,7 +1329,7 @@ public final class ContactListNode: ASDisplayNode {
+@@ -1080,8 +1114,9 @@ public final class ContactListNode: ASDisplayNode {
+     }
+     
+     private let pendingRemovalPeerIdsPromise = ValuePromise<Set<EnginePeer.Id>>(Set())
+-    private var pendingRemovalPeerIds = Set<EnginePeer.Id>() {
++    private(set) var pendingRemovalPeerIds = Set<EnginePeer.Id>() {
+         didSet {
++            self.contactSelectionRevision &+= 1
+             self.pendingRemovalPeerIdsPromise.set(self.pendingRemovalPeerIds)
+         }
+     }
+@@ -1228,6 +1263,7 @@ public final class ContactListNode: ASDisplayNode {
+         selectionState: ContactListNodeGroupSelectionState? = nil,
+         displayPermissionPlaceholder: Bool = true,
+         displaySortOptions: Bool = false,
++        supportsRangeSelection: Bool = false,
+         displayCallIcons: Bool = false,
+         contextAction: ((EnginePeer, ASDisplayNode, ContextGesture?, CGPoint?, Bool) -> Void)? = nil,
+         isSearch: Bool = false,
+@@ -1313,11 +1349,11 @@ public final class ContactListNode: ASDisplayNode {
          })
          
          let processingQueue = Queue()
@@ -17875,50 +18037,66 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..48e8e1ef2fc0c637feb6107d5b890727
          let previousSelectionState = Atomic<ContactListNodeGroupSelectionState?>(value: nil)
          let previousPendingRemovalPeerIds = Atomic<Set<EnginePeer.Id>?>(value: nil)
          
-@@ -2167,6 +2183,68 @@ public final class ContactListNode: ASDisplayNode {
+-        let interaction = ContactListNodeInteraction(activateSearch: { [weak self] in
++        let interaction = ContactListNodeInteraction(supportsRangeSelection: supportsRangeSelection, activateSearch: { [weak self] in
+             self?.activateSearch?()
+         }, authorize: {
+             authorizeImpl?()
+@@ -2164,9 +2200,80 @@ public final class ContactListNode: ASDisplayNode {
+             self?.openPrivacyPolicy?()
+         }
+         
++        if supportsRangeSelection {
++            self.enableContactRangeSelection()
++        }
          self.enableUpdates = true
      }
      
 +    // Installed only on the Contacts screen. Other peer pickers have their own
 +    // eligibility rules, selection limits and callbacks.
-+    func enableContactRangeSelection() {
-+        guard let list = self.listNode as? ListViewImpl else { return }
-+        self.interaction?.supportsRangeSelection = true
-+        var anchor: ContactListPeerId?
-+        var drag: (initial: ContactListNodeGroupSelectionState, range: ItemRangeSelection<ContactListPeerId>, order: [ContactListPeerId])?
++    private func enableContactRangeSelection() {
++        guard self.contactRangeGesture == nil, let list = self.listNode as? ListViewImpl else { return }
++        var drag: (initial: ContactListNodeGroupSelectionState, range: ItemRangeSelection<ContactListPeerId>, order: [ContactListPeerId], revision: Int)?
 +        var last: ContactListPeerId?
 +        let gesture = ItemRangeSelectionGesture(prepare: { [weak self] point in
-+            guard let self, self.selectionState != nil, let id = self.contactId(at: point) else { return nil }
-+            anchor = id
++            guard let self, let state = self.selectionState, let id = self.contactId(at: point) else { return nil }
++            let order = self.selectableContactIds()
++            guard order.contains(id) else { return nil }
++            self.contactSelectionRevision &+= 1
++            drag = (state, ItemRangeSelection(anchor: id, initial: Set(state.selectedPeerIndices.keys)), order, self.contactSelectionRevision)
 +            return point.x < self.listNode.insets.left + 72.0 ? .check : .row
 +        }, viewport: { [weak self] in
 +            guard let self, self.selectionState != nil else { return .zero }
++            if let drag, drag.revision != self.contactSelectionRevision { return .zero }
 +            var insets = self.listNode.insets
 +            insets.top = self.validLayout?.1.top ?? insets.top
 +            return self.listNode.bounds.inset(by: insets)
 +        }, update: { [weak self] point in
-+            guard let self, let state = self.selectionState, let anchor, let id = self.contactId(at: point), id != last else { return }
-+            let order = self.selectableContactIds()
-+            if drag == nil {
-+                drag = (state, ItemRangeSelection(anchor: anchor, initial: Set(state.selectedPeerIndices.keys)), order)
++            guard let self, let current = drag, self.contactSelectionRevision == current.revision,
++                  let id = self.contactId(at: point), id != last else { return }
++            // Never extend a range across a presence reorder or a contacts refresh.
++            guard current.order == self.selectableContactIds() else {
++                self.contactSelectionRevision &+= 1
++                return
 +            }
-+            // Presence sorting can move peers underneath a finger. Never carry
-+            // an index from the old ordering into a different set of contacts.
-+            guard let drag, order == drag.order, let ids = drag.range.selection(in: order, through: id) else { return }
++            guard let ids = current.range.selection(in: current.order, through: id) else { return }
 +            last = id
 +            self.updateSelectionState { _ in
-+                drag.initial.replacingContactSelection(ids, order: order)
++                current.initial.replacingContactSelection(ids, order: current.order)
 +            }
++            drag?.revision = self.contactSelectionRevision
 +        }, scroll: { [weak list] distance in
 +            _ = list?.scrollWithDirection(distance < 0.0 ? .up : .down, distance: abs(distance))
 +        }, finish: { [weak self] cancelled in
-+            if cancelled, let drag, self?.selectionState != nil {
-+                self?.updateSelectionState { _ in drag.initial }
++            if cancelled, let self, let drag, self.contactSelectionRevision == drag.revision,
++               self.selectionState != nil, drag.order == self.selectableContactIds() {
++                self.updateSelectionState { _ in drag.initial }
 +            }
-+            anchor = nil
 +            drag = nil
 +            last = nil
 +        })
++        self.contactRangeGesture = gesture
++        gesture.isEnabled = self.selectionState != nil
 +        list.view.addGestureRecognizer(gesture)
 +        list.scroller.panGestureRecognizer.require(toFail: gesture)
 +    }
@@ -17926,26 +18104,72 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..48e8e1ef2fc0c637feb6107d5b890727
 +    private func contactId(at point: CGPoint) -> ContactListPeerId? {
 +        guard let list = self.listNode as? ListViewImpl, let index = list.itemIndexAtPoint(point),
 +              let node = list.itemNodeAtIndex(index) as? ContactsPeerItemNode, let item = node.item,
-+              case let .peer(peer?, _) = item.peer, peer.id != self.context.account.peerId else {
++              case let .peer(peer?, _) = item.peer, peer.id != self.context.account.peerId,
++              !self.pendingRemovalPeerIds.contains(peer.id) else {
 +            return nil
 +        }
 +        return .peer(peer.id)
 +    }
 +
-+    private func selectableContactIds() -> [ContactListPeerId] {
-+        let entries = self.previousEntries.with { $0 } ?? []
-+        return entries.compactMap { entry in
-+            guard case let .peer(_, peer, _, _, .selectable, _, _, _, _, _, _, _, true, _, _, _) = entry,
-+                  case let .peer(id) = peer.id, id != self.context.account.peerId else { return nil }
-+            return peer.id
++    func selectableContactIds() -> [ContactListPeerId] {
++        let displayed = self.listNode.opaqueTransactionState as? [ContactListPeerId] ?? []
++        guard !self.pendingRemovalPeerIds.isEmpty else { return displayed }
++        return displayed.filter { peer in
++            guard case let .peer(id) = peer else { return false }
++            return !self.pendingRemovalPeerIds.contains(id)
 +        }
 +    }
 +
      public func updateSelectedChatLocation(_ chatLocation: ChatLocation?, progress: CGFloat, transition: ContainedViewLayoutTransition) {
          self.interaction?.itemHighlighting.update(chatLocation: chatLocation, progress: progress)
          
+@@ -2189,6 +2296,31 @@ public final class ContactListNode: ASDisplayNode {
+         }
+     }
+     
++    // The presence feed is throttled for five seconds. Releasing immediately on
++    // RPC success would put the deleted contacts back into its previous snapshot.
++    func confirmContactRemoval(_ ids: Set<EnginePeer.Id>) {
++        let _ = (self.contactPeersViewPromise.get()
++        |> filter { view in
++            !view.0.peers.contains(where: { ids.contains($0.id) })
++        }
++        |> map { _ in Void() }
++        |> timeout(7.0, queue: Queue.concurrentDefaultQueue(), alternate: .single(Void()))
++        |> take(1)
++        |> deliverOnMainQueue).startStandalone(next: { [weak self] _ in
++            self?.updatePendingRemovalPeerIds { $0.subtracting(ids) }
++        })
++    }
++
++    private func reconcileContactSelection(with order: [ContactListPeerId]) {
++        guard let state = self.selectionState, !state.selectedPeerIndices.isEmpty else { return }
++        let selected = Set(state.selectedPeerIndices.keys)
++        let remaining = selected.intersection(order)
++        guard remaining.count != selected.count else { return }
++        self.updateSelectionState { _ in
++            state.replacingContactSelection(remaining, order: order)
++        }
++    }
++
+     public func updatePendingRemovalPeerIds(_ f: (Set<EnginePeer.Id>) -> Set<EnginePeer.Id>) {
+         let updatedPendingRemovalPeerIds = f(self.pendingRemovalPeerIds)
+         if updatedPendingRemovalPeerIds != self.pendingRemovalPeerIds {
+@@ -2324,8 +2456,11 @@ public final class ContactListNode: ASDisplayNode {
+                     self.hasContactsUpdated?(isFirstContents)
+                 }
+                 
+-                self.listNode.transaction(deleteIndices: transition.deletions, insertIndicesAndItems: transition.insertions, updateIndicesAndItems: transition.updates, options: options, scrollToItem: transition.scrollToItem, updateOpaqueState: nil, completion: { [weak self] _ in
++                self.listNode.transaction(deleteIndices: transition.deletions, insertIndicesAndItems: transition.insertions, updateIndicesAndItems: transition.updates, options: options, scrollToItem: transition.scrollToItem, updateOpaqueState: transition.contactOrder, completion: { [weak self, order = transition.contactOrder, hasDeletions = !transition.deletions.isEmpty] _ in
+                     if let strongSelf = self {
++                        if hasDeletions, let order {
++                            strongSelf.reconcileContactSelection(with: order)
++                        }
+                         if !strongSelf.didSetReady {
+                             strongSelf.didSetReady = true
+                             strongSelf._ready.set(true)
 diff --git a/submodules/ContactListUI/Sources/ContactsController.swift b/submodules/ContactListUI/Sources/ContactsController.swift
-index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..1852b3ec683f809dfcfb4b15ab9aee734d3bcd82 100644
+index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..dcc325f37e7030f290596e99d582577092c42fa5 100644
 --- a/submodules/ContactListUI/Sources/ContactsController.swift
 +++ b/submodules/ContactListUI/Sources/ContactsController.swift
 @@ -72,7 +72,7 @@ public class ContactsController: ViewController {
@@ -17966,7 +18190,7 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..1852b3ec683f809dfcfb4b15ab9aee73
      }
      
      private func updateThemeAndStrings() {
-@@ -301,14 +301,11 @@ public class ContactsController: ViewController {
+@@ -301,14 +301,12 @@ public class ContactsController: ViewController {
              guard let self else {
                  return
              }
@@ -17979,14 +18203,15 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..1852b3ec683f809dfcfb4b15ab9aee73
 -                    }
 -                })
 +            if self.contactsNode.contactListNode.selectionState != nil {
-+                guard case let .peer(peerId) = peer.id, peerId != self.context.account.peerId else { return }
++                guard case let .peer(peerId) = peer.id, peerId != self.context.account.peerId,
++                      !self.contactsNode.contactListNode.pendingRemovalPeerIds.contains(peerId) else { return }
 +                self.contactsNode.contactListNode.updateSelectionState { current in
 +                    current?.withToggledPeerId(peer.id)
 +                }
              } else {
                  openPeer(peer, false)
              }
-@@ -405,40 +402,16 @@ public class ContactsController: ViewController {
+@@ -405,40 +403,16 @@ public class ContactsController: ViewController {
              self?.presentSortMenu(sourceView: sourceNode.view, gesture: gesture)
          }
          
@@ -18030,7 +18255,15 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..1852b3ec683f809dfcfb4b15ab9aee73
                  peerIds.append(peerId)
              }
          }
-@@ -525,16 +498,56 @@ public class ContactsController: ViewController {
+@@ -455,6 +429,7 @@ public class ContactsController: ViewController {
+     override public func viewDidDisappear(_ animated: Bool) {
+         super.viewDidDisappear(animated)
+         
++        self.selectAllDisposable.set(nil)
+         self.contactsNode.contactListNode.enableUpdates = false
+     }
+     
+@@ -525,99 +500,152 @@ public class ContactsController: ViewController {
              sourceView = value
          }
          
@@ -18058,6 +18291,7 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..1852b3ec683f809dfcfb4b15ab9aee73
 -        self.contactsNode.contactListNode.updateSelectionState { _ in
 -            return ContactListNodeGroupSelectionState().withToggledPeerId(.peer(peerId))
 +    public func beginSelection(peerId: EnginePeer.Id? = nil) {
++        if let peerId, self.contactsNode.contactListNode.pendingRemovalPeerIds.contains(peerId) { return }
 +        self.contactsNode.contactListNode.updateSelectionState { state in
 +            let current = state ?? ContactListNodeGroupSelectionState()
 +            if let peerId, peerId != self.context.account.peerId, current.selectedPeerIndices[.peer(peerId)] == nil {
@@ -18076,23 +18310,179 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..1852b3ec683f809dfcfb4b15ab9aee73
 +        |> deliverOnMainQueue).start(next: { [weak self] contacts in
 +            // A tap, drag or a new selection session supersedes the pending request.
 +            guard let self, self.contactsNode.contactListNode.contactSelectionRevision == revision else { return }
-+            self.contactsNode.contactListNode.updateSelectionState { state in
++            let list = self.contactsNode.contactListNode
++            let displayed = Set(list.selectableContactIds())
++            list.updateSelectionState { state in
 +                guard let state else { return nil }
 +                let ids = contacts.peers.compactMap { peer -> ContactListPeerId? in
-+                    guard peer.id != self.context.account.peerId else { return nil }
++                    guard peer.id != self.context.account.peerId, !list.pendingRemovalPeerIds.contains(peer.id),
++                          displayed.contains(.peer(peer.id)) else { return nil }
 +                    return .peer(peer.id)
 +                }
-+                let selected = Set(state.selectedPeerIndices.keys).union(ids)
-+                return state.replacingContactSelection(selected, order: ids)
++                return state.replacingContactSelection(Set(ids), order: ids)
 +            }
 +        }))
 +    }
 +
      public func requestDeleteContacts(peerIds: [EnginePeer.Id]) {
-         guard !peerIds.isEmpty else {
-             return
+-        guard !peerIds.isEmpty else {
+-            return
++        let list = self.contactsNode.contactListNode
++        let ids = Set(peerIds)
++        guard !ids.isEmpty, ids.count == peerIds.count, !ids.contains(self.context.account.peerId),
++              list.pendingRemovalPeerIds.isDisjoint(with: ids) else { return }
++        if let selection = list.selectionState {
++            guard Set(selection.selectedPeerIndices.keys) == Set(ids.map { ContactListPeerId.peer($0) }) else { return }
++        } else {
++            // Only a single contact's context menu can bypass selection mode.
++            guard ids.count == 1 else { return }
+         }
++        self.selectAllDisposable.set(nil)
++        let revision = list.contactSelectionRevision
++        let contactDataManager = self.context.sharedContext.contactDataManager
++        let ru = self.presentationData.strings.baseLanguageCode.hasPrefix("ru")
++        var confirmed = false
+         let commit: () -> Void = { [weak self] in
+-            guard let self else {
+-                return
+-            }
+-            
+-            self.contactsNode.contactListNode.updateSelectionState { _ in
+-                return nil
+-            }
+-            
+-            self.contactsNode.contactListNode.updatePendingRemovalPeerIds { state in
+-                var state = state
+-                for peerId in peerIds {
+-                    state.insert(peerId)
++            guard let self, !confirmed else { return }
++            confirmed = true
++            let list = self.contactsNode.contactListNode
++            guard list.contactSelectionRevision == revision, list.pendingRemovalPeerIds.isDisjoint(with: ids) else { return }
++            if list.selectionState != nil {
++                let displayed = Set(list.selectableContactIds())
++                guard ids.allSatisfy({ displayed.contains(.peer($0)) }) else {
++                    self.presentContactDeletionError()
++                    return
+                 }
+-                return state
+             }
+-            
+-            let text = self.presentationData.strings.ContactList_DeletedContacts(Int32(peerIds.count))
+-            
++            list.updateSelectionState { _ in nil }
++            list.updatePendingRemovalPeerIds { $0.union(ids) }
++
++            let text = ru ? "Удаление контактов (\(ids.count))" : "Deleting contacts (\(ids.count))"
++            var resolved = false
+             self.present(UndoOverlayController(presentationData: self.context.sharedContext.currentPresentationData.with { $0 }, content: .removedChat(context: self.context, title: NSAttributedString(string: text), text: nil), elevatedLayout: false, animateInAsReplacement: true, action: { [weak self] value in
+-                guard let self else {
+-                    return false
++                guard let self, !resolved, value == .undo || value == .commit else { return false }
++                resolved = true
++                if value == .undo {
++                    self.contactsNode.contactListNode.updatePendingRemovalPeerIds { $0.subtracting(ids) }
++                    return true
+                 }
+-                if value == .commit {
+-                    let deleteContactsFromDevice: Signal<Never, NoError>
+-                    if let contactDataManager = self.context.sharedContext.contactDataManager {
+-                        deleteContactsFromDevice = combineLatest(peerIds.map { contactDataManager.deleteContactWithAppSpecificReference(peerId: $0) }
+-                        )
+-                        |> ignoreValues
+-                    } else {
+-                        deleteContactsFromDevice = .complete()
+-                    }
+-                    
+-                    let deleteSignal = self.context.engine.contacts.deleteContacts(peerIds: peerIds)
+-                    |> then(deleteContactsFromDevice)
+-                    
+-                    for peerId in peerIds {
+-                        deleteSendMessageIntents(peerId: peerId)
++
++                // Keep the reservation until the server result arrives. The confirmed
++                // request can finish after the tab closes without retaining its UI.
++                let _ = (self.context.engine.contacts.deleteContactsConfirmed(peerIds: peerIds)
++                |> take(1)
++                |> deliverOnMainQueue).startStandalone(next: { [weak self] success in
++                    guard success else {
++                        self?.contactsNode.contactListNode.updatePendingRemovalPeerIds { $0.subtracting(ids) }
++                        self?.presentContactDeletionError()
++                        return
+                     }
+-                    
+-                    self.contactsNode.contactListNode.updatePendingRemovalPeerIds { state in
+-                        var state = state
+-                        for peerId in peerIds {
+-                            state.remove(peerId)
+-                        }
+-                        return state
++                    if let list = self?.contactsNode.contactListNode {
++                        list.confirmContactRemoval(ids)
+                     }
+-                    
+-                    let _ = deleteSignal.start()
+-                    
+-                    return true
+-                } else if value == .undo {
+-                    self.contactsNode.contactListNode.updatePendingRemovalPeerIds { state in
+-                        var state = state
++                    Queue.concurrentDefaultQueue().async {
+                         for peerId in peerIds {
+-                            state.remove(peerId)
++                            deleteSendMessageIntents(peerId: peerId)
++                            let _ = contactDataManager?.deleteContactWithAppSpecificReference(peerId: peerId).startStandalone()
+                         }
+-                        return state
+                     }
+-                    return true
+-                }
+-                return false
++                })
++                return true
+             }), in: .current)
+         }
+-        
++
++        var message = self.presentationData.strings.ContactList_DeleteAlert_Text(Int32(ids.count))
++        if contactDataManager != nil {
++            message += ru ? "\n\nСвязанные записи также будут удалены из контактов iPhone." : "\n\nLinked entries will also be deleted from your iPhone contacts."
++        }
+         let alertScreen = AlertScreen(
+             context: self.context,
+-            title: self.presentationData.strings.ContactList_DeleteAlert_Title(Int32(peerIds.count)),
+-            text: self.presentationData.strings.ContactList_DeleteAlert_Text(Int32(peerIds.count)),
++            title: self.presentationData.strings.ContactList_DeleteAlert_Title(Int32(ids.count)),
++            text: message,
+             actions: [
+                 AlertScreen.Action(title: self.presentationData.strings.Common_Cancel),
+-                AlertScreen.Action(title: self.presentationData.strings.Common_Delete, type: .defaultDestructive, action: {
+-                    commit()
+-                })
++                AlertScreen.Action(title: self.presentationData.strings.Common_Delete, type: .defaultDestructive, action: commit)
+             ]
+         )
+         self.present(alertScreen, in: .window(.root))
+     }
+-    
++
++    private func presentContactDeletionError() {
++        guard self.isNodeLoaded, self.view.window != nil else { return }
++        let strings = self.presentationData.strings
++        let ru = strings.baseLanguageCode.hasPrefix("ru")
++        self.present(AlertScreen(
++            context: self.context,
++            title: ru ? "Удаление не подтверждено" : "Deletion not confirmed",
++            text: ru ? "Проверьте список контактов перед повторной попыткой." : "Check your contact list before trying again.",
++            actions: [AlertScreen.Action(title: strings.Common_OK)]
++        ), in: .window(.root))
++    }
++
+     @objc func addPressed() {
+         let _ = (DeviceAccess.authorizationStatus(subject: .contacts)
+         |> take(1)
 diff --git a/submodules/ContactListUI/Sources/ContactsControllerNode.swift b/submodules/ContactListUI/Sources/ContactsControllerNode.swift
-index 71d0485a6376bac177a9034067f5227605fcac23..307c65ac6f9e623ba9ab86aa6302ef4b8618f0d1 100644
+index 71d0485a6376bac177a9034067f5227605fcac23..ac1afb05264d510b769d6687c5ab59001bfcf5d0 100644
 --- a/submodules/ContactListUI/Sources/ContactsControllerNode.swift
 +++ b/submodules/ContactListUI/Sources/ContactsControllerNode.swift
 @@ -19,6 +19,7 @@ import ComponentFlow
@@ -18112,15 +18502,16 @@ index 71d0485a6376bac177a9034067f5227605fcac23..307c65ac6f9e623ba9ab86aa6302ef4b
      
      private let context: AccountContext
      private(set) var searchDisplayController: SearchDisplayController?
-@@ -128,6 +131,7 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
-         self.backgroundColor = self.presentationData.theme.chatList.backgroundColor
+@@ -113,7 +116,7 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
          
-         self.addSubnode(self.contactListNode)
-+        self.contactListNode.enableContactRangeSelection()
-         self.view.addSubview(self.edgeEffectView)
+         var contextAction: ((EnginePeer, ASDisplayNode, ContextGesture?, CGPoint?, Bool) -> Void)?
          
-         self.presentationDataDisposable = (context.sharedContext.presentationData
-@@ -220,6 +224,22 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+-        self.contactListNode = ContactListNode(context: context, presentation: presentation, onlyWriteable: false, isGroupInvitation: false, displaySortOptions: true, contextAction: { peer, node, gesture, location, isStories in
++        self.contactListNode = ContactListNode(context: context, presentation: presentation, onlyWriteable: false, isGroupInvitation: false, displaySortOptions: true, supportsRangeSelection: true, contextAction: { peer, node, gesture, location, isStories in
+             contextAction?(peer, node, gesture, location, isStories)
+         })
+         
+@@ -220,6 +223,22 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
              }*/
          }
          
@@ -18143,7 +18534,7 @@ index 71d0485a6376bac177a9034067f5227605fcac23..307c65ac6f9e623ba9ab86aa6302ef4b
          self.contactListNode.hasContactsUpdated = { [weak self] isFirstContents in
              guard let self, let (layout, _) = self.containerLayout else {
                  return
-@@ -276,6 +296,9 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -276,6 +295,9 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
      private func updateThemeAndStrings() {
          self.backgroundColor = self.presentationData.theme.chatList.backgroundColor
          self.searchDisplayController?.updatePresentationData(self.presentationData)
@@ -18153,7 +18544,7 @@ index 71d0485a6376bac177a9034067f5227605fcac23..307c65ac6f9e623ba9ab86aa6302ef4b
      }
      
      func scrollToTop() {
-@@ -338,6 +361,14 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -338,6 +360,14 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                          }
                      }
                  )
@@ -18168,7 +18559,7 @@ index 71d0485a6376bac177a9034067f5227605fcac23..307c65ac6f9e623ba9ab86aa6302ef4b
              case .sort:
                  return NavigationBarComponent.Button(id: "sort",
                      content: .icon(imageName: "Navigation/Sort"),
-@@ -367,7 +398,7 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -367,7 +397,7 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
          let rightButtons = buttons.right.map(makeButton)
          
          var backPressed: (() -> Void)?
@@ -18177,7 +18568,7 @@ index 71d0485a6376bac177a9034067f5227605fcac23..307c65ac6f9e623ba9ab86aa6302ef4b
              backPressed = { [weak self] in
                  self?.controller?.navigationController?.popViewController(animated: true)
              }
-@@ -391,7 +422,7 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -391,7 +421,7 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
                  leftInset: layout.safeInsets.left,
                  rightInset: layout.safeInsets.right,
                  trailingButtonsInset: layout.navigationBarTrailingButtonsInset,
@@ -18186,7 +18577,7 @@ index 71d0485a6376bac177a9034067f5227605fcac23..307c65ac6f9e623ba9ab86aa6302ef4b
                  activeSearch: self.isSearchDisplayControllerActive,
                  primaryContent: primaryContent,
                  secondaryContent: nil,
-@@ -455,6 +486,61 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -455,6 +485,61 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
          }
      }
      
@@ -18248,7 +18639,7 @@ index 71d0485a6376bac177a9034067f5227605fcac23..307c65ac6f9e623ba9ab86aa6302ef4b
      func containerLayoutUpdated(_ layout: ContainerViewLayout, navigationBarHeight: CGFloat, actualNavigationBarHeight: CGFloat, transition: ContainedViewLayoutTransition) {
          self.containerLayout = (layout, navigationBarHeight)
          
-@@ -463,9 +549,11 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -463,9 +548,11 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
          
          var insets = layout.insets(options: [.input])
          insets.top += navigationBarLayout.navigationHeight
@@ -18260,7 +18651,7 @@ index 71d0485a6376bac177a9034067f5227605fcac23..307c65ac6f9e623ba9ab86aa6302ef4b
          
          let innerLayout = ContainerViewLayout(size: layout.size, metrics: layout.metrics, deviceMetrics: layout.deviceMetrics, intrinsicInsets: insets, safeInsets: layout.safeInsets, reservedCorners: layout.reservedCorners, division: layout.division, additionalInsets: layout.additionalInsets, statusBarHeight: layout.statusBarHeight, inputHeight: layout.inputHeight, inputHeightIsInteractivellyChanging: layout.inputHeightIsInteractivellyChanging, inVoiceOver: layout.inVoiceOver, presentedInFormSheet: layout.presentedInFormSheet)
          
-@@ -477,13 +565,16 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
+@@ -477,13 +564,16 @@ final class ContactsControllerNode: ASDisplayNode, ASGestureRecognizerDelegate {
          
          self.contactListNode.frame = CGRect(origin: CGPoint(), size: layout.size)
          
@@ -28671,8 +29062,95 @@ index 2a769ef0188e7d4a4921d1720012552642b1305e..b891f6af31d07c5abf8449f70810d5ef
      }
  }
  
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/ContactManagement.swift b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/ContactManagement.swift
+index a9caf50f0d4630e3b06aa3a97d6b5ad1be993b8e..dfd5f4de112017ce8e8b4cb3fea618883f4da72e 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/ContactManagement.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/ContactManagement.swift
+@@ -129,36 +129,58 @@ func _internal_deleteContactPeerInteractively(account: Account, peerId: PeerId)
+ }
+ 
+ func _internal_deleteContacts(account: Account, peerIds: [PeerId]) -> Signal<Never, NoError> {
+-    return account.postbox.transaction { transaction -> Signal<Never, NoError> in
+-        let users = peerIds.compactMap { transaction.getPeer($0) }
+-        let inputUsers: [Api.InputUser] = users.compactMap { apiInputUser($0) }
+-        if !inputUsers.isEmpty {
+-            return account.network.request(Api.functions.contacts.deleteContacts(id: inputUsers))
+-            |> map(Optional.init)
+-            |> `catch` { _ -> Signal<Api.Updates?, NoError> in
+-                return .single(nil)
++    return _internal_deleteContactsConfirmed(account: account, peerIds: peerIds)
++    |> ignoreValues
++}
++
++func _internal_deleteContactsConfirmed(account: Account, peerIds: [PeerId]) -> Signal<Bool, NoError> {
++    let ids = Set(peerIds)
++    guard !ids.isEmpty, ids.count == peerIds.count, !ids.contains(account.peerId) else {
++        return .single(false)
++    }
++    // A contact may have disappeared while the confirmation or Undo overlay
++    // was open. Never issue a partial request for a different set of users.
++    return account.postbox.transaction { transaction -> [Api.InputUser]? in
++        guard ids.isSubset(of: transaction.getContactPeerIds()) else {
++            return nil
++        }
++        var inputUsers: [Api.InputUser] = []
++        inputUsers.reserveCapacity(ids.count)
++        for id in peerIds {
++            guard id.namespace == Namespaces.Peer.CloudUser, let user = transaction.getPeer(id) as? TelegramUser, let input = apiInputUser(user) else {
++                return nil
+             }
+-            |> mapToSignal { updates -> Signal<Void, NoError> in
+-                if let updates = updates {
+-                    account.stateManager.addUpdates(updates)
+-                }
+-                return account.postbox.transaction { transaction -> Void in
+-                    for user in users {
+-                        if let user = user as? TelegramUser {
+-                            _internal_updatePeerIsContact(transaction: transaction, user: user, isContact: false)
+-                        }
++            inputUsers.append(input)
++        }
++        return inputUsers
++    }
++    |> mapToSignal { inputUsers -> Signal<Bool, NoError> in
++        guard let inputUsers else {
++            return .single(false)
++        }
++        return account.network.request(Api.functions.contacts.deleteContacts(id: inputUsers), automaticFloodWait: false, failOnServerErrors: true)
++        |> map(Optional.init)
++        |> `catch` { _ -> Signal<Api.Updates?, NoError> in
++            return .single(nil)
++        }
++        |> timeout(30.0, queue: Queue.concurrentDefaultQueue(), alternate: .single(nil))
++        |> take(1)
++        |> mapToSignal { updates -> Signal<Bool, NoError> in
++            guard let updates else {
++                return .single(false)
++            }
++            account.stateManager.addUpdates(updates)
++            return account.postbox.transaction { transaction -> Bool in
++                for id in ids {
++                    if let user = transaction.getPeer(id) as? TelegramUser {
++                        _internal_updatePeerIsContact(transaction: transaction, user: user, isContact: false)
+                     }
+-                    
+-                    let updatedContactPeerIds = transaction.getContactPeerIds().filter { !peerIds.contains($0) }
+-                    transaction.replaceContactPeerIds(updatedContactPeerIds)
+                 }
++                transaction.replaceContactPeerIds(transaction.getContactPeerIds().subtracting(ids))
++                return true
+             }
+-            |> ignoreValues
+-        } else {
+-            return .complete()
+         }
+     }
+-    |> switchToLatest
+ }
+ 
+ func _internal_deleteAllContacts(account: Account) -> Signal<Never, NoError> {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
-index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..f63896368f92c07e3f8e6b4f2246cff443d3feae 100644
+index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..326be2324c70502e83bb16f01c53c3227657b76c 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
 @@ -2,6 +2,25 @@ import Foundation
@@ -28701,7 +29179,18 @@ index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..f63896368f92c07e3f8e6b4f2246cff4
  public extension TelegramEngine {
      final class Contacts {
          private let account: Account
-@@ -61,6 +80,22 @@ public extension TelegramEngine {
+@@ -18,6 +37,10 @@ public extension TelegramEngine {
+             return _internal_deleteContacts(account: self.account, peerIds: peerIds)
+         }
+ 
++        public func deleteContactsConfirmed(peerIds: [PeerId]) -> Signal<Bool, NoError> {
++            return _internal_deleteContactsConfirmed(account: self.account, peerIds: peerIds)
++        }
++
+         public func deleteAllContacts() -> Signal<Never, NoError> {
+             return _internal_deleteAllContacts(account: self.account)
+         }
+@@ -61,6 +84,22 @@ public extension TelegramEngine {
          }
  
          public func searchLocalPeers(query: String, scope: TelegramSearchPeersScope = .everywhere, predicate: ChatListFilterPredicate? = nil) -> Signal<[EngineRenderedPeer], NoError> {
