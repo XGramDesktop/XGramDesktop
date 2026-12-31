@@ -7193,10 +7193,10 @@ index 0000000000000000000000000000000000000000..8832b6d74d4943a72dcd0cefc311f500
 +}
 diff --git a/build-system/xgram/GiftIndexChecks.swift b/build-system/xgram/GiftIndexChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..31fe1061bdc269c9538caf9d6e0c8bd317618e2d
+index 0000000000000000000000000000000000000000..30b54f0fd190df9468bb367ade7bdf3b82e4fe88
 --- /dev/null
 +++ b/build-system/xgram/GiftIndexChecks.swift
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,344 @@
 +import Foundation
 +#if os(macOS)
 +import Darwin
@@ -7404,6 +7404,50 @@ index 0000000000000000000000000000000000000000..31fe1061bdc269c9538caf9d6e0c8bd3
 +        precondition(samples.artwork.position(.model, "Gold") == nil)
 +    }
 +
++    static func checkProjection() {
++        var projection = XGramGiftPageProjection<Int, Int>()
++        var visits = 0
++        func pin(_ i: Int) -> Int? {
++            visits += 1
++            return i.isMultiple(of: 1999) ? i : nil
++        }
++        var filter = XGramGiftFilter()
++        filter.set(.model, ["Blue"])
++        var gifts: [Int] = []
++        var hits: [Int] = []
++        var previous: [Int] = []
++        for start in stride(from: 0, to: 20_000, by: 100) {
++            let page = start ..< (start + 100)
++            gifts.append(contentsOf: page)
++            hits.append(contentsOf: page.filter { $0.isMultiple(of: 3) })
++            projection.update(gifts: gifts, main: gifts, filter: filter, matches: hits, appendedCount: 100, pin: pin)
++            precondition(projection.products == hits && previous.elementsEqual(hits.prefix(previous.count)))
++            previous = projection.products
++        }
++        precondition(visits == 20_000 && projection.pinned == gifts.filter { $0.isMultiple(of: 1999) })
++        let empty = XGramGiftFilter()
++        projection.update(gifts: gifts, main: gifts, filter: empty, matches: [], appendedCount: 0, pin: pin)
++        precondition(projection.products == gifts && visits == 20_000)
++        // A server-side subset appends without changing the main pin source.
++        projection.update(gifts: [1, 2], main: [0, 7], filter: filter, matches: [0, 1], appendedCount: nil, pin: pin)
++        projection.update(gifts: [1, 2, 3], main: [0, 7], filter: filter, matches: [0, 1], appendedCount: 1, pin: pin)
++        precondition(projection.products == [1, 2] && visits == 20_002 && projection.pinned == [0])
++        projection.update(gifts: [4, 5, 6], main: [7, 1999], filter: filter, matches: [1], appendedCount: nil, pin: pin)
++        precondition(projection.products == [5] && projection.pinned == [1999])
++        let before = visits
++        precondition(!projection.update(gifts: gifts, main: gifts, filter: filter, matches: hits, appendedCount: nil, isCurrent: { visits - before < 300 }, pin: pin))
++        precondition(visits - before == 512)
++        projection.update(gifts: [7, 8, 9], main: [8, 0], filter: filter, matches: [2], appendedCount: 0, pin: pin)
++        precondition(projection.products == [9] && projection.pinned == [0])
++
++        let compatible: [String: Set<String>] = ["A": ["Blue", "Green", "Red"], "B": ["Mint"]]
++        filter.set(.model, ["Blue", "Mint", "Grey"])
++        filter.set(.collection, ["A", "B"], compatible: compatible)
++        precondition(filter.selected(.model) == ["Blue", "Mint"])
++        filter.set(.collection, ["Missing"], compatible: compatible)
++        precondition(filter.selected(.model).isEmpty)
++    }
++
 +    static func checkChooser() {
 +        var window = XGramGiftRowWindow()
 +        for size in [0, 1, 47, 48, 49, 176, 177, 20_000] {
@@ -7492,6 +7536,7 @@ index 0000000000000000000000000000000000000000..31fe1061bdc269c9538caf9d6e0c8bd3
 +        print("XGRAM_GIFT_INDEX build=\(build) count=\(gifts.count) cycles=\(samples.count) median_ns=\((samples[9] + samples[10]) / 2) p95_ns=\(samples[18]) \(memory)")
 +        #if XGRAM_CANDIDATE
 +        checkEditing()
++        checkProjection()
 +        checkChooser()
 +        #endif
 +    }
@@ -12112,6 +12157,43 @@ index 0000000000000000000000000000000000000000..5b052d2c00e225b5fc68a4f65061555f
 +        self.assertTrue("scrollsToTop = false" in bar)
 +        self.assertTrue("gestureRecognizerShouldBegin" in bar)
 +        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
+diff --git a/build-system/xgram/test_gift_work.py b/build-system/xgram/test_gift_work.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..add7b59eaed727fdde6c5e6536e79f8da23d4fdc
+--- /dev/null
++++ b/build-system/xgram/test_gift_work.py
+@@ -0,0 +1,31 @@
++"""Guard the cost of processing additional gift pages and successive searches."""
++from pathlib import Path
++import unittest
++
++
++HERE = Path(__file__).resolve().parent
++PANE = HERE.parents[1] / "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources"
++MODEL = (PANE / "XGramGiftFilter.swift").read_text(encoding="utf-8")
++GRID = (PANE / "GiftsListView.swift").read_text(encoding="utf-8")
++MENU = (PANE / "XGramGiftChoices.swift").read_text(encoding="utf-8")
++ART = (PANE / "XGramGiftThumbnailSource.swift").read_text(encoding="utf-8")
++CHECKS = (HERE / "GiftIndexChecks.swift").read_text(encoding="utf-8")
++
++
++class GiftWorkTests(unittest.TestCase):
++    def test_append_processes_only_new_pins_and_matches_on_the_index_queue(self):
++        self.assertIn("struct XGramGiftPageProjection", MODEL)
++        self.assertLess(GRID.index("deliverOn(indexQueue)"), GRID.index("projection.update("))
++        self.assertIn("main: state.gifts", GRID)
++        self.assertIn("products: projection.products", GRID)
++        self.assertIn("pinned: projection.pinned", GRID)
++        self.assertNotIn("index.matches.map { gifts[$0] }", GRID)
++        self.assertIn("checkProjection()", CHECKS)
++        self.assertIn("matches.count == gifts.count", MODEL)
++
++    def test_collection_change_does_not_union_unselected_models(self):
++        method = MODEL.split("mutating func set(", 1)[1].split("static func reconciled", 1)[0]
++        self.assertNotIn("formUnion", method)
++        self.assertIn("guard !selected.isEmpty", method)
++        self.assertIn("selected.count", method)
++        self.assertIn("allowed.count == selected.count", method)
 diff --git a/build-system/xgram/test_gifts_regressions.py b/build-system/xgram/test_gifts_regressions.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..4cc9153ae9f8bc344770531982b2bc1d94e85ee5
@@ -42600,7 +42682,7 @@ index 0000000000000000000000000000000000000000..b2f68b56d619ddec9032420c5677a0fd
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-index 08011565e1907ea542ed2db9f764b53ac20220a1..6678f78a83c6947ad6561ace0dd87011d1eba115 100644
+index 08011565e1907ea542ed2db9f764b53ac20220a1..3de6de0591e95e69e3bef370981eadf6c33d00bf 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 @@ -28,6 +28,32 @@ import ButtonComponent
@@ -42802,6 +42884,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..6678f78a83c6947ad6561ace0dd87011
 +        }
 +        let indexQueue = Queue(name: "XGram.GiftFilter", qos: .userInitiated)
 +        let index = XGramGiftFilterIndex()
++        var projection = XGramGiftPageProjection<ProfileGiftsContext.State.StarGift, StarGiftReference>()
 +        var receivedPage = false
 +        let requests = XGramGiftSearch()
 +        var version = 0
@@ -42831,10 +42914,9 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..6678f78a83c6947ad6561ace0dd87011
 +            // filter on the very same snapshot may reuse the full facet cache.
 +            let appended = processedVersion == version ? 0 : (processedVersion + 1 == version ? state.xgramAppendedCount : nil)
 +            guard index.update(count: gifts.count, appendedCount: appended, filter: filter, isCurrent: { requests.current(token) }, facetAt: { gifts[$0].xgramFacets }) else { return nil }
++            guard projection.update(gifts: gifts, main: state.gifts, filter: filter, matches: index.matches, appendedCount: appended, isCurrent: { requests.current(token) }, pin: { $0.pinnedToTop ? $0.reference : nil }) else { return nil }
 +            processedVersion = version
-+            guard requests.current(token) else { return nil }
-+            let products = filter.isEmpty ? gifts : index.matches.map { gifts[$0] }
-+            return GiftPage(state: state, filter: filter, products: products, options: index.options, artwork: index.artwork, models: index.models, revision: index.fieldRevisions, pinned: state.gifts.compactMap { $0.pinnedToTop ? $0.reference : nil }, generation: token)
++            return GiftPage(state: state, filter: filter, products: projection.products, options: index.options, artwork: index.artwork, models: index.models, revision: index.fieldRevisions, pinned: projection.pinned, generation: token)
 +        }
 +        |> deliverOnMainQueue
 +        |> mapToSignal { page -> Signal<GiftPage, NoError> in
@@ -45424,10 +45506,10 @@ index 0000000000000000000000000000000000000000..58fd986087c57dd49d8bde6527df611e
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6e053d8332803a4c42d8d47abb7b62a10b9a7e09
+index 0000000000000000000000000000000000000000..dd8c8268bb131e307ec5df00d5bce793a97ef64a
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
-@@ -0,0 +1,482 @@
+@@ -0,0 +1,535 @@
 +import Foundation
 +
 +struct XGramGiftFacets: Equatable {
@@ -45457,8 +45539,17 @@ index 0000000000000000000000000000000000000000..6e053d8332803a4c42d8d47abb7b62a1
 +    mutating func set(_ field: Field, _ names: Set<String>, compatible: [String: Set<String>]? = nil) {
 +        self.values[field] = names.isEmpty ? nil : names
 +        if field == .collection, !names.isEmpty, let compatible {
-+            let allowed = names.reduce(into: Set<String>()) { $0.formUnion(compatible[$1] ?? []) }
-+            self.set(.model, self.selected(.model).intersection(allowed))
++            let selected = self.selected(.model)
++            guard !selected.isEmpty else { return }
++            // Only already selected models can survive a collection change.
++            var allowed = Set<String>()
++            for collection in names {
++                guard let models = compatible[collection] else { continue }
++                let (small, large) = selected.count <= models.count ? (selected, models) : (models, selected)
++                for name in small where large.contains(name) { allowed.insert(name) }
++                if allowed.count == selected.count { return }
++            }
++            self.set(.model, allowed)
 +        }
 +    }
 +    // A final collection page can revoke a model while the menu is open.
@@ -45704,6 +45795,50 @@ index 0000000000000000000000000000000000000000..6e053d8332803a4c42d8d47abb7b62a1
 +        }
 +        self.options = next
 +        self.valid = true
++        return true
++    }
++}
++
++/// Owned by one profile's serial index queue. Native filters append to a
++/// different array from the unfiltered records used for pinned references.
++struct XGramGiftPageProjection<Gift, Reference> {
++    private(set) var products: [Gift] = []
++    private(set) var pinned: [Reference] = []
++    private var previousFilter: XGramGiftFilter?
++    private var sourceCount = 0
++    private var mainCount = 0
++
++    @discardableResult
++    mutating func update(gifts: [Gift], main: [Gift], filter: XGramGiftFilter, matches: [Int], appendedCount: Int?, isCurrent: () -> Bool = { true }, pin: (Gift) -> Reference?) -> Bool {
++        guard isCurrent() else { return false }
++        let append = self.previousFilter != nil && gifts.count >= self.sourceCount && appendedCount == gifts.count - self.sourceCount
++        let extendMatches = append && self.previousFilter == filter && self.products.count <= matches.count
++        let extendPins = append && (main.count == self.mainCount || appendedCount == main.count - self.mainCount)
++        // A cancelled pass cannot be the base of another append.
++        self.previousFilter = nil
++        if !extendPins { self.pinned = [] }
++        for i in (extendPins ? self.mainCount : 0) ..< main.count {
++            if i.isMultiple(of: 256), !isCurrent() { return false }
++            if let id = pin(main[i]) { self.pinned.append(id) }
++        }
++        if filter.isEmpty || matches.count == gifts.count {
++            // Match order is source order, so the array can share its storage.
++            self.products = gifts
++        } else {
++            if !extendMatches { self.products = [] }
++            let first = self.products.count
++            if first < matches.count {
++                self.products.reserveCapacity(matches.count)
++                for i in first ..< matches.count {
++                    if i.isMultiple(of: 256), !isCurrent() { return false }
++                    self.products.append(gifts[matches[i]])
++                }
++            }
++        }
++        guard isCurrent() else { return false }
++        self.sourceCount = gifts.count
++        self.mainCount = main.count
++        self.previousFilter = filter
 +        return true
 +    }
 +}
