@@ -10214,10 +10214,10 @@ index 0000000000000000000000000000000000000000..5b052d2c00e225b5fc68a4f65061555f
 +        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
 diff --git a/build-system/xgram/test_history_load.py b/build-system/xgram/test_history_load.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..fced818193eb4d979e06ed03c8958afcbc1757c3
+index 0000000000000000000000000000000000000000..86160f514a45024182d4dfd045c4f68ad9ac9056
 --- /dev/null
 +++ b/build-system/xgram/test_history_load.py
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,208 @@
 +"""Run production filter code with inert identifiers and a disposable preferences suite."""
 +from pathlib import Path
 +import platform
@@ -10247,6 +10247,7 @@ index 0000000000000000000000000000000000000000..fced818193eb4d979e06ed03c8958afc
 +    func set(_ value: T) {}
 +}
 +enum Fixture {
++    static var now: TimeInterval = 1000
 +    static let suite = "XGram.Check." + UUID().uuidString
 +    static let defaults = UserDefaults(suiteName: suite)!
 +}
@@ -10288,8 +10289,15 @@ index 0000000000000000000000000000000000000000..fced818193eb4d979e06ed03c8958afc
 +r.hide("5", value: true)
 +precondition(hidden(a, p, "ok", false) && !hidden(a, q, "ok") && !hidden(b, p, "ok"))
 +r.revealTemporarily(true)
++precondition(r.revealing && !hidden(a, p, "offer"))
++precondition(hidden(a, q, "offer") && !hidden(b, p, "offer"))
++// Simulate resuming from sleep before the main queue processes its timer.
++Fixture.now += 301
++precondition(!r.revealing && hidden(a, p, "offer"))
++r.revealTemporarily(true)
 +precondition(!hidden(a, p, "offer"))
 +r.revealTemporarily(false)
++precondition(!r.revealing && hidden(a, p, "offer"))
 +r.hide("5", value: false)
 +precondition(hidden(a, p, "offer") && !hidden(a, p, "ok"))
 +try XGramMessageFilterPreferences.setPattern("legacy", accountId: a)
@@ -10345,6 +10353,7 @@ index 0000000000000000000000000000000000000000..fced818193eb4d979e06ed03c8958afc
 +        with tempfile.TemporaryDirectory() as work:
 +            folder = Path(work)
 +            model = (CORE / "XGramMessageFilter.swift").read_text(encoding="utf-8")
++            model = model.replace("Date.timeIntervalSinceReferenceDate", "Fixture.now")
 +            model = model.replace("import Postbox", "").replace("import SwiftSignalKit", "")
 +            (folder / "Model.swift").write_text(TYPES + model.replace("UserDefaults.standard", "Fixture.defaults").replace(
 +                'enabled("B08.blocked")', 'enabled("B08.blocked", defaults: Fixture.defaults)'), encoding="utf-8")
@@ -11065,10 +11074,10 @@ index 0000000000000000000000000000000000000000..63f5477451ebd240f3861281f1ac796c
 +        self.assertIn("maxMessageLength", content)
 diff --git a/build-system/xgram/test_lab_b07.py b/build-system/xgram/test_lab_b07.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ec3fa4f182718e5d71ae4fda56490a4aceddeea
+index 0000000000000000000000000000000000000000..8b95fafa61cac344207f49afcdf1991daa87ff0a
 --- /dev/null
 +++ b/build-system/xgram/test_lab_b07.py
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,61 @@
 +from pathlib import Path
 +import unittest
 +import tempfile
@@ -11086,8 +11095,11 @@ index 0000000000000000000000000000000000000000..3ec3fa4f182718e5d71ae4fda56490a4
 +        self.assertIn("revealedUntil", content)
 +        content = (ROOT / "submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift").read_text(encoding='utf-8')
 +        self.assertIn("rules?.hides", content)
++        self.assertIn("text: archived.text, author: source.authorId", content)
 +        content = (ROOT / "submodules/TelegramUI/Sources/ChatHistoryListNode.swift").read_text(encoding='utf-8')
 +        self.assertIn("Peer.IsBlocked", content)
++        self.assertIn("archived.chatKind == .groups", content)
++        self.assertIn("archived.source?.authorId", content)
 +        self.assertIn("XGramHistoryRules.changes", content)
 +        content = (ROOT / "submodules/ChatListUI/Sources/XGramRuleSheet.swift").read_text(encoding='utf-8')
 +        self.assertIn("selectedRange", content)
@@ -16331,12 +16343,13 @@ index 0000000000000000000000000000000000000000..e75f4c49c718752960ee9bf336c91d6d
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramRuleSheet.swift b/submodules/ChatListUI/Sources/XGramRuleSheet.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..2c8c651d01ead8cedf95201182fd89880b119c73
+index 0000000000000000000000000000000000000000..b874bfa3a52ab97b90ff8a78c0a12c29e9bd81af
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramRuleSheet.swift
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,225 @@
 +import UIKit
 +import SwiftUI
++import Combine
 +import Foundation
 +import AccountContext
 +import TelegramCore
@@ -16404,10 +16417,27 @@ index 0000000000000000000000000000000000000000..2c8c651d01ead8cedf95201182fd8988
 +        hidden = rules.messages
 +    }
 +
-+    private func save(_ items: [XGramFilterRule]) {
++    private func save(_ items: [XGramFilterRule], preservingDraft: Bool = false, removed: IndexSet = []) {
 +        do {
 +            try rules.save(items, global: global)
-+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { refresh() }
++            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
++                if preservingDraft {
++                    entries = items
++                    if let editing {
++                        if removed.contains(editing) {
++                            self.editing = nil
++                            draft = XGramFilterRule(pattern: "")
++                        } else {
++                            let index = editing - removed.count(in: 0 ..< editing)
++                            self.editing = index
++                            if items.indices.contains(index) { draft.enabled = items[index].enabled }
++                        }
++                    }
++                    importPreview = nil
++                } else {
++                    refresh()
++                }
++            }
 +        } catch { self.error = true }
 +    }
 +
@@ -16443,7 +16473,7 @@ index 0000000000000000000000000000000000000000..2c8c651d01ead8cedf95201182fd8988
 +                    guard entries.indices.contains(index) else { return }
 +                    var items = entries
 +                    items[index].enabled = value
-+                    save(items)
++                    save(items, preservingDraft: true)
 +                })) {
 +                    Button((rule.exception ? "✓ " : "") + rule.pattern) {
 +                        draft = rule
@@ -16454,7 +16484,7 @@ index 0000000000000000000000000000000000000000..2c8c651d01ead8cedf95201182fd8988
 +                var items = entries
 +                guard offsets.allSatisfy({ items.indices.contains($0) }) else { return }
 +                items.remove(atOffsets: offsets)
-+                save(items)
++                save(items, preservingDraft: true, removed: offsets)
 +            }
 +        }
 +    }
@@ -16476,7 +16506,7 @@ index 0000000000000000000000000000000000000000..2c8c651d01ead8cedf95201182fd8988
 +                    Text([item.enabled ? "✓" : "–", item.exception ? "+" : "−", item.inverted ? "!" : "", item.caseSensitive ? "Aa" : "", item.pattern].joined(separator: " "))
 +                }
 +                Button(ru ? "Добавить правил · \(importPreview.count)" : "Append rules · \(importPreview.count)") {
-+                    save(entries + importPreview)
++                    save(entries + importPreview, preservingDraft: true)
 +                }
 +                Button(ru ? "Отмена" : "Cancel") { self.importPreview = nil }
 +            }
@@ -16495,9 +16525,9 @@ index 0000000000000000000000000000000000000000..2c8c651d01ead8cedf95201182fd8988
 +            List {
 +                if !accountOnly {
 +                    Button(showing ? (ru ? "Вернуть фильтрацию" : "Resume filtering") : (ru ? "Показать скрытое на 5 минут" : "Show hidden for 5 minutes")) {
-+                    rules.revealTemporarily(!showing)
-+                    presentation.wrappedValue.dismiss()
-+                }
++                        rules.revealTemporarily(!rules.revealing)
++                        presentation.wrappedValue.dismiss()
++                    }
 +                }
 +                ruleList
 +                editor
@@ -16507,7 +16537,7 @@ index 0000000000000000000000000000000000000000..2c8c651d01ead8cedf95201182fd8988
 +                        ForEach(muted.keys.sorted(), id: \.self) { id in
 +                            Button((muted[id] ?? "") + " · " + id) {
 +                                rules.mute(id, name: nil)
-+                                refresh()
++                                muted = rules.authors
 +                            }
 +                        }
 +                    }
@@ -16517,7 +16547,7 @@ index 0000000000000000000000000000000000000000..2c8c651d01ead8cedf95201182fd8988
 +                        ForEach(hidden, id: \.self) { id in
 +                            Button("#" + id) {
 +                                rules.hide(id, value: false)
-+                                refresh()
++                                hidden = rules.messages
 +                            }
 +                        }
 +                    }
@@ -16532,6 +16562,9 @@ index 0000000000000000000000000000000000000000..2c8c651d01ead8cedf95201182fd8988
 +                if !source.isEmpty && source.utf16.count <= 256 {
 +                    draft.pattern = NSRegularExpression.escapedPattern(for: source)
 +                }
++            }
++            .onReceive(NotificationCenter.default.publisher(for: XGramHistoryRules.visibilityChanged).receive(on: DispatchQueue.main)) { _ in
++                showing = rules.revealing
 +            }
 +            .alert(isPresented: $error) {
 +                Alert(title: Text(ru ? "Проверьте выражение или JSON" : "Check the pattern or JSON"), message: Text(ru ? "До 32 правил, по 256 знаков." : "Up to 32 rules, 256 characters each."))
@@ -25934,10 +25967,10 @@ index 0000000000000000000000000000000000000000..2f852be0d3cf7f535c2ed24d09a69fcd
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..0404fc9134fe8a700db92a54eddc5e9bf31868a2
+index 0000000000000000000000000000000000000000..5a161fa3ec3dc2b2939fecb65f72195b838cebf6
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,287 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -26065,7 +26098,11 @@ index 0000000000000000000000000000000000000000..0404fc9134fe8a700db92a54eddc5e9b
 +    private let results = ResultCache()
 +    private let root: String
 +    private let chat: String
-+    private let reveal: Bool
++    private let revealUntil: TimeInterval?
++    private var reveal: Bool {
++        guard let revealUntil else { return false }
++        return Date.timeIntervalSinceReferenceDate < revealUntil
++    }
 +    private let expressions: [(XGramFilterRule, XGramMessageFilter)]
 +    private let hidden: Set<String>
 +    private let muted: Set<String>
@@ -26109,7 +26146,7 @@ index 0000000000000000000000000000000000000000..0404fc9134fe8a700db92a54eddc5e9b
 +        self.root = root
 +        self.chat = chat
 +        Self.lock.lock()
-+        self.reveal = (Self.revealedUntil[chat] ?? 0) > ProcessInfo.processInfo.systemUptime
++        self.revealUntil = Self.revealedUntil[chat]
 +        Self.lock.unlock()
 +        let defaults = UserDefaults.standard
 +        self.hidden = Set(defaults.stringArray(forKey: chat + ".messages") ?? [])
@@ -26126,21 +26163,32 @@ index 0000000000000000000000000000000000000000..0404fc9134fe8a700db92a54eddc5e9b
 +        }
 +    }
 +
-+    public var revealing: Bool { return self.reveal }
-+    public func revealTemporarily(_ value: Bool) {
++    public static let visibilityChanged = Notification.Name("XGram.historyRules.visibilityChanged")
++
++    public var revealing: Bool {
 +        Self.lock.lock()
-+        Self.revealedUntil[chat] = value ? ProcessInfo.processInfo.systemUptime + 300 : nil
++        defer { Self.lock.unlock() }
++        return (Self.revealedUntil[chat] ?? 0) > Date.timeIntervalSinceReferenceDate
++    }
++
++    public func revealTemporarily(_ value: Bool) {
++        let key = chat
++        let deadline = Date.timeIntervalSinceReferenceDate + 300
++        Self.lock.lock()
++        Self.revealedUntil[key] = value ? deadline : nil
 +        Self.lock.unlock()
 +        Self.refresh()
-+        if value {
-+            let key = chat
-+            DispatchQueue.main.asyncAfter(deadline: .now() + 300) {
-+                Self.lock.lock()
-+                let expired = (Self.revealedUntil[key] ?? .infinity) <= ProcessInfo.processInfo.systemUptime
-+                if expired { Self.revealedUntil.removeValue(forKey: key) }
-+                Self.lock.unlock()
-+                if expired { Self.refresh() }
-+            }
++        NotificationCenter.default.post(name: Self.visibilityChanged, object: nil)
++        guard value else { return }
++        // Sleep counts toward the five minutes. A previous timer must not end a newer reveal.
++        DispatchQueue.main.asyncAfter(wallDeadline: .now() + 300) {
++            Self.lock.lock()
++            let current = Self.revealedUntil[key] == deadline
++            if current { Self.revealedUntil.removeValue(forKey: key) }
++            Self.lock.unlock()
++            guard current else { return }
++            Self.refresh()
++            NotificationCenter.default.post(name: Self.visibilityChanged, object: nil)
 +        }
 +    }
 +
@@ -45645,7 +45693,7 @@ index 594020846426cc870a3713947cd68fd6683aeb99..38725cd414e82eb6712cfae23b6469b1
                              }
                          }
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
-index 0a9ca111af541870b692e80e748ce96e517340a0..b27c25eeab6e39d42e17973e996f26c902afa859 100644
+index 0a9ca111af541870b692e80e748ce96e517340a0..b1a30b18397164d405b652348e324f23cdc15228 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 @@ -6,6 +6,7 @@ import TemporaryCachedPeerDataManager
@@ -45736,7 +45784,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..b27c25eeab6e39d42e17973e996f26c9
 +                  ignoreMessagesInTimestampRange?.contains(source.index.timestamp) != true,
 +                  !earlierIsLimited || view.entries.first.map({ source.index >= $0.message.index }) == true,
 +                  !laterIsLimited || view.entries.last.map({ source.index <= $0.message.index }) == true,
-+                  rules?.hides(id: source.index.id, incoming: source.wasIncoming, text: archived.text, author: nil, blocked: blockedAuthors) != true else { continue }
++                  rules?.hides(id: source.index.id, incoming: source.wasIncoming, text: archived.text, author: source.authorId, blocked: blockedAuthors) != true else { continue }
 +            if liveIds.contains(source.index.id) {
 +                if archived.isViewOnce, (archived.attachment?.byteCount ?? 0) > 0 {
 +                    expiredCopies[source.index.id] = archived
@@ -45787,7 +45835,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..b27c25eeab6e39d42e17973e996f26c9
          return (entries.reversed(), currentState)
      } else {
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
-index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f475bfcfef 100644
+index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..217e58024840b471757eef9e4c0527264d7bd439 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
 @@ -282,6 +282,9 @@ private func mappedInsertEntries(context: AccountContext, chatLocation: ChatLoca
@@ -45839,7 +45887,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f4
                  } else {
                      //TODO:implement
                      initialSearchLocation = .index(MessageIndex.absoluteUpperBound())
-@@ -2137,6 +2149,29 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2137,6 +2149,28 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
          )
          
          let contentSettings = self.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ContentSettings())
@@ -45865,11 +45913,10 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f4
 +        } else {
 +            archivedDeletedMessages = .single([])
 +        }
-+        let contentSettingsAndArchive = combineLatest(contentSettings, archivedDeletedMessages)
          
          let maxReadStoryId: Signal<Int32?, NoError>
          if let peerId = self.chatLocation.peerId, peerId.namespace == Namespaces.Peer.CloudUser {
-@@ -2158,7 +2193,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2158,7 +2192,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
          
          let recommendedChannels: Signal<RecommendedChannels?, NoError>
          if let peerId = self.chatLocation.peerId, peerId.namespace == Namespaces.Peer.CloudChannel {
@@ -45882,15 +45929,16 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f4
          } else {
              recommendedChannels = .single(nil)
          }
-@@ -2218,8 +2257,33 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2218,8 +2256,45 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
          let startTime = CFAbsoluteTimeGetCurrent()
          var measure_isFirstTime = true
          let messageViewQueue = Queue.mainQueue()
 +        typealias RuleUpdate = (ChatHistoryViewUpdate, Int, ChatHistoryLocationInput?, ClosedRange<Int32>?, Set<MessageId>)
-+        let ruleHistory = combineLatest(historyViewUpdate, XGramHistoryRules.changes.get())
-+        |> mapToSignal { update, _ -> Signal<(RuleUpdate, Set<PeerId>), NoError> in
++        typealias FilteredUpdate = (RuleUpdate, Set<PeerId>, [XGramArchivedMessage])
++        let ruleHistory = combineLatest(historyViewUpdate, XGramHistoryRules.changes.get(), archivedDeletedMessages)
++        |> mapToSignal { update, _, archive -> Signal<FilteredUpdate, NoError> in
 +            guard XGramPreferences.enabled("B08.blocked"),
-+                  case let .HistoryView(view, _, _, _, _, _, _) = update.0 else { return .single((update, [])) }
++                  case let .HistoryView(view, _, _, _, _, _, _) = update.0 else { return .single((update, [], archive)) }
 +            var authors = Set<PeerId>()
 +            for entry in view.entries {
 +                let message = entry.message
@@ -45901,14 +45949,25 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f4
 +                    authors.insert(author)
 +                }
 +            }
-+            guard !authors.isEmpty else { return .single((update, [])) }
++            // A deleted sender may no longer be present in the live history.
++            let earlierIsLimited = view.earlierId != nil || view.holeEarlier
++            let laterIsLimited = view.laterId != nil || view.holeLater
++            for archived in archive where archived.chatKind == .groups {
++                guard let index = archived.source?.index,
++                      !earlierIsLimited || view.entries.first.map({ index >= $0.message.index }) == true,
++                      !laterIsLimited || view.entries.last.map({ index <= $0.message.index }) == true else { continue }
++                if let author = archived.source?.authorId, author.namespace == Namespaces.Peer.CloudUser {
++                    authors.insert(author)
++                }
++            }
++            guard !authors.isEmpty else { return .single((update, [], archive)) }
 +            return context.engine.data.subscribe(EngineDataMap(authors.map { TelegramEngine.EngineData.Item.Peer.IsBlocked(id: $0) }))
-+            |> map { statuses -> (RuleUpdate, Set<PeerId>) in
++            |> map { statuses -> FilteredUpdate in
 +                var blocked = Set<PeerId>()
 +                for (id, status) in statuses {
 +                    if case .known(true) = status { blocked.insert(id) }
 +                }
-+                return (update, blocked)
++                return (update, blocked, archive)
 +            }
 +        }
          let historyViewTransitionDisposable = (combineLatest(queue: messageViewQueue,
@@ -45917,22 +45976,19 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f4
              self.chatPresentationDataPromise.get() |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_chatPresentationData"),
              selectedMessages |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_selectedMessages"),
              updatingMedia |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_updatingMedia"),
-@@ -2244,10 +2308,12 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
-             audioTranscriptionTrial |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_audioTranscriptionTrial"),
+@@ -2245,9 +2320,10 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
              chatThemes |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_chatThemes"),
              deviceContactsNumbers |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_deviceContactsNumbers"),
--            contentSettings |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_contentSettings")
+             contentSettings |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_contentSettings")
 -        ) |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_firstChatHistoryTransition")).startStrict(next: { [weak self] update, chatPresentationData, selectedMessages, updatingMedia, networkType, preferredStoryHighQuality, animatedEmojiAndGiftStickers, additionalAnimatedEmojiStickers, customChannelDiscussionReadState, customThreadOutgoingReadState, availableReactions, availableMessageEffects, savedMessageTags, defaultReaction, accountPeer, accountCountry, suggestAudioTranscription, promises, topicAuthorId, translationState, maxReadStoryId, recommendedChannels, audioTranscriptionTrial, chatThemes, deviceContactsNumbers, contentSettings in
-+            contentSettingsAndArchive |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_contentSettings")
-+        ) |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_firstChatHistoryTransition")).startStrict(next: { [weak self] ruleUpdate, chatPresentationData, selectedMessages, updatingMedia, networkType, preferredStoryHighQuality, animatedEmojiAndGiftStickers, additionalAnimatedEmojiStickers, customChannelDiscussionReadState, customThreadOutgoingReadState, availableReactions, availableMessageEffects, savedMessageTags, defaultReaction, accountPeer, accountCountry, suggestAudioTranscription, promises, topicAuthorId, translationState, maxReadStoryId, recommendedChannels, audioTranscriptionTrial, chatThemes, deviceContactsNumbers, contentSettingsAndArchive in
++        ) |> debug_measureTimeToFirstEvent(label: "chatHistoryNode_firstChatHistoryTransition")).startStrict(next: { [weak self] ruleUpdate, chatPresentationData, selectedMessages, updatingMedia, networkType, preferredStoryHighQuality, animatedEmojiAndGiftStickers, additionalAnimatedEmojiStickers, customChannelDiscussionReadState, customThreadOutgoingReadState, availableReactions, availableMessageEffects, savedMessageTags, defaultReaction, accountPeer, accountCountry, suggestAudioTranscription, promises, topicAuthorId, translationState, maxReadStoryId, recommendedChannels, audioTranscriptionTrial, chatThemes, deviceContactsNumbers, contentSettings in
              let (animatedEmojiStickers, premiumGiftStickers, tonGiftStickers) = animatedEmojiAndGiftStickers
              let (historyAppearsCleared, pendingUnpinnedAllMessages, pendingRemovedMessages, currentlyPlayingMessageIdAndType, scrollToMessageId, chatHasBots, allAdMessages) = promises
-+            let (update, blockedAuthors) = ruleUpdate
-+            let (contentSettings, archivedDeletedMessages) = contentSettingsAndArchive
++            let (update, blockedAuthors, archivedDeletedMessages) = ruleUpdate
              
              if measure_isFirstTime {
                  measure_isFirstTime = false
-@@ -2303,7 +2369,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2303,7 +2379,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                                      initialSearchLocation = .id(id)
                                  case let .timestamp(timestamp):
                                      if let peerId = strongSelf.chatLocation.peerId {
@@ -45945,7 +46001,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f4
                                      } else {
                                          //TODO:implement
                                          initialSearchLocation = .index(.absoluteUpperBound())
-@@ -2572,7 +2642,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2572,7 +2652,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                      adMessage: allAdMessages.fixed,
                      dynamicAdMessages: allAdMessages.opportunistic,
                      isMusicPlaylist: isMusicPlaylist,
@@ -45958,7 +46014,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f4
                  )
                  let lastHeaderId = filteredEntries.last.flatMap { listMessageDateHeaderId(timestamp: $0.index.timestamp) } ?? 0
                  let processedView = ChatHistoryView(originalView: view, filteredEntries: filteredEntries, associatedData: associatedData, lastHeaderId: lastHeaderId, id: id, locationInput: update.2, ignoreMessagesInTimestampRange: update.3, ignoreMessageIds: update.4)
-@@ -2869,12 +2943,20 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2869,12 +2953,20 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
      
      private func beginReadHistoryManagement() {
          let previousMaxIncomingMessageIndexByNamespace = Atomic<[MessageId.Namespace: MessageIndex]>(value: [:])
@@ -45981,7 +46037,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f4
              if !canRead {
                  return
              }
-@@ -2933,12 +3015,23 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2933,12 +3025,23 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
              return view?.get(AppConfiguration.self) ?? .defaultValue
          }
          
@@ -46008,7 +46064,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f4
              if let strongSelf = self {
                  let previousTheme = strongSelf.currentPresentationData.theme
                  let previousStrings = strongSelf.currentPresentationData.strings
-@@ -2947,8 +3040,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -2947,8 +3050,8 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                  
                  let animatedEmojiConfig = ChatHistoryAnimatedEmojiConfiguration.with(appConfiguration: appConfiguration)
                  
@@ -46019,7 +46075,7 @@ index 8ca5944c5ee6151c9c04f36dd308a5e86eeae41a..5424d3a47aa86366983e337258d1c0f4
                      
                      let themeData = ChatPresentationThemeData(theme: presentationData.theme, wallpaper: presentationData.chatWallpaper)
                      let chatPresentationData = ChatPresentationData(theme: themeData, fontSize: presentationData.chatFontSize, strings: presentationData.strings, dateTimeFormat: presentationData.dateTimeFormat, nameDisplayOrder: presentationData.nameDisplayOrder, disableAnimations: true, largeEmoji: presentationData.largeEmoji, chatBubbleCorners: presentationData.chatBubbleCorners, animatedEmojiScale: animatedEmojiConfig.scale)
-@@ -4650,7 +4743,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+@@ -4650,7 +4753,11 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
                  }
              }
          }
