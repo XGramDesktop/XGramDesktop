@@ -1,0 +1,129 @@
+name: XGram 51 gift sheet on iPhone 16 Pro Max
+on:
+  push:
+    branches:
+      - integration/xgram-ios-ui-51
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: xcode-27
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: TelegramMessenger/Telegram-iOS
+          ref: 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+          path: telegram-ios
+          persist-credentials: false
+      - name: Verify the exact patch from build 51
+        working-directory: telegram-ios
+        run: |
+          echo "f81e8a608ada98ce57a4fcc2a51a99e9f1aa51c5e21d2038cd32a1e411b73659  $GITHUB_WORKSPACE/packaging/ios/xgram-ios.patch" | shasum -a 256 -c -
+          git apply --check --binary "$GITHUB_WORKSPACE/packaging/ios/xgram-ios.patch"
+          git apply --binary "$GITHUB_WORKSPACE/packaging/ios/xgram-ios.patch"
+          sudo xcode-select --switch /Applications/Xcode_27.1.app/Contents/Developer
+          xcodebuild -version
+          sw_vers
+      - name: Run the UIKit probe and record one additional presentation
+        working-directory: telegram-ios
+        timeout-minutes: 31
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import hashlib
+
+          tests = Path("build-system/xgram")
+          driver = tests / "check_gift_simulator.py"
+          panel = tests / "GiftSimulator.swift"
+          source = Path("submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources")
+          for name, digest in [
+              ("XGramGiftChoices.swift", "84f04f336c9ea195ae329b353780257163c9c2e1a3ff3fb10c38cc477f5747d1"),
+              ("XGramGiftFilter.swift", "4bcd10dfa5940519aebe280e7887ba90a8e335df7200ba6822e4a8c60fc19f52"),
+          ]:
+              assert hashlib.sha256((source/name).read_bytes()).hexdigest() == digest
+
+
+          def edit(path, changes):
+              text = path.read_text(encoding="utf-8")
+              for before, after in changes:
+                  assert text.count(before) == 1, before
+                  text = text.replace(before, after)
+              path.write_text(text, encoding="utf-8")
+
+
+          # Leave the release code intact. The optional recording is a separate
+          # presentation after the 20 timing / release cycles have completed.
+          edit(panel, [
+              ('    private func waitForRelease(_ attempts: Int) {', '''    private func awaitRecording() {
+                  guard FileManager.default.fileExists(atPath: self.docs.appendingPathComponent("record").path) else {
+                      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.awaitRecording() }
+                      return
+                  }
+                  self.view.window?.overrideUserInterfaceStyle = .light
+                  self.anchor.setTitle("Модель", for: .normal)
+                  DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                      let panel = XGramGiftChoices(anchor: self.anchor, title: "Модель", selected: [], theme: PresentationTheme(dark: false), ru: true, reduceMotion: false)
+                      panel.show()
+                      panel.refresh(self.names, revision: 1, more: true, paused: false, error: false)
+                      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                          _ = panel.accessibilityPerformEscape()
+                          self.report("END_RECORDING")
+                      }
+                  }
+              }
+
+              private func waitForRelease(_ attempts: Int) {'''),
+              ('self.report("PASS cycles=', 'self.awaitRecording()\n            self.report("PASS cycles='),
+          ])
+          edit(driver, [
+              ('import hashlib', 'import hashlib\nimport signal'),
+              ('command("install", udid, app, timeout=240)', 'command("install", udid, app, timeout=360)'),
+              ('command("launch", udid, BUNDLE, timeout=90)', 'command("launch", udid, BUNDLE, timeout=300)'),
+              ('RUN_SECONDS = 19 * 60 + 30', 'RUN_SECONDS = 28 * 60'),
+              ('for device in devices:', '''chosen = [item for item in devices if item["name"] == "iPhone 16 Pro Max"]
+                  if not chosen:
+                      raise RuntimeError("The Pro Max simulator is not available")
+                  for device in chosen:'''),
+              ('elif line.startswith("PASS "):\n                    return', '''elif line.startswith("PASS "):
+                              destination = output / "motion.mp4"
+                              with subprocess.Popen(["xcrun", "simctl", "io", udid, "recordVideo", "--codec=h264", str(destination)]) as recorder:
+                                  try:
+                                      time.sleep(4)
+                                      if recorder.poll() is not None:
+                                          raise RuntimeError("video capture was not started")
+                                      (docs / "record").touch()
+                                      until = time.monotonic() + 25
+                                      while time.monotonic() < until:
+                                          if status.read_text(encoding="utf-8") == "END_RECORDING":
+                                              log("recorded an extra presentation and close")
+                                              time.sleep(0.75)
+                                              break
+                                          time.sleep(0.1)
+                                      else:
+                                          raise TimeoutError("no response from the animation probe")
+                                  finally:
+                                      if recorder.poll() is None:
+                                          recorder.send_signal(signal.SIGINT)
+                                          try:
+                                              recorder.wait(timeout=45)
+                                          except subprocess.TimeoutExpired:
+                                              recorder.kill()
+                              if not destination.is_file() or destination.stat().st_size < 4096:
+                                  raise RuntimeError("no usable recording")
+                              return'''),
+          ])
+          compile(driver.read_text(encoding="utf-8"), str(driver), "exec")
+          PY
+          python3 -B build-system/xgram/check_gift_simulator.py
+      - name: Archive the synthetic screenshots and video
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: XGram-UI-5fb68b74
+          path: ${{ runner.temp }}/xgram-ui
+          if-no-files-found: error
+          retention-days: 7
