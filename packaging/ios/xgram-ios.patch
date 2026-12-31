@@ -10447,10 +10447,10 @@ index 0000000000000000000000000000000000000000..67da60b0ba78b044ecd8f0d89fd64445
 +        self.assertIn("contactSelectionRevision == drag.revision", gesture.split("finish:")[1])
 diff --git a/build-system/xgram/test_crypto_quotes.py b/build-system/xgram/test_crypto_quotes.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a263321ce179d7b7d7528e2723858090d56c1f0
+index 0000000000000000000000000000000000000000..2df33beb4563e37ab69aaa51a28b6b006a006f39
 --- /dev/null
 +++ b/build-system/xgram/test_crypto_quotes.py
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,51 @@
 +"""Offline wiring checks. The matching XCTest fixture uses a synthetic clock and JSON."""
 +from pathlib import Path
 +import unittest
@@ -10480,6 +10480,21 @@ index 0000000000000000000000000000000000000000..7a263321ce179d7b7d7528e272385809
 +        self.assertIn("http.url == url", source)
 +        self.assertLess(model.index("responseData.count <="), model.index("JSONDecoder().decode"))
 +        self.assertIn("response.errors?.isEmpty != false", model)
++
++    def test_oversized_or_interrupted_responses_stop_before_whole_body_buffering(self):
++        source = (ROOT / "XGramCryptoQuotes.swift").read_text(encoding="utf-8")
++        model = (ROOT / "XGramCryptoMarket.swift").read_text(encoding="utf-8")
++        self.assertIn("static let bodyLimit = 64 * 1024", model)
++        self.assertIn("responseData.count <= Self.bodyLimit", model)
++        self.assertNotIn(".dataTask(with: url)", source)
++        self.assertIn("Task.detached(priority: .utility)", source)
++        self.assertIn("defer { bytes.task.cancel() }", source)
++        self.assertIn("willPerformHTTPRedirection", source)
++        self.assertIn("completionHandler(nil)", source)
++        stream = source.split("try await session.bytes(", 1)[1]
++        self.assertLess(stream.index("response.expectedContentLength"), stream.index("for try await"))
++        self.assertLess(stream.index("data.count < XGramCryptoQuote.bodyLimit"), stream.index("data.append(byte)"))
++        self.assertIn("try Task.checkCancellation()", stream)
 +
 +    def test_narrow_quote_never_shows_a_partial_price(self):
 +        view = (ROOT / "XGramCryptoQuotes.swift").read_text(encoding="utf-8")
@@ -14718,10 +14733,10 @@ index 0000000000000000000000000000000000000000..ef2eee6818f18485fd48f1a4e30912ba
 +        self.assertIn("marker.hasEffect(incoming: incoming", selection)
 diff --git a/build-system/xgram/test_xgram_people.py b/build-system/xgram/test_xgram_people.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a4e75f9d1f1c5390fd488953a231e43b6e3bec90
+index 0000000000000000000000000000000000000000..922251f43786c8be70fb20ae6b5eb049b2fc067c
 --- /dev/null
 +++ b/build-system/xgram/test_xgram_people.py
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,129 @@
 +"""Cross-module wiring checks for account, Hub and contacts actions."""
 +from pathlib import Path
 +import unittest
@@ -14843,7 +14858,8 @@ index 0000000000000000000000000000000000000000..a4e75f9d1f1c5390fd488953a231e43b
 +        self.assertIn("self.selection.contains(", confirmed)
 +
 +    def test_failed_quote_invalidates_only_current_request(self):
-+        callback = read(CHAT / "XGramCryptoQuotes.swift").split("self.session.dataTask(with: url)")[1]
++        callback = read(CHAT / "XGramCryptoQuotes.swift").split("let request = Task.detached(priority: .utility)", 1)[1]
++        self.assertIn("try await Self.readQuote(session: session, url: url, coin: coin)", callback)
 +        self.assertNotIn("return", callback.split("DispatchQueue.main.async")[0])
 +        self.assertIn("quote = nil", callback)
 +        commit = callback.index("self.quotes[coin] = quote")
@@ -18310,10 +18326,10 @@ index 0000000000000000000000000000000000000000..e54ef1566fe29eae8fba3168933e70af
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramCryptoMarket.swift b/submodules/ChatListUI/Sources/XGramCryptoMarket.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..bf5842adc015c71dce52195a3b58ca633bf454d7
+index 0000000000000000000000000000000000000000..1abf3f783d81c993e7c9366ee7f743974ec0bafb
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramCryptoMarket.swift
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,150 @@
 +import Foundation
 +
 +public enum XGramCryptoCoin: String, CaseIterable {
@@ -18351,6 +18367,8 @@ index 0000000000000000000000000000000000000000..bf5842adc015c71dce52195a3b58ca63
 +}
 +
 +struct XGramCryptoQuote: Equatable {
++    static let bodyLimit = 64 * 1024
++
 +    private struct CoinbaseSpot: Decodable {
 +        struct Payload: Decodable {
 +            let base: String
@@ -18378,7 +18396,7 @@ index 0000000000000000000000000000000000000000..bf5842adc015c71dce52195a3b58ca63
 +    let formattedAmount: String
 +
 +    init?(coin: XGramCryptoCoin, responseData: Data) {
-+        guard !responseData.isEmpty, responseData.count <= 64 * 1024 else { return nil }
++        guard !responseData.isEmpty, responseData.count <= Self.bodyLimit else { return nil }
 +        let price: String
 +        if coin == .xmr {
 +            guard let response = try? JSONDecoder().decode(KrakenResponse.self, from: responseData),
@@ -18464,10 +18482,10 @@ index 0000000000000000000000000000000000000000..bf5842adc015c71dce52195a3b58ca63
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6e67e2b7f32cd84b9a4d377354b5332c8d7d00d3
+index 0000000000000000000000000000000000000000..2880c3359c0f591035a84fc1ce4eb9a71cf481b7
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
-@@ -0,0 +1,404 @@
+@@ -0,0 +1,432 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -18688,6 +18706,14 @@ index 0000000000000000000000000000000000000000..6e67e2b7f32cd84b9a4d377354b5332c
 +}
 +
 +public final class XGramCryptoQuotes {
++    private final class DirectRequest: NSObject, URLSessionTaskDelegate {
++        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
++                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
++            // Only the configured provider URL can supply a quote.
++            completionHandler(nil)
++        }
++    }
++
 +    public static let shared = XGramCryptoQuotes()
 +    public static let didChange = Notification.Name("XGram.CryptoQuoteDidChange")
 +
@@ -18695,7 +18721,7 @@ index 0000000000000000000000000000000000000000..6e67e2b7f32cd84b9a4d377354b5332c
 +    private var observers: [NSObjectProtocol] = []
 +    private var consumers: Set<ObjectIdentifier> = []
 +    private var hubConsumers: Set<ObjectIdentifier> = []
-+    private var pendingRequest: URLSessionDataTask?
++    private var pendingRequest: Task<Void, Never>?
 +    private var pendingCoin: XGramCryptoCoin?
 +    private let cycle = XGramQuoteRefresh()
 +    private var quotes = XGramCryptoQuoteCache()
@@ -18711,7 +18737,7 @@ index 0000000000000000000000000000000000000000..6e67e2b7f32cd84b9a4d377354b5332c
 +        configuration.httpShouldSetCookies = false
 +        configuration.httpCookieStorage = nil
 +        configuration.urlCredentialStorage = nil
-+        self.session = URLSession(configuration: configuration)
++        self.session = URLSession(configuration: configuration, delegate: DirectRequest(), delegateQueue: nil)
 +        self.observers.append(NotificationCenter.default.addObserver(forName: XGramPreferences.changed, object: nil, queue: nil) { [weak self] _ in
 +            DispatchQueue.main.async { [weak self] in
 +                guard let self, self.paused != XGramBackgroundRequests.paused() else { return }
@@ -18734,6 +18760,7 @@ index 0000000000000000000000000000000000000000..6e67e2b7f32cd84b9a4d377354b5332c
 +
 +    deinit {
 +        for token in self.observers { NotificationCenter.default.removeObserver(token) }
++        self.pendingRequest?.cancel()
 +        self.session.invalidateAndCancel()
 +    }
 +
@@ -18817,6 +18844,25 @@ index 0000000000000000000000000000000000000000..6e67e2b7f32cd84b9a4d377354b5332c
 +        )
 +    }
 +
++    private static func readQuote(session: URLSession, url: URL, coin: XGramCryptoCoin) async throws -> XGramCryptoQuote? {
++        try Task.checkCancellation()
++        guard !XGramBackgroundRequests.paused() else { return nil }
++        let (bytes, response) = try await session.bytes(for: URLRequest(url: url))
++        defer { bytes.task.cancel() }
++        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url,
++              response.expectedContentLength <= Int64(XGramCryptoQuote.bodyLimit) else { return nil }
++        // An unknown length or a compressed response still needs a bound on
++        // the actual bytes delivered to the application.
++        var data = Data()
++        for try await byte in bytes {
++            if data.count.isMultiple(of: 1024) { try Task.checkCancellation() }
++            guard data.count < XGramCryptoQuote.bodyLimit else { return nil }
++            data.append(byte)
++        }
++        try Task.checkCancellation()
++        return XGramCryptoQuote(coin: coin, responseData: data)
++    }
++
 +    private func refresh() {
 +        let coin = XGramCryptoPreferences.coin
 +        let active = self.active && UIApplication.shared.applicationState == .active
@@ -18849,11 +18895,12 @@ index 0000000000000000000000000000000000000000..6e67e2b7f32cd84b9a4d377354b5332c
 +            return
 +        }
 +        self.quotes.started(coin)
-+        let request = self.session.dataTask(with: url) { [weak self] data, response, error in
++        let session = self.session
++        let request = Task.detached(priority: .utility) { [weak self] in
 +            let quote: XGramCryptoQuote?
-+            if error == nil, let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url, let data {
-+                quote = XGramCryptoQuote(coin: coin, responseData: data)
-+            } else {
++            do {
++                quote = try await Self.readQuote(session: session, url: url, coin: coin)
++            } catch {
 +                quote = nil
 +            }
 +            DispatchQueue.main.async { [weak self] in
@@ -18869,7 +18916,6 @@ index 0000000000000000000000000000000000000000..6e67e2b7f32cd84b9a4d377354b5332c
 +        self.pendingRequest = request
 +        self.pendingCoin = coin
 +        self.cycle.schedule(sequence, after: XGramCryptoQuoteCache.interval) { [weak self] in self?.refresh() }
-+        request.resume()
 +    }
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramHubAccountUsage.swift b/submodules/ChatListUI/Sources/XGramHubAccountUsage.swift
