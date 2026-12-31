@@ -10582,10 +10582,10 @@ index 0000000000000000000000000000000000000000..86160f514a45024182d4dfd045c4f68a
 +            subprocess.run([exe], check=True, timeout=120)
 diff --git a/build-system/xgram/test_hub_archive.py b/build-system/xgram/test_hub_archive.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..30b851c5a52fe83f87864ba936c3815033168c11
+index 0000000000000000000000000000000000000000..99de81523178ddef89162dcf26cb9a0325d8a3ac
 --- /dev/null
 +++ b/build-system/xgram/test_hub_archive.py
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,191 @@
 +import json
 +from pathlib import Path
 +import platform
@@ -10701,6 +10701,24 @@ index 0000000000000000000000000000000000000000..30b851c5a52fe83f87864ba936c38150
 +        self.assertIn("guard !isCancelled() else { throw", source)
 +        self.assertIn("cancelled.swap(true)", source)
 +        self.assertIn("operation.dispose()", source)
++
++    def test_archive_file_operation_rechecks_the_login_not_server_freeze(self):
++        modules = ROOT / "submodules"
++        viewer = (modules / "SettingsUI/Sources/XGramArchiveViewer.swift").read_text(encoding="utf-8")
++        self.assertNotIn("!context.isFrozen", viewer)
++        self.assertIn("current === primary", viewer)
++        self.assertIn("$0.1 === context", viewer)
++        for action in ["conversion", "bytes", "prepare"]:
++            self.assertIn("xgramArchiveOperation(context, " + action + ")", viewer)
++        converter = (modules / "Media/ConvertOpusToAAC/Sources/ConvertOpusToAAC.swift").read_text(encoding="utf-8")
++        self.assertIn("isCancelled.swap(true)", converter)
++        self.assertIn("guard assetWriter.startWriting()", converter)
++        self.assertIn("assetWriter.status == .completed", converter)
++        # No more ready callbacks are guaranteed while AVFoundation is stalled.
++        self.assertIn("cancelWriter.dispose()", converter)
++        self.assertIn("cancelWriter.set(ActionDisposable", converter)
++        self.assertIn("queue.justDispatch", converter)
++        self.assertIn("while audioInput.isReadyForMoreMediaData", converter)
 +
 +    def test_archive_downloads_start_after_the_deduplicated_rows_commit(self):
 +        core = ROOT / "submodules/TelegramCore/Sources"
@@ -18894,6 +18912,109 @@ index c791a193775090bd1314f95aeeb2546c7e3a3478..4988b093a1416538e265a67327da2f0d
          if initialIsCaptionAbove, let editableItem = galleryController.model?.items.first as? TGModernGalleryEditableItem {
              // Read when the item gets focus, after the view loads, so the caption panel opens in this position.
              editableItem.editingContext?.setCaptionAbove(true)
+diff --git a/submodules/Media/ConvertOpusToAAC/Sources/ConvertOpusToAAC.swift b/submodules/Media/ConvertOpusToAAC/Sources/ConvertOpusToAAC.swift
+index ad0f9b803318c17dcf937125b6d6dd78ba648e8b..6062f8cc4cc2e6424a2bf9c7a449d3261cc220e1 100644
+--- a/submodules/Media/ConvertOpusToAAC/Sources/ConvertOpusToAAC.swift
++++ b/submodules/Media/ConvertOpusToAAC/Sources/ConvertOpusToAAC.swift
+@@ -5,10 +5,12 @@ import SwiftSignalKit
+ 
+ public func convertOpusToAAC(sourcePath: String, allocateTempFile: @escaping () -> String) -> Signal<String?, NoError> {
+     return Signal { subscriber in
+-        var isCancelled = false
++        let isCancelled = Atomic<Bool>(value: false)
+         let queue = Queue()
++        let cancelWriter = MetaDisposable()
+         
+         queue.async {
++            guard !isCancelled.with({ $0 }) else { return }
+             do {
+                 let audioSource = SoftwareAudioSource(path: sourcePath)
+                 
+@@ -29,41 +31,62 @@ public func convertOpusToAAC(sourcePath: String, allocateTempFile: @escaping ()
+                 ]
+                 
+                 let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: outputSettings)
++                guard assetWriter.canAdd(audioInput) else {
++                    subscriber.putNext(nil)
++                    subscriber.putCompletion()
++                    return
++                }
+                 assetWriter.add(audioInput)
+-                
+-                assetWriter.startWriting()
+-                assetWriter.startSession(atSourceTime: .zero)
+-                
+-                let finishWriting: () -> Void = {
+-                    assetWriter.finishWriting(completionHandler: {
+-                        subscriber.putNext(outputPath)
+-                        subscriber.putCompletion()
+-                    })
++                guard assetWriter.startWriting() else {
++                    subscriber.putNext(nil)
++                    subscriber.putCompletion()
++                    return
+                 }
+-                
++                assetWriter.startSession(atSourceTime: .zero)
++
++                // AVAssetWriter can request another batch while finishing.
++                // Cancellation may arrive from a different queue.
++                let finishing = Atomic<Bool>(value: false)
++                cancelWriter.set(ActionDisposable { [weak assetWriter] in
++                    // A stalled input may never ask for another batch. Always
++                    // cancel on its serial queue, outside the readiness callback.
++                    queue.justDispatch {
++                        guard !finishing.swap(true), let assetWriter else { return }
++                        if assetWriter.status == .writing { assetWriter.cancelWriting() }
++                    }
++                })
+                 audioInput.requestMediaDataWhenReady(on: queue.queue, using: {
+-                    if audioInput.isReadyForMoreMediaData {
+-                        if !isCancelled, let sampleBuffer = audioSource.readSampleBuffer() {
+-                            if !audioInput.append(sampleBuffer) {
+-                                audioInput.markAsFinished()
+-                                finishWriting()
+-                                return
+-                            }
+-                        } else {
++                    guard !finishing.with({ $0 }) else { return }
++                    while audioInput.isReadyForMoreMediaData {
++                        guard !isCancelled.with({ $0 }) else { return }
++                        guard let sampleBuffer = audioSource.readSampleBuffer() else {
++                            _ = finishing.swap(true)
+                             audioInput.markAsFinished()
+-                            finishWriting()
++                            assetWriter.finishWriting(completionHandler: {
++                                guard !isCancelled.with({ $0 }) else { return }
++                                subscriber.putNext(assetWriter.status == .completed ? outputPath : nil)
++                                subscriber.putCompletion()
++                            })
++                            return
++                        }
++                        if !audioInput.append(sampleBuffer) {
++                            _ = finishing.swap(true)
++                            if assetWriter.status == .writing { assetWriter.cancelWriting() }
++                            subscriber.putNext(nil)
++                            subscriber.putCompletion()
++                            return
+                         }
+                     }
+                 })
+-            } catch let e {
+-                print("Error: \(e)")
++            } catch {
+                 subscriber.putNext(nil)
+                 subscriber.putCompletion()
+             }
+         }
+         
+         return ActionDisposable {
+-            isCancelled = true
++            _ = isCancelled.swap(true)
++            cancelWriter.dispose()
+         }
+     }
+ }
 diff --git a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift b/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
 index 9b8d11dcb768dea1dc050fa3c14afc9ab5c6f8a6..467e6dbb651bf2522c8fb368a025add1f4819a8b 100644
 --- a/submodules/MediaPickerUI/Sources/MediaPickerScreen.swift
@@ -21016,10 +21137,10 @@ index 0000000000000000000000000000000000000000..e07804cbf13a3fb63026d3770881e389
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramArchiveViewer.swift b/submodules/SettingsUI/Sources/XGramArchiveViewer.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..1fb0e7600cb7ed1efcc0d58dc7bfe0f0b08db716
+index 0000000000000000000000000000000000000000..cffbb3846127160ab9aa3f06fc7d1a549185585d
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramArchiveViewer.swift
-@@ -0,0 +1,410 @@
+@@ -0,0 +1,431 @@
 +import AVFoundation
 +import AVKit
 +import AccountContext
@@ -21225,6 +21346,27 @@ index 0000000000000000000000000000000000000000..1fb0e7600cb7ed1efcc0d58dc7bfe0f0
 +private let xgramArchiveViewerWork = MetaDisposable()
 +private let xgramArchiveImageCopy = MetaDisposable()
 +
++// A Hub chat may belong to a secondary account. Both its owner and the
++// primary login that presented it must still be the same after the export.
++private func xgramArchiveOperation<T>(_ context: AccountContext, _ operation: Signal<T, NoError>) -> Signal<T, NoError> {
++    return context.sharedContext.activeAccountContexts
++    |> take(1)
++    |> deliverOnMainQueue
++    |> mapToSignal { primary, accounts, _ -> Signal<T, NoError> in
++        guard let primary, accounts.contains(where: { $0.1 === context }) else { return .complete() }
++        return operation
++        |> mapToSignal { result -> Signal<T, NoError> in
++            return context.sharedContext.activeAccountContexts
++            |> take(1)
++            |> deliverOnMainQueue
++            |> mapToSignal { current, logins, _ -> Signal<T, NoError> in
++                guard current === primary, logins.contains(where: { $0.1 === context }) else { return .complete() }
++                return .single(result)
++            }
++        }
++    }
++}
++
 +private func xgramArchiveSourceVisible(_ sourceView: (() -> UIView?)?) -> Bool {
 +    guard let sourceView else { return true }
 +    guard let view = sourceView(), let window = view.window else { return false }
@@ -21248,9 +21390,9 @@ index 0000000000000000000000000000000000000000..1fb0e7600cb7ed1efcc0d58dc7bfe0f0
 +    let playback = ArchiveVoicePlayback()
 +    let conversion = convertOpusToAAC(sourcePath: file.url.path, allocateTempFile: { playback.output.path })
 +    |> deliverOnMainQueue
-+    xgramArchiveViewerWork.set(conversion.startStrict(next: { [file] path in
++    xgramArchiveViewerWork.set(xgramArchiveOperation(context, conversion).startStrict(next: { [file] path in
 +        withExtendedLifetime(file) {}
-+        guard !context.isFrozen, xgramArchiveSourceVisible(sourceView),
++        guard xgramArchiveSourceVisible(sourceView),
 +              let window = context.sharedContext.mainWindow else { return }
 +        guard let path, path == playback.output.path, FileManager.default.fileExists(atPath: path) else {
 +            let ru = context.sharedContext.currentPresentationData.with { $0.strings.baseLanguageCode.hasPrefix("ru") }
@@ -21375,8 +21517,8 @@ index 0000000000000000000000000000000000000000..1fb0e7600cb7ed1efcc0d58dc7bfe0f0
 +            return try? Data(contentsOf: file.url, options: .mappedIfSafe)
 +        }
 +        |> deliverOnMainQueue
-+        xgramArchiveImageCopy.set(bytes.startStrict(next: { data in
-+            guard !context.isFrozen, UIPasteboard.general.changeCount == pasteboardChange else { return }
++        xgramArchiveImageCopy.set(xgramArchiveOperation(context, bytes).startStrict(next: { data in
++            guard UIPasteboard.general.changeCount == pasteboardChange else { return }
 +            guard let data, data.count == attachment.byteCount else {
 +                xgramArchiveNotice(context: context, text: ru ? "Не удалось скопировать изображение." : "Couldn't copy the image.")
 +                return
@@ -21403,7 +21545,6 @@ index 0000000000000000000000000000000000000000..1fb0e7600cb7ed1efcc0d58dc7bfe0f0
 +    }
 +    |> deliverOnMainQueue
 +    let present: ((XGramArchiveExport, EngineRawMedia?, UIImage?)?) -> Void = { result in
-+        guard !context.isFrozen else { return }
 +        if action == .open && !xgramArchiveSourceVisible(sourceView) { return }
 +        guard let (file, media, image) = result else {
 +            xgramArchiveNotice(context: context, text: ru ? "Не удалось открыть вложение. Проверьте свободное место и наличие файла в архиве." : "Couldn't open the attachment. Check available storage and the archive.")
@@ -21424,10 +21565,11 @@ index 0000000000000000000000000000000000000000..1fb0e7600cb7ed1efcc0d58dc7bfe0f0
 +            break
 +        }
 +    }
++    let checked = xgramArchiveOperation(context, prepare)
 +    if action == .open {
-+        xgramArchiveViewerWork.set(prepare.startStrict(next: present))
++        xgramArchiveViewerWork.set(checked.startStrict(next: present))
 +    } else {
-+        let _ = prepare.startStandalone(next: present)
++        let _ = checked.startStandalone(next: present)
 +    }
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramArchivedAttachmentPreview.swift b/submodules/SettingsUI/Sources/XGramArchivedAttachmentPreview.swift
