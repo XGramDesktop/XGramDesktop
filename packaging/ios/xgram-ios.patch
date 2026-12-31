@@ -11065,6 +11065,89 @@ index 0000000000000000000000000000000000000000..5b052d2c00e225b5fc68a4f65061555f
 +        self.assertTrue("scrollsToTop = false" in bar)
 +        self.assertTrue("gestureRecognizerShouldBegin" in bar)
 +        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
+diff --git a/build-system/xgram/test_gifts_regressions.py b/build-system/xgram/test_gifts_regressions.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4cc9153ae9f8bc344770531982b2bc1d94e85ee5
+--- /dev/null
++++ b/build-system/xgram/test_gifts_regressions.py
+@@ -0,0 +1,77 @@
++"""Offline source guards for the profile gift grid and collection editor."""
++from pathlib import Path
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2] / "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources"
++GRID = (ROOT / "GiftsListView.swift").read_text(encoding="utf-8")
++PANE = (ROOT / "PeerInfoGiftsPaneNode.swift").read_text(encoding="utf-8")
++ADD = (ROOT / "AddGiftsScreen.swift").read_text(encoding="utf-8")
++ENGINE = (Path(__file__).resolve().parents[2] / "submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftsCollections.swift").read_text(encoding="utf-8")
++
++
++class GiftRegressions(unittest.TestCase):
++    def test_grid_can_access_the_installed_recognizer_after_init(self):
++        declarations = GRID.split("init(context: AccountContext", 1)[0]
++        self.assertIn("var reorderRecognizer: ReorderGestureRecognizer?", declarations)
++        self.assertIn("self.reorderRecognizer = reorderRecognizer", GRID)
++        self.assertIn("self.reorderRecognizer?.isEnabled = isReordering", GRID)
++
++    def test_live_peer_stream_ends_when_the_pane_is_released(self):
++        self.assertIn("self.peerDisposable = (context.engine.data.subscribe(", PANE)
++        teardown = PANE.split("deinit {", 1)[1].split("}", 1)[0]
++        self.assertIn("self.peerDisposable?.dispose()", teardown)
++        self.assertIn("self.collectionsDisposable?.dispose()", teardown)
++
++    def test_collection_order_survives_reentry_and_concurrent_page_changes(self):
++        reorder = PANE.split("public func updateIsReordering(", 1)[1].split("public func scrollToTop", 1)[0]
++        self.assertIn("self.collectionOrderRevision &+= 1", reorder)
++        self.assertIn("self.collectionOrderRevision == revision", reorder)
++        self.assertIn("self.pendingCollectionOrder = order", reorder)
++        self.assertIn("self.reorderedCollectionIds ?? self.pendingCollectionOrder", PANE)
++        self.assertNotIn("Queue.mainQueue().after(1.0", reorder)
++        self.assertIn("[weak self]", reorder)
++        self.assertIn("if order != current", reorder)
++        self.assertIn("XGramGiftOrder.applying(", PANE)
++        self.assertNotIn("var reorderedCollections: [StarGiftCollection] = []", PANE)
++
++    def test_collection_writes_wait_for_prior_results_even_when_a_request_fails(self):
++        body = ENGINE.split("public func reorderCollections(", 1)[1].split("public func deleteCollection", 1)[0]
++        self.assertIn("let previous = self.lastCollectionOrder.get()", body)
++        self.assertIn("self.lastCollectionOrder = result", body)
++        self.assertIn("result.set(previous", body)
++        self.assertIn("|> mapToSignal { _ in request }", body)
++        self.assertIn("return result.get() |> take(1)", body)
++        self.assertIn("runOn(self.queue)", body)
++
++    def test_failed_or_stale_writes_do_not_erase_collections(self):
++        body = ENGINE.split("public func reorderCollections(", 1)[1].split("private func updateCache", 1)[0]
++        self.assertEqual(body.count("guard let self, success else"), 2)
++        self.assertIn("collectionMap.removeValue(forKey: id)", body)
++        self.assertIn("self.collections.filter { collectionMap[$0.id] != nil }", body)
++        self.assertIn("self.collectionsRevision == revision, let collections", ENGINE)
++        self.assertNotIn("self.collections = collections ?? []", ENGINE)
++
++    def test_collection_identifiers_and_counts_cannot_trap_on_conversion(self):
++        self.assertNotIn("Int32(initialGiftCollectionId)", PANE)
++        self.assertIn("Int32(exactly: initialGiftCollectionId)", PANE)
++        self.assertNotIn("self.collectionsMaxCount = Int(value)", PANE)
++        self.assertNotIn("collectionGiftsMaxCount = Int32(value)", PANE)
++        self.assertIn("collectionGiftsMaxCount - max(0, currentCount)", PANE)
++
++    def test_collection_drag_does_not_sort_and_materialize_the_selection_for_labels(self):
++        self.assertNotIn("giftsListView.selectedItems.count", ADD)
++        self.assertIn("giftsListView.selectedItemIds.count", ADD)
++        self.assertIn("giftsListView.updateScrolling(interactive: interactive", ADD)
++        self.assertIn("if interactive && self.renderedItems == visibleItems", GRID)
++
++    def test_collection_submit_is_single_use_and_rechecks_empty_selection(self):
++        button = ADD.split("let buttonString =", 1)[1].split("self.bottomPanelHeight =", 1)[0]
++        self.assertIn("!self.submitted", button)
++        self.assertIn("guard !gifts.isEmpty", button)
++        self.assertLess(button.index("self.submitted = true"), button.index("controller.completion("))
++        self.assertNotIn("isEnabled: true", button)
++
++
++if __name__ == "__main__":
++    unittest.main()
 diff --git a/build-system/xgram/test_history_load.py b/build-system/xgram/test_history_load.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..2d47c1fe88725bd1caa25ebb2a1ac84de37b7977
@@ -32785,6 +32868,146 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..d7cc3fd0e7346fc67429abad34f34f61
      public func updateStarGiftAddedToProfile(reference: StarGiftReference, added: Bool) {
          self.impl.with { impl in
              impl.updateStarGiftAddedToProfile(reference: reference, added: added)
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftsCollections.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftsCollections.swift
+index 80b367bb6af092b0622186e188216d7da4a772f4..1df28bf8b2e45f71e2f2f154a4f6f251acaa5ba1 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftsCollections.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGiftsCollections.swift
+@@ -311,6 +311,8 @@ public final class ProfileGiftsCollectionsContext {
+     private let disposable = MetaDisposable()
+     
+     private var collections: [StarGiftCollection] = []
++    private var collectionsRevision = 0
++    private var lastCollectionOrder = Promise<Bool>(true)
+     private var giftsContexts: [Int32: ProfileGiftsContext] = [:]
+     private var isLoading: Bool = false
+     
+@@ -344,18 +346,24 @@ public final class ProfileGiftsCollectionsContext {
+     public func reload() {
+         guard !self.isLoading else { return }
+         
++        let revision = self.collectionsRevision
+         self.isLoading = true
+         self.pushState()
+         
+         self.disposable.set((_internal_getStarGiftCollections(postbox: self.account.postbox, network: self.account.network, peerId: self.peerId)
+         |> deliverOn(self.queue)).start(next: { [weak self] collections in
+-            guard let self else {
+-                return
+-            }
+-            self.collections = collections ?? []
+-            self.isLoading = false
++            guard let self, self.collectionsRevision == revision, let collections else { return }
++            self.collections = collections
+             self.pushState()
+             self.updateCache()
++        }, completed: { [weak self] in
++            guard let self else { return }
++            self.isLoading = false
++            if self.collectionsRevision != revision {
++                self.reload()
++            } else {
++                self.pushState()
++            }
+         }))
+     }
+     
+@@ -367,9 +375,12 @@ public final class ProfileGiftsCollectionsContext {
+                 return
+             }
+             if let collection {
+-                self.collections.append(collection)
+-                self.pushState()
+-                self.updateCache()
++                if let index = self.collections.firstIndex(where: { $0.id == collection.id }) {
++                    self.collections[index] = collection
++                } else {
++                    self.collections.append(collection)
++                }
++                self.commitCollections()
+             }
+         }
+     }
+@@ -385,8 +396,7 @@ public final class ProfileGiftsCollectionsContext {
+             if let collection {
+                 if let index = self.collections.firstIndex(where: { $0.id == id }) {
+                     self.collections[index] = collection
+-                    self.pushState()
+-                    self.updateCache()
++                    self.commitCollections()
+                 }
+             }
+         }
+@@ -410,41 +420,56 @@ public final class ProfileGiftsCollectionsContext {
+     
+     public func reorderCollections(order: [Int32]) -> Signal<Bool, NoError> {
+         let peerId = self.peerId
+-        return _internal_reorderStarGiftCollections(account: self.account, peerId: peerId, order: order)
++        let request = _internal_reorderStarGiftCollections(account: self.account, peerId: peerId, order: order)
+         |> deliverOn(self.queue)
+-        |> afterNext { [weak self] collection in
+-            guard let self else {
+-                return
+-            }
++        |> beforeNext { [weak self] success in
++            guard let self, success else { return }
+             var collectionMap: [Int32: StarGiftCollection] = [:]
+             for collection in self.collections {
+                 collectionMap[collection.id] = collection
+             }
+             var collections: [StarGiftCollection] = []
+             for id in order {
+-                if let collection = collectionMap[id] {
++                if let collection = collectionMap.removeValue(forKey: id) {
+                     collections.append(collection)
+                 }
+             }
++            collections.append(contentsOf: self.collections.filter { collectionMap[$0.id] != nil })
+             self.collections = collections
+-            self.pushState()
+-            self.updateCache()
++            self.commitCollections()
+         }
++
++        // Send each order after the previous reply, including failures. A second
++        // drag can finish before the first one has reached the server.
++        return deferred { [weak self] () -> Signal<Bool, NoError> in
++            guard let self else { return .single(false) }
++            let previous = self.lastCollectionOrder.get()
++            let result = Promise<Bool>()
++            self.lastCollectionOrder = result
++            result.set(previous
++            |> take(1)
++            |> mapToSignal { _ in request })
++            return result.get() |> take(1)
++        }
++        |> runOn(self.queue)
+     }
+     
+     public func deleteCollection(id: Int32) -> Signal<Bool, NoError> {
+         return _internal_deleteStarGiftCollection(account: self.account, peerId: self.peerId, collectionId: id)
+         |> deliverOn(self.queue)
+-        |> afterNext { [weak self] _ in
+-            guard let self else {
+-                return
+-            }
++        |> beforeNext { [weak self] success in
++            guard let self, success else { return }
+             self.giftsContexts.removeValue(forKey: id)
+             self.collections.removeAll(where: { $0.id == id })
+-            self.pushState()
+-            self.updateCache()
++            self.commitCollections()
+         }
+     }
++
++    private func commitCollections() {
++        self.collectionsRevision &+= 1
++        self.pushState()
++        self.updateCache()
++    }
+     
+     private func updateCache() {
+         let peerId = self.peerId
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift
 index 066bb84392a0d4870fd90d6da5a535841a0c48ee..f49228c8e590609cdd0eb18dade5841015bdd7cc 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/Peer.swift
@@ -39967,10 +40190,18 @@ index 0000000000000000000000000000000000000000..f51ed4688878c65186902790dcefe61f
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
-index b3733eaa5efcec00d0251cac4110bd9d850ab4a7..84b21d35b2a1378e7dfdd8514a31c4190d57b291 100644
+index b3733eaa5efcec00d0251cac4110bd9d850ab4a7..86fc2aadd27135a7deec74c813c6cb75f2692962 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
-@@ -83,6 +83,29 @@ final class AddGiftsScreenComponent: Component {
+@@ -57,6 +57,7 @@ final class AddGiftsScreenComponent: Component {
+         private var bottomPanelHeight: CGFloat = 68.0
+         
+         private var isUpdating: Bool = false
++        private var submitted = false
+         
+         private var component: AddGiftsScreenComponent?
+         private(set) weak var state: EmptyComponentState?
+@@ -83,6 +84,29 @@ final class AddGiftsScreenComponent: Component {
              
              self.scrollView.delegate = self
              self.addSubview(self.scrollView)
@@ -40000,7 +40231,54 @@ index b3733eaa5efcec00d0251cac4110bd9d850ab4a7..84b21d35b2a1378e7dfdd8514a31c419
          }
          
          required init?(coder: NSCoder) {
-@@ -245,7 +268,7 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
+@@ -105,7 +129,7 @@ final class AddGiftsScreenComponent: Component {
+                 return
+             }
+             let visibleBounds = self.scrollView.bounds.insetBy(dx: 0.0, dy: -10.0)
+-            let contentHeight = giftsListView.updateScrolling(topInset: environment.navigationHeight + 10.0, visibleBounds: visibleBounds, transition: transition)
++            let contentHeight = giftsListView.updateScrolling(interactive: interactive, topInset: environment.navigationHeight + 10.0, visibleBounds: visibleBounds, transition: transition)
+         
+             var contentSize = CGSize(width: self.scrollView.bounds.width, height: contentHeight)
+             contentSize.height += environment.safeInsets.bottom
+@@ -160,20 +184,24 @@ final class AddGiftsScreenComponent: Component {
+             let bottomInsets = environment.bottomEdgeSideInsets()
+             let sideInset: CGFloat = 16.0 + bottomInsets.left
+             let rightSideInset: CGFloat = 16.0 + bottomInsets.right
+-            let buttonString = environment.strings.AddGifts_AddGifts(Int32(max(1, giftsListView.selectedItems.count)))
++            let selectedCount = giftsListView.selectedItemIds.count
++            let buttonString = environment.strings.AddGifts_AddGifts(Int32(clamping: max(1, selectedCount)))
+             let bottomPanelSize = self.buttonPanel.update(
+                 transition: transition,
+                 component: AnyComponent(BottomButtonPanelComponent(
+                     theme: environment.theme,
+                     title: buttonString,
+                     label: nil,
+-                    isEnabled: true,
++                    isEnabled: selectedCount > 0 && !self.submitted,
+                     insets: UIEdgeInsets(top: 0.0, left: sideInset, bottom: environment.safeInsets.bottom, right: rightSideInset),
+                     action: { [weak self] in
+-                        guard let self, let controller = self.environment?.controller() as? AddGiftsScreen, let giftsListView = self.giftsListView else {
++                        guard let self, !self.submitted, let controller = self.environment?.controller() as? AddGiftsScreen, let giftsListView = self.giftsListView else {
+                             return
+                         }
+-                        controller.completion(giftsListView.selectedItems)
++                        let gifts = giftsListView.selectedItems
++                        guard !gifts.isEmpty else { return }
++                        self.submitted = true
++                        controller.completion(gifts)
+                         controller.dismiss(animated: true)
+                     }
+                 )),
+@@ -182,7 +210,7 @@ final class AddGiftsScreenComponent: Component {
+             )
+             self.bottomPanelHeight = bottomPanelSize.height
+ 
+-            let bottomPanelOffset: CGFloat = giftsListView.selectedItems.count > 0 ? 0.0 : bottomPanelSize.height
++            let bottomPanelOffset: CGFloat = selectedCount > 0 ? 0.0 : bottomPanelSize.height
+             if let buttonPanelView = self.buttonPanel.view {
+                 if buttonPanelView.superview == nil {
+                     self.addSubview(buttonPanelView)
+@@ -245,7 +273,7 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
          self.peerId = peerId
          self.collectionId = collectionId
          self.completion = completion
@@ -40217,7 +40495,7 @@ index 0000000000000000000000000000000000000000..b2f68b56d619ddec9032420c5677a0fd
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44cd92e2313 100644
+index 08011565e1907ea542ed2db9f764b53ac20220a1..bbe58dd78a1e8b8cea6aabb40afd38d68ab1891a 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 @@ -28,6 +28,32 @@ import ButtonComponent
@@ -40583,7 +40861,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
      }
      
      private(set) var pinnedReferences: [StarGiftReference] = []
-@@ -123,15 +396,9 @@ final class GiftsListView: UIView {
+@@ -123,15 +396,10 @@ final class GiftsListView: UIView {
      }
      private var reorderedReferencesPromise = ValuePromise<[StarGiftReference]?>(nil)
      
@@ -40594,15 +40872,15 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
 -    }
 -    private var reorderedPinnedReferencesPromise = ValuePromise<Set<StarGiftReference>?>(nil)
 -    
--    private var reorderRecognizer: ReorderGestureRecognizer?
--    
 +    private var reorderedPinnedReferences = Set<StarGiftReference>()
 +    private var reorderRevision = 0
+     private var reorderRecognizer: ReorderGestureRecognizer?
+-    
 +
      let maxPinnedCount: Int
      
      var contextAction: ((ProfileGiftsContext.State.StarGift, UIView, ContextGesture) -> Void)?
-@@ -144,72 +411,99 @@ final class GiftsListView: UIView {
+@@ -144,72 +412,99 @@ final class GiftsListView: UIView {
          self.giftsCollections = giftsCollections
          self.canSelect = canSelect
          self.ignoreCollection = ignoreCollection
@@ -40740,7 +41018,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
              
              if !self.deletedReferences.isEmpty {
                  self.deletedReferences = self.deletedReferences.filter { reference in
-@@ -217,14 +511,19 @@ final class GiftsListView: UIView {
+@@ -217,14 +512,19 @@ final class GiftsListView: UIView {
                  }
              }
              
@@ -40762,7 +41040,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
          
          let reorderRecognizer = ReorderGestureRecognizer(
              shouldBegin: { [weak self] point in
-@@ -335,6 +634,12 @@ final class GiftsListView: UIView {
+@@ -335,6 +635,12 @@ final class GiftsListView: UIView {
      func updateIsReordering(isReordering: Bool, animated: Bool) {
          if self.isReordering != isReordering {
              self.isReordering = isReordering
@@ -40775,7 +41053,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
              
              self.reorderRecognizer?.isEnabled = isReordering
              
-@@ -348,21 +653,18 @@ final class GiftsListView: UIView {
+@@ -348,21 +654,18 @@ final class GiftsListView: UIView {
                      }
                      let _ = self.giftsCollections?.reorderGifts(id: collectionId, gifts: orderedReferences).start()
                  } else {
@@ -40805,7 +41083,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
              self.updateScrolling(transition: animated ? .spring(duration: 0.4) : .immediate)
          }
      }
-@@ -399,8 +701,8 @@ final class GiftsListView: UIView {
+@@ -399,8 +702,8 @@ final class GiftsListView: UIView {
                          continue
                      }
                      if let view = visibleItem.1.view, view.frame.contains(targetPosition), let reorderItemReference = self.starsItems[id]?.0 {
@@ -40816,7 +41094,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
                          }
                          break
                      }
-@@ -413,45 +715,21 @@ final class GiftsListView: UIView {
+@@ -413,45 +716,21 @@ final class GiftsListView: UIView {
          return self.profileGifts.collectionId != nil
      }
      
@@ -40875,7 +41153,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
      }
      
      private func playDustEffect(itemView: UIView) {
-@@ -501,6 +779,11 @@ final class GiftsListView: UIView {
+@@ -501,6 +780,11 @@ final class GiftsListView: UIView {
          return super.point(inside: point, with: event)
      }
          
@@ -40887,7 +41165,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
      func updateScrolling(interactive: Bool = false, topInset: CGFloat, visibleBounds: CGRect, transition: ComponentTransition) -> CGFloat {
          self.topInset = topInset
          self.visibleBounds = visibleBounds
-@@ -519,17 +802,25 @@ final class GiftsListView: UIView {
+@@ -519,17 +803,25 @@ final class GiftsListView: UIView {
          
          let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)
                      
@@ -40923,7 +41201,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
                  let info: String
                  switch product.gift {
                  case let .generic(gift):
-@@ -540,7 +831,10 @@ final class GiftsListView: UIView {
+@@ -540,7 +832,10 @@ final class GiftsListView: UIView {
                  let stableId = product.reference?.stringValue ?? "\(index)"
                  let id = "\(stableId)_\(info)"
                  let itemId = AnyHashable(id)
@@ -40935,7 +41213,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
                  
                  var itemTransition = transition
                  let visibleItem: ComponentView<Empty>
-@@ -596,12 +890,10 @@ final class GiftsListView: UIView {
+@@ -596,12 +891,10 @@ final class GiftsListView: UIView {
                      }
                  }
                  
@@ -40951,7 +41229,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
                  
                  var itemAlpha: CGFloat = 1.0
                  if isAdded {
-@@ -622,7 +914,7 @@ final class GiftsListView: UIView {
+@@ -622,7 +915,7 @@ final class GiftsListView: UIView {
                              resellPrice: resellAmount?.amount.value,
                              resellPriceCurrency: resellAmount?.currency ?? .stars,
                              isHidden: !product.savedToProfile,
@@ -40960,7 +41238,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
                              isPinned: !self.canSelect && product.pinnedToTop,
                              isEditing: self.isReordering && !self.isCollection,
                              mode: self.canSelect && !isAdded ? .select : .profile,
-@@ -636,16 +928,14 @@ final class GiftsListView: UIView {
+@@ -636,16 +929,14 @@ final class GiftsListView: UIView {
                                      return
                                  }
                                  if self.canSelect {
@@ -40984,7 +41262,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
                                  } else if self.isReordering {
                                      if case .unique = product.gift, !product.pinnedToTop, let reference = product.reference, let items = self.starsProducts {
                                          if self.pinnedReferences.count >= self.maxPinnedCount {
-@@ -653,27 +943,10 @@ final class GiftsListView: UIView {
+@@ -653,27 +944,10 @@ final class GiftsListView: UIView {
                                              return
                                          }
                                          
@@ -41016,7 +41294,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
                                      }
                                  } else {
                                      let allSubjects: [GiftViewScreen.Subject] = (self.starsProducts ?? []).map { .profileGift(self.peerId, $0) }
-@@ -686,11 +959,19 @@ final class GiftsListView: UIView {
+@@ -686,11 +960,19 @@ final class GiftsListView: UIView {
                                          allSubjects: allSubjects,
                                          index: index,
                                          allSubjectsUpdates: self.profileGifts.state
@@ -41040,7 +41318,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
                                          },
                                          profileGiftsContext: self.profileGifts,
                                          updateSavedToProfile: { [weak self] reference, added in
-@@ -835,12 +1116,6 @@ final class GiftsListView: UIView {
+@@ -835,12 +1117,6 @@ final class GiftsListView: UIView {
                      }
                  }
              }
@@ -41053,7 +41331,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
          }
          
          var removeIds: [AnyHashable] = []
-@@ -865,6 +1140,9 @@ final class GiftsListView: UIView {
+@@ -865,6 +1141,9 @@ final class GiftsListView: UIView {
          for id in removeIds {
              self.starsItems.removeValue(forKey: id)
          }
@@ -41063,7 +41341,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
          
          var contentHeight = ceil(CGFloat(starsProducts.count) / CGFloat(defaultItemsInRow)) * (starsOptionSize.height + optionSpacing) - optionSpacing + topInset + 16.0
          
-@@ -1020,6 +1298,7 @@ final class GiftsListView: UIView {
+@@ -1020,6 +1299,7 @@ final class GiftsListView: UIView {
                              guard let self else {
                                  return
                              }
@@ -41071,7 +41349,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
                              self.profileGifts.updateFilter(.All)
                          },
                          animateScale: false
-@@ -1104,7 +1383,33 @@ final class GiftsListView: UIView {
+@@ -1104,7 +1384,33 @@ final class GiftsListView: UIView {
          
          fadeTransition.setAlpha(view: self.emptyResultsClippingView, alpha: emptyResultsAreVisible ? 1.0 : 0.0)
          
@@ -41106,7 +41384,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
              let footerText: ComponentView<Empty>
              if let current = self.footerText {
                  footerText = current
-@@ -1141,6 +1446,7 @@ final class GiftsListView: UIView {
+@@ -1141,6 +1447,7 @@ final class GiftsListView: UIView {
              }
          }
                          
@@ -41114,7 +41392,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
          return contentHeight
      }
          
-@@ -1156,7 +1462,7 @@ private extension StarGiftReference {
+@@ -1156,7 +1463,7 @@ private extension StarGiftReference {
      var stringValue: String {
          switch self {
          case let .message(messageId):
@@ -41124,7 +41402,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
              return "p_\(peerId.toInt64())_\(id)"
          case let .slug(slug):
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7f4439e55 100644
+index ce92654c81f09ccc1e98c624d61632b92c682590..16177db20331480662418be1572e25aae6c2c82a 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 @@ -2,6 +2,7 @@ import AsyncDisplayKit
@@ -41154,7 +41432,29 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
          
      private var currentParams: (size: CGSize, topInset: CGFloat, sideInset: CGFloat, bottomInset: CGFloat, deviceMetrics: DeviceMetrics, visibleHeight: CGFloat, isScrollingLockedAtTop: Bool, expandProgress: CGFloat, navigationHeight: CGFloat, presentationData: PresentationData)?
      
-@@ -158,7 +163,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -113,8 +118,11 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+     private let presentationDataPromise = Promise<PresentationData>()
+     
+     private var collectionsDisposable: Disposable?
++    private var peerDisposable: Disposable?
+     private var collections: [StarGiftCollection]?
+     private var reorderedCollectionIds: [Int32]?
++    private var pendingCollectionOrder: [Int32]?
++    private var collectionOrderRevision = 0
+     private var isReordering = false
+     
+     private let ready = Promise<Bool>()
+@@ -151,14 +159,15 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         self.canGift = canGift
+         self.initialGiftCollectionId = initialGiftCollectionId
+         
+-        if let value = context.currentAppConfiguration.with({ $0 }).data?["stargifts_collections_limit"] as? Double {
+-            self.collectionsMaxCount = Int(value)
++        if let value = context.currentAppConfiguration.with({ $0 }).data?["stargifts_collections_limit"] as? Double,
++           let limit = Int32(exactly: value), limit >= 0 {
++            self.collectionsMaxCount = Int(limit)
+         } else {
+             self.collectionsMaxCount = 6
          }
          
          self.backgroundNode = ASDisplayNode()
@@ -41163,7 +41463,36 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
          self.giftsListView = GiftsListView(context: context, peerId: peerId, profileGifts: profileGifts, giftsCollections: profileGiftsCollections, canSelect: false)
                  
          super.init()
-@@ -239,6 +244,39 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -196,14 +205,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+                 return
+             }
+             self.collections = state.collections
++            if self.isReordering {
++                self.reorderedCollectionIds = self.orderedCollections(state.collections).map(\.id)
++            }
+             self.updateScrolling(transition: .easeInOut(duration: 0.2))
+         })
+         
+-        if let initialGiftCollectionId {
+-            self.setCurrentCollection(collection: .collection(Int32(initialGiftCollectionId)))
++        if let initialGiftCollectionId, let id = Int32(exactly: initialGiftCollectionId), case .collection = GiftCollection(rawValue: id) {
++            self.setCurrentCollection(collection: .collection(id))
+         }
+         
+-        let _ = (context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
++        self.peerDisposable = (context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
+         |> deliverOnMainQueue).start(next: { [weak self] peer in
+             guard let self else {
+                 return
+@@ -231,6 +243,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+     
+     deinit {
+         self.collectionsDisposable?.dispose()
++        self.peerDisposable?.dispose()
+     }
+         
+     public override func didLoad() {
+@@ -239,6 +252,39 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.scrollNode.view.contentInsetAdjustmentBehavior = .never
          self.scrollNode.view.delegate = self
          self.scrollNode.view.scrollsToTop = false
@@ -41203,7 +41532,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
          
          if let tabSelectorView = self.tabSelector.view {
              self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
-@@ -247,6 +285,67 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -247,6 +293,67 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          }
      }
      
@@ -41271,7 +41600,66 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
      private func item(at point: CGPoint) -> (AnyHashable, ComponentView<Empty>)? {
          return self.giftsListView.item(at: self.giftsListView.convert(point, from: self.view))
      }
-@@ -372,14 +471,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -306,12 +413,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+     
+     public func addGiftsToCollection(id: Int32) {
+         var collectionGiftsMaxCount: Int32 = 1000
+-        if let value = self.context.currentAppConfiguration.with({ $0 }).data?["stargifts_collection_gifts_limit"] as? Double {
+-            collectionGiftsMaxCount = Int32(value)
++        if let value = self.context.currentAppConfiguration.with({ $0 }).data?["stargifts_collection_gifts_limit"] as? Double,
++           let limit = Int32(exactly: value), limit >= 0 {
++            collectionGiftsMaxCount = limit
+         }
+         var remainingCount = collectionGiftsMaxCount
+         if let currentCount = self.giftsListView.profileGifts.currentState?.count {
+-            remainingCount = max(0, collectionGiftsMaxCount - currentCount)
++            remainingCount = max(0, collectionGiftsMaxCount - max(0, currentCount))
+         }
+         let screen = AddGiftsScreen(context: self.context, peerId: self.peerId, collectionId: id, remainingCount: remainingCount, completion: { [weak self] gifts in
+             guard let self else {
+@@ -344,21 +452,29 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+         self.giftsListView.endReordering()
+     }
+     
++    private func orderedCollections(_ collections: [StarGiftCollection]) -> [StarGiftCollection] {
++        guard let order = self.reorderedCollectionIds ?? self.pendingCollectionOrder else { return collections }
++        return XGramGiftOrder.applying(order, to: collections, reference: { $0.id })
++    }
++
+     public func updateIsReordering(isReordering: Bool, animated: Bool) {
+         if self.isReordering != isReordering {
+             self.isReordering = isReordering
+-            
+-            if let collections = self.collections {
+-                if isReordering {
+-                    var collectionIds: [Int32] = []
+-                    for collection in collections {
+-                        collectionIds.append(collection.id)
+-                    }
+-                    self.reorderedCollectionIds = collectionIds
+-                } else if let reorderedCollectionIds = self.reorderedCollectionIds {
+-                    let _ = self.profileGiftsCollections.reorderCollections(order: reorderedCollectionIds).start()
+-                    Queue.mainQueue().after(1.0, {
+-                        self.reorderedCollectionIds = nil
++            let collections = self.collections ?? []
++            if isReordering {
++                self.reorderedCollectionIds = self.orderedCollections(collections).map(\.id)
++            } else if let order = self.reorderedCollectionIds {
++                self.reorderedCollectionIds = nil
++                let current = self.orderedCollections(collections).map(\.id)
++                if order != current {
++                    self.pendingCollectionOrder = order
++                    self.collectionOrderRevision &+= 1
++                    let revision = self.collectionOrderRevision
++                    let _ = (self.profileGiftsCollections.reorderCollections(order: order)
++                    |> deliverOnMainQueue).start(next: { [weak self] _ in
++                        guard let self, self.collectionOrderRevision == revision else { return }
++                        self.pendingCollectionOrder = nil
++                        self.updateScrolling(transition: .easeInOut(duration: 0.2))
+                     })
+                 }
+             }
+@@ -372,14 +488,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
      }
      
      public func scrollToTop() -> Bool {
@@ -41293,7 +41681,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
      public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
          cancelContextGestures(view: scrollView)
      }
-@@ -431,6 +534,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -431,6 +551,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          guard self.currentCollection != collection else {
              return
          }
@@ -41303,7 +41691,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
          var animateRight = false
          if case let .collection(currentId) = self.currentCollection {
              if case let .collection(nextId) = collection {
-@@ -442,7 +548,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -442,7 +565,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              animateRight = true
          }
  
@@ -41317,7 +41705,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
          
          let profileGifts: ProfileGiftsContext
          switch collection {
-@@ -456,6 +568,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -456,6 +585,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          }
  
          self.giftsListView = GiftsListView(context: self.context, peerId: self.peerId, profileGifts: profileGifts, giftsCollections: self.profileGiftsCollections, canSelect: false)
@@ -41326,7 +41714,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
          self.giftsListView.pageColor = self.pageColor
          self.giftsListView.tintsColors = self.followsLookSwitch
          self.giftsListView.baseTheme = self.baseTheme
-@@ -601,7 +715,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -601,7 +732,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.parentController?.presentInGlobalOverlay(contextController)
      }
      
@@ -41335,7 +41723,29 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
          if let params = self.currentParams {
              let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
                  
-@@ -753,7 +867,25 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -624,20 +755,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+                     title: params.presentationData.strings.PeerInfo_Gifts_Collections_All
+                 ))
+                                 
+-                var effectiveCollections: [StarGiftCollection] = collections
+-                if let reorderedCollectionIds = self.reorderedCollectionIds {
+-                    var collectionMap: [Int32: StarGiftCollection] = [:]
+-                    for collection in collections {
+-                        collectionMap[collection.id] = collection
+-                    }
+-                    var reorderedCollections: [StarGiftCollection] = []
+-                    for id in reorderedCollectionIds {
+-                        if let collection = collectionMap[id] {
+-                            reorderedCollections.append(collection)
+-                        }
+-                    }
+-                    effectiveCollections = reorderedCollections
+-                }
++                let effectiveCollections = self.orderedCollections(collections)
+                 
+                 for collection in effectiveCollections {
+                     if !canEditCollections && collection.count == 0 {
+@@ -753,7 +871,25 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  })
              }
              
@@ -41361,7 +41771,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
              
              var bottomScrollInset: CGFloat = 0.0
              let size = params.size
-@@ -770,7 +902,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -770,7 +906,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              if !self.canGift || self.resultsAreEmpty {
                  panelVisibility = 0.0
              }
@@ -41371,7 +41781,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
              
              if let current = self.panelContentContainer {
                  panelContentContainer = current
-@@ -780,6 +913,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -780,6 +917,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  self.panelContentContainer = panelContentContainer
              }
              
@@ -41379,7 +41789,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
              let panelTransition: ComponentTransition = .immediate
              if let current = self.panelEdgeEffectView {
                  panelEdgeEffectView = current
-@@ -947,26 +1081,44 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -947,26 +1085,44 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              
              ComponentTransition.spring(duration: 0.4).setSublayerTransform(view: panelContentContainer, transform: CATransform3DMakeTranslation(0.0, bottomPanelHeight * (1.0 - panelVisibility), 0.0))
              
@@ -41435,7 +41845,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
      @objc private func buttonPressed() {
          if self.peerId == self.context.account.peerId || self.canManage {
              if case let .collection(id) = self.currentCollection {
-@@ -1211,6 +1363,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1211,6 +1367,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              }
          }
          
@@ -41453,7 +41863,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
          if case let .unique(gift) = gift.gift {
              let link = "https://t.me/nft/\(gift.slug)"
              
-@@ -1307,16 +1470,22 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1307,16 +1474,22 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              })))
          }
          
@@ -41484,7 +41894,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
                          var animationFile: TelegramMediaFile?
                          switch gift.gift {
                          case let .generic(gift):
-@@ -1329,14 +1498,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1329,14 +1502,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                                  }
                              }
                          }
@@ -41501,7 +41911,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
                          if let animationFile {
                              let resultController = UndoOverlayController(
                                  presentationData: presentationData,
-@@ -1348,10 +1517,12 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1348,10 +1521,12 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                              )
                              self.parentController?.present(resultController, in: .window(.root))
                          }
@@ -41516,7 +41926,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7
              if case let .unique(uniqueGift) = gift.gift {
                  items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Context_Transfer, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Peer Info/TransferIcon"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, f in
                      c?.dismiss(completion: { [weak self] in
-@@ -1526,13 +1697,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1526,13 +1701,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          
          let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
          
