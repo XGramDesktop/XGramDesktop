@@ -9880,6 +9880,44 @@ index 0000000000000000000000000000000000000000..d42773abd692e97dcb6ba4f4886b2462
 +        self.assertIn("work.set(xgramArchiveOperation(context, conversion)", viewer)
 +        self.assertIn("[weak work]", viewer)
 +        self.assertIn("checked.startStandalone(next: present)", opening)
+diff --git a/build-system/xgram/test_archive_transfer_errors.py b/build-system/xgram/test_archive_transfer_errors.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb263777bcb37cfd9dc41c0a2d06b7bcd2b2729b
+--- /dev/null
++++ b/build-system/xgram/test_archive_transfer_errors.py
+@@ -0,0 +1,32 @@
++from pathlib import Path
++import unittest
++
++
++SETTINGS = Path(__file__).resolve().parents[2] / "submodules/TelegramCore/Sources/Settings"
++CORE = (SETTINGS / "XGramMessageArchive.swift").read_text(encoding="utf-8")
++TRANSFER = (SETTINGS / "XGramArchiveAttachmentDownload.swift").read_text(encoding="utf-8")
++
++
++class AttachmentWriteErrors(unittest.TestCase):
++    def test_failed_upgrade_keeps_thumbnail_and_reports_even_when_rows_unchanged(self):
++        capture = CORE.split("func storeXGramArchiveEntries(", 1)[1].split("private func xgramArchiveCanComplete(", 1)[0]
++        failure = capture.split("try file.finish()", 1)[1]
++        self.assertLess(failure.index("attachmentFailure = error"), failure.index("if let replaceIndex"))
++        retry = failure.split("if entries == previous && !created", 1)[1].split("return downloads", 1)[0]
++        self.assertIn("xgramArchiveWriteFailed(attachmentFailure, transaction: transaction)", retry)
++
++    def test_stream_errors_are_distinct_from_cancellation_or_transport_errors(self):
++        fetch = TRANSFER.split("private func fetch(", 1)[1]
++        self.assertIn("Signal<XGramArchiveBlob?, NoError>", fetch)
++        local, network = fetch.split("guard !XGramBackgroundRequests.paused()", 1)
++        self.assertIn("subscriber.putNext(nil)", local.split("try file.finish()", 1)[1])
++        self.assertNotIn("subscriber.putNext(nil)", local.split("try file.write(", 1)[0])
++        self.assertIn("catch is XGramArchiveAttachmentBuffer.BufferError", network)
++        self.assertNotIn("subscriber.putNext(nil)", network.split("error: { _ in", 1)[1])
++        self.assertIn("subscriber.putNext(nil)", network.split("try buffer.consume(result)", 1)[1])
++
++    def test_archived_row_must_still_accept_the_transfer(self):
++        self.assertIn("xgramArchiveTransferWriteFailed(job.download", TRANSFER)
++        validation = CORE.split("func xgramArchiveTransferWriteFailed(", 1)[1].split("func xgramArchiveBeginTransfer", 1)[0]
++        self.assertLess(validation.index("XGramArchivePart.containing("), validation.index("xgramArchiveWriteFailed("))
++        self.assertLess(validation.index("xgramArchiveCanComplete("), validation.index("xgramArchiveWriteFailed("))
 diff --git a/build-system/xgram/test_bot_deletion.py b/build-system/xgram/test_bot_deletion.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..169bf478416fbf89b85ef1f4a5b04abd4c61fe5a
@@ -27139,10 +27177,10 @@ index 5d933383fcc00786e733ad88cf6af28c58b4bb24..347ca818f479003b68d16916f4f8fea8
                              return .done(true)
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramArchiveAttachmentDownload.swift b/submodules/TelegramCore/Sources/Settings/XGramArchiveAttachmentDownload.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..2c9cb8b7bfc7fa94462c49aa8310d9ceb47c4b6a
+index 0000000000000000000000000000000000000000..7ecbae50b31de9360880526e86ec1aa2fd2323af
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramArchiveAttachmentDownload.swift
-@@ -0,0 +1,295 @@
+@@ -0,0 +1,305 @@
 +import Foundation
 +import Postbox
 +import RangeSet
@@ -27160,7 +27198,7 @@ index 0000000000000000000000000000000000000000..2c9cb8b7bfc7fa94462c49aa8310d9ce
 +
 +/// Cloud fetches can report size either before their parts or after them, and parts can arrive out of order.
 +struct XGramArchiveAttachmentBuffer {
-+    private enum BufferError: Error {
++    fileprivate enum BufferError: Error {
 +        case invalidResult
 +    }
 +
@@ -27318,13 +27356,17 @@ index 0000000000000000000000000000000000000000..2c9cb8b7bfc7fa94462c49aa8310d9ce
 +                xgramArchiveBeginTransfer(job.download, transaction: transaction)
 +            }
 +            |> deliverOn(self.queue)
-+            |> mapToSignal { [weak disposable] file -> Signal<XGramArchiveBlob, NoError> in
++            |> mapToSignal { [weak disposable] file -> Signal<XGramArchiveBlob?, NoError> in
 +                guard let file, let disposable, self.active[archiveId]?.disposable === disposable else { return .complete() }
 +                return self.fetch(job, file: file)
 +            }
 +            |> mapToSignal { file in
 +                job.postbox.transaction { transaction in
-+                    storeXGramArchiveDownloadedAttachment(job.download, file: file, transaction: transaction)
++                    if let file {
++                        storeXGramArchiveDownloadedAttachment(job.download, file: file, transaction: transaction)
++                    } else {
++                        xgramArchiveTransferWriteFailed(job.download, transaction: transaction)
++                    }
 +                }
 +            }
 +            |> deliverOn(self.queue)
@@ -27338,7 +27380,9 @@ index 0000000000000000000000000000000000000000..2c9cb8b7bfc7fa94462c49aa8310d9ce
 +        }
 +    }
 +
-+    private func fetch(_ job: Job, file: XGramArchiveBlob) -> Signal<XGramArchiveBlob, NoError> {
++    // A nil event denotes a storage failure. Cancellation, missing resources
++    // and network failures complete without sending any event.
++    private func fetch(_ job: Job, file: XGramArchiveBlob) -> Signal<XGramArchiveBlob?, NoError> {
 +        let mediaBox = job.postbox.mediaBox
 +        let download = job.download
 +        let resource = download.reference.resource
@@ -27377,6 +27421,7 @@ index 0000000000000000000000000000000000000000..2c9cb8b7bfc7fa94462c49aa8310d9ce
 +                        try file.finish()
 +                        subscriber.putNext(file)
 +                    } catch {
++                        subscriber.putNext(nil)
 +                        subscriber.putCompletion()
 +                        return
 +                    }
@@ -27425,7 +27470,10 @@ index 0000000000000000000000000000000000000000..2c9cb8b7bfc7fa94462c49aa8310d9ce
 +                    } else {
 +                        idle.start()
 +                    }
++                } catch is XGramArchiveAttachmentBuffer.BufferError {
++                    subscriber.putCompletion()
 +                } catch {
++                    subscriber.putNext(nil)
 +                    subscriber.putCompletion()
 +                }
 +            }, error: { _ in
@@ -28949,10 +28997,10 @@ index 0000000000000000000000000000000000000000..bca4db9113d78fa168cfc820b7100af7
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..df5d6051e547b5fa578777042acf5aa03026c7d0
+index 0000000000000000000000000000000000000000..ece37adaa85da9f5a336e52fcc686540562720a5
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
-@@ -0,0 +1,1200 @@
+@@ -0,0 +1,1212 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -29688,11 +29736,11 @@ index 0000000000000000000000000000000000000000..df5d6051e547b5fa578777042acf5aa0
 +                message.attachment?.blobId = file.fileId
 +                files.append(file)
 +            } catch {
++                attachmentFailure = error
 +                if let replaceIndex, entries[replaceIndex].attachment != nil {
 +                    if let download = capture.download { transfer(download, to: message.id) }
 +                    continue
 +                }
-+                attachmentFailure = error
 +                message.attachment = message.attachment?.withByteCount(0)
 +            }
 +        }
@@ -29708,7 +29756,10 @@ index 0000000000000000000000000000000000000000..df5d6051e547b5fa578777042acf5aa0
 +        if let download = capture.download { transfer(download, to: message.id) }
 +    }
 +    // A streaming retry may only add a reader, leaving the row unchanged.
-+    if entries == previous && !created { return downloads }
++    if entries == previous && !created {
++        if let attachmentFailure { xgramArchiveWriteFailed(attachmentFailure, transaction: transaction) }
++        return downloads
++    }
 +    guard entries != previous, let commit = prepareXGramArchiveWrite(entries, part: part, files: files, directory: directory) else {
 +        if created {
 +            let _ = SecItemDelete(xgramArchiveKeychainQuery(keyId) as CFDictionary)
@@ -29737,6 +29788,15 @@ index 0000000000000000000000000000000000000000..df5d6051e547b5fa578777042acf5aa0
 +        return entry.kind == .deleted ? settings.archiveDeleted : settings.archiveEdits
 +    }
 +    return entry.kind == .deleted && settings.archiveDeleted && settings.downloadAttachments
++}
++
++func xgramArchiveTransferWriteFailed(_ download: XGramArchiveAttachmentDownload, transaction: Transaction) {
++    // A clear, a successful replacement or a settings change can win the race
++    // with an I/O failure. Do not post a stale warning in those cases.
++    let settings = activeXGramMessageArchiveSettings(transaction: transaction)
++    guard let part = XGramArchivePart.containing(download.archiveId, transaction: transaction),
++          part.rows.entries.contains(where: { xgramArchiveCanComplete(download, entry: $0, settings: settings) }) else { return }
++    xgramArchiveWriteFailed(XGramArchiveIssue.write, transaction: transaction)
 +}
 +
 +func xgramArchiveBeginTransfer(_ download: XGramArchiveAttachmentDownload, transaction: Transaction) -> XGramArchiveBlob? {
