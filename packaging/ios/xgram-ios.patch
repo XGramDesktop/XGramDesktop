@@ -11109,10 +11109,10 @@ index 0000000000000000000000000000000000000000..63f5477451ebd240f3861281f1ac796c
 +        self.assertIn("maxMessageLength", content)
 diff --git a/build-system/xgram/test_lab_b07.py b/build-system/xgram/test_lab_b07.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8b95fafa61cac344207f49afcdf1991daa87ff0a
+index 0000000000000000000000000000000000000000..bbcb8335a1119ab93e90292ba93c9f6930c0f332
 --- /dev/null
 +++ b/build-system/xgram/test_lab_b07.py
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,69 @@
 +from pathlib import Path
 +import unittest
 +import tempfile
@@ -11123,6 +11123,14 @@ index 0000000000000000000000000000000000000000..8b95fafa61cac344207f49afcdf1991d
 +
 +
 +class Wiring(unittest.TestCase):
++    def test_jump_to_message_filters_unrelated_history(self):
++        source = (ROOT / "submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift").read_text(encoding="utf-8")
++        self.assertNotIn("if subject == nil, let peerId = location.peerId", source)
++        self.assertIn("case let .message(_, highlight, _, _, _)?", source)
++        self.assertIn("highlight?.xgramArchiveIndex", source)
++        self.assertIn("message.index != archiveFocus", source)
++        self.assertIn("source.index == archiveFocus ||", source)
++
 +    def test_b07_entry_points(self):
 +        content = (ROOT / "submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift").read_text(encoding='utf-8')
 +        self.assertIn("XGramHistoryRules", content)
@@ -46011,7 +46019,7 @@ index 594020846426cc870a3713947cd68fd6683aeb99..38725cd414e82eb6712cfae23b6469b1
                              }
                          }
 diff --git a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
-index 0a9ca111af541870b692e80e748ce96e517340a0..b1a30b18397164d405b652348e324f23cdc15228 100644
+index 0a9ca111af541870b692e80e748ce96e517340a0..9cdec161c09be8142c332ec73e101820ce128456 100644
 --- a/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 +++ b/submodules/TelegramUI/Sources/ChatHistoryEntriesForView.swift
 @@ -6,6 +6,7 @@ import TemporaryCachedPeerDataManager
@@ -46035,12 +46043,23 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..b1a30b18397164d405b652348e324f23
  ) -> ([ChatHistoryEntry], ChatHistoryEntriesForViewState) {
      var currentState = currentState
      
-@@ -168,6 +173,12 @@ func chatHistoryEntriesForView(
+@@ -168,6 +173,23 @@ func chatHistoryEntriesForView(
          }
      }
      
++    // Message navigation keeps its subject for the lifetime of the screen.
++    // Only the exact row requested from the archive may bypass filtering.
++    let archiveFocus: MessageIndex?
++    let isHistory: Bool
++    if case let .message(_, highlight, _, _, _)? = subject {
++        archiveFocus = highlight?.xgramArchiveIndex
++        isHistory = true
++    } else {
++        archiveFocus = nil
++        isHistory = subject == nil
++    }
 +    let rules: XGramHistoryRules?
-+    if subject == nil, let peerId = location.peerId, peerId.namespace != Namespaces.Peer.SecretChat, peerId != context.account.peerId {
++    if isHistory, let peerId = location.peerId, peerId.namespace != Namespaces.Peer.SecretChat, peerId != context.account.peerId {
 +        rules = XGramHistoryRules.forHistory(account: context.account.id, peer: peerId)
 +    } else {
 +        rules = nil
@@ -46048,18 +46067,18 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..b1a30b18397164d405b652348e324f23
      var count = 0
      loop: for entry in view.entries {
          var message = entry.message.withAppliedEphemeralReplacementMessage()
-@@ -181,6 +192,10 @@ func chatHistoryEntriesForView(
+@@ -181,6 +203,10 @@ func chatHistoryEntriesForView(
          if pendingRemovedMessages.contains(message.id) {
              continue
          }
-+        if !message.media.contains(where: { $0 is TelegramMediaAction }),
++        if message.index != archiveFocus, !message.media.contains(where: { $0 is TelegramMediaAction }),
 +           rules?.hides(id: message.id, incoming: message.flags.contains(.Incoming), text: message.text, author: message.author?.id, blocked: blockedAuthors) == true {
 +            continue
 +        }
          
          if case let .replyThread(replyThreadMessage) = location, replyThreadMessage.isForumPost {
              if isUndisplayedForumTopicRoot(message, location: location, additionalData: view.additionalData) {
-@@ -741,7 +756,7 @@ func chatHistoryEntriesForView(
+@@ -741,7 +767,7 @@ func chatHistoryEntriesForView(
              }
          }
          
@@ -46068,7 +46087,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..b1a30b18397164d405b652348e324f23
              assert(entries.sorted() == entries)
              for message in dynamicAdMessages {
                  entries.append(.MessageEntry(message, presentationData, false, nil, .none, ChatMessageEntryAttributes(rank: nil, isContact: false, contentTypeHint: .generic, updatingMedia: nil, isPlaying: false, isCentered: false, authorStoryStats: nil, displayContinueThreadFooter: false, pinToTop: false)))
-@@ -749,7 +764,7 @@ func chatHistoryEntriesForView(
+@@ -749,7 +775,7 @@ func chatHistoryEntriesForView(
              entries.sort()
          }
  
@@ -46077,7 +46096,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..b1a30b18397164d405b652348e324f23
              if !entries.isEmpty, case let .MessageEntry(lastMessage, _, _, _, _, _) = entries[entries.count - 1], let message = adMessage {
                  var nextAdMessageId: Int32 = 10000
                  let updatedMessage = Message(
-@@ -925,6 +940,74 @@ func chatHistoryEntriesForView(
+@@ -925,6 +951,74 @@ func chatHistoryEntriesForView(
          return ([], currentState)
      }
      
@@ -46102,7 +46121,7 @@ index 0a9ca111af541870b692e80e748ce96e517340a0..b1a30b18397164d405b652348e324f23
 +                  ignoreMessagesInTimestampRange?.contains(source.index.timestamp) != true,
 +                  !earlierIsLimited || view.entries.first.map({ source.index >= $0.message.index }) == true,
 +                  !laterIsLimited || view.entries.last.map({ source.index <= $0.message.index }) == true,
-+                  rules?.hides(id: source.index.id, incoming: source.wasIncoming, text: archived.text, author: source.authorId, blocked: blockedAuthors) != true else { continue }
++                  source.index == archiveFocus || rules?.hides(id: source.index.id, incoming: source.wasIncoming, text: archived.text, author: source.authorId, blocked: blockedAuthors) != true else { continue }
 +            if liveIds.contains(source.index.id) {
 +                if archived.isViewOnce, (archived.attachment?.byteCount ?? 0) > 0 {
 +                    expiredCopies[source.index.id] = archived
