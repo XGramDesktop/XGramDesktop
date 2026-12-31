@@ -7160,10 +7160,10 @@ index 0000000000000000000000000000000000000000..14face5b20bf0bad0bb5319a8de04cb3
 +}
 diff --git a/build-system/xgram/GiftIndexChecks.swift b/build-system/xgram/GiftIndexChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b34decf7985377397963b92e03efbddecfa3f3aa
+index 0000000000000000000000000000000000000000..e83079aee62a075217b61c50fedeabe2c29cde41
 --- /dev/null
 +++ b/build-system/xgram/GiftIndexChecks.swift
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,209 @@
 +import Foundation
 +#if os(macOS)
 +import Darwin
@@ -7226,6 +7226,38 @@ index 0000000000000000000000000000000000000000..b34decf7985377397963b92e03efbdde
 +
 +    #if XGRAM_CANDIDATE
 +    static func checkEditing() {
++        let interrupted = XGramGiftFilterIndex()
++        var calls = 0
++        let stopped = interrupted.update(count: 5000, appendedCount: nil, filter: XGramGiftFilter(), isCurrent: { calls < 300 }) { i in
++            calls += 1
++            return XGramGiftFacets(collection: "Old", model: "Old \(i)", backdrop: nil)
++        }
++        precondition(!stopped && calls == 512)
++        let pageA = ["M 10", "M 6", "M 2", "M 9"]
++        let pageB = ["M 1", "M 6", "M 5", "M 11"]
++        let pages = pageA + pageB
++        for count in [pageA.count, pages.count] {
++            interrupted.update(count: count, appendedCount: 4, filter: XGramGiftFilter()) { i in
++                XGramGiftFacets(collection: "Current", model: pages[i], backdrop: nil)
++            }
++        }
++        precondition(interrupted.options[.collection] == ["Current"])
++        precondition(interrupted.options[.model] == Set(pages).sorted { $0.localizedStandardCompare($1) == .orderedAscending })
++        let sparse: [Int?] = [1, nil, 2, 3, nil, 4]
++        let requested = [3, 10, 3, 2, 1]
++        precondition(XGramGiftOrder.applying(requested, to: sparse, reference: { $0 }) == [3, nil, 2, 1, nil, 4])
++        precondition(XGramGiftOrder.applying([3, 1], to: [1, 1, 2, 3], reference: { $0 }) == [3, 1, 1, 2])
++        precondition(XGramGiftOrder.moving(1, to: 4, in: [1, 2, 3, 4], pinned: [1, 2]) == [2, 1, 3, 4])
++        precondition(XGramGiftOrder.moving(1, to: 4, in: [1, 2, 3, 4], pinned: nil) == [2, 3, 4, 1])
++        precondition(XGramGiftOrder.moving(1, to: 4, in: [1, 2, 3], pinned: nil) == nil)
++        precondition(XGramGiftOrder.pinning(4, in: [1, 2, 3, 4], pinned: []) == [4, 1, 2, 3])
++        precondition(XGramGiftOrder.pinning(1, in: [1, 2, 3], pinned: [2, 3]) == [2, 3, 1])
++        precondition(XGramGiftOrder.pinning(4, in: [2, 3], pinned: []) == nil)
++        precondition(XGramGiftOrder.pinLimit(-2) == 6 && XGramGiftOrder.pinLimit(.infinity) == 6)
++        precondition(XGramGiftOrder.pinLimit(0) == 0 && XGramGiftOrder.pinLimit(8) == 8)
++        let many = Array(0 ..< 20_000)
++        let reversed = Array(many.reversed())
++        precondition(XGramGiftOrder.applying(reversed, to: many, reference: { $0 }) == reversed)
 +        let gifts = [
 +            XGramGiftFacets(collection: "A", model: "Blue", backdrop: "Sky", symbol: "Night"),
 +            XGramGiftFacets(collection: "A", model: "Red", backdrop: "Sky", symbol: "Day"),
@@ -10640,6 +10672,53 @@ index 0000000000000000000000000000000000000000..bef3b56fbcb05da80b2289aba4297bb2
 +            binary = Path(work) / "query"
 +            subprocess.run(["swiftc", "-swift-version", "5", probe, "-o", binary], check=True, timeout=100)
 +            subprocess.run([binary], check=True, timeout=15)
+diff --git a/build-system/xgram/test_gift_reorder_resources.py b/build-system/xgram/test_gift_reorder_resources.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ea4f1497d5338d7315430c8767f83cf2b89722c
+--- /dev/null
++++ b/build-system/xgram/test_gift_reorder_resources.py
+@@ -0,0 +1,41 @@
++"""Static wiring checks. The matching executable assertions live in GiftIndexChecks.swift."""
++from pathlib import Path
++import unittest
++
++
++SOURCES = Path(__file__).resolve().parents[2] / "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources"
++GRID = (SOURCES / "GiftsListView.swift").read_text(encoding="utf-8")
++MODEL = (SOURCES / "XGramGiftFilter.swift").read_text(encoding="utf-8")
++
++
++class GiftOrderTests(unittest.TestCase):
++    def test_new_names_are_sorted_by_page_and_stale_indexing_can_stop(self):
++        column = MODEL.split("private struct Column", 1)[1].split("private struct Selection", 1)[0]
++        self.assertNotIn("self.ordered.insert(", column)
++        self.assertIn("self.names.dropFirst(", column)
++        self.assertIn("result.append(contentsOf: names[cursor", column)
++        self.assertIn("isCurrent: { requests.current(token) }", GRID)
++        self.assertIn("let extending = self.valid &&", MODEL)
++        self.assertGreaterEqual(MODEL.count("!isCurrent()"), 2)
++
++    def test_map_original_reference_slots_once_instead_of_rescanning(self):
++        order = GRID.split("var stateItems:", 1)[1].split("self.starsProducts = stateItems", 1)[0]
++        self.assertNotIn("stateItems.firstIndex", order)
++        self.assertIn("XGramGiftOrder.applying(", order)
++        self.assertIn("positions.removeValue(forKey:", MODEL)
++        self.assertNotIn("Dictionary(uniqueKeysWithValues:", MODEL)
++
++    def test_moves_and_first_pin_use_current_references(self):
++        self.assertNotIn("maxPinnedIndex + 1", GRID)
++        self.assertNotIn("ids.insert(reference, at: toIndex", GRID)
++        self.assertIn("XGramGiftOrder.moving(", GRID)
++        self.assertIn("XGramGiftOrder.pinning(", GRID)
++        self.assertIn("XGramGiftOrder.pinLimit(", GRID)
++        self.assertNotIn("starsProducts.prefix(self.maxPinnedCount)", GRID)
++
++    def test_previous_edit_cannot_clear_a_new_drag(self):
++        session = GRID.split("func updateIsReordering(", 1)[1].split("func setReorderingItem", 1)[0]
++        self.assertIn("self.reorderRevision &+= 1", session)
++        self.assertIn("[weak self]", session)
++        self.assertIn("self.reorderRevision == revision", session)
++        self.assertNotIn("reorderedPinnedReferencesPromise", GRID)
 diff --git a/build-system/xgram/test_gift_scroll.py b/build-system/xgram/test_gift_scroll.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..5b052d2c00e225b5fc68a4f65061555faf8c625d
@@ -38803,7 +38882,7 @@ index 0000000000000000000000000000000000000000..b2f68b56d619ddec9032420c5677a0fd
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f429905d1bbc7c 100644
+index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44cd92e2313 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 @@ -28,6 +28,32 @@ import ButtonComponent
@@ -39021,7 +39100,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
 +            // A skipped replacement invalidates the append hint. Only a new
 +            // filter on the very same snapshot may reuse the full facet cache.
 +            let appended = processedVersion == version ? 0 : (processedVersion + 1 == version ? state.xgramAppendedCount : nil)
-+            index.update(count: gifts.count, appendedCount: appended, filter: filter, facetAt: { gifts[$0].xgramFacets })
++            guard index.update(count: gifts.count, appendedCount: appended, filter: filter, isCurrent: { requests.current(token) }, facetAt: { gifts[$0].xgramFacets }) else { return nil }
 +            processedVersion = version
 +            guard requests.current(token) else { return nil }
 +            let products = filter.isEmpty ? gifts : index.matches.map { gifts[$0] }
@@ -39169,16 +39248,42 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
      }
      
      private(set) var pinnedReferences: [StarGiftReference] = []
-@@ -144,7 +417,7 @@ final class GiftsListView: UIView {
+@@ -123,15 +396,9 @@ final class GiftsListView: UIView {
+     }
+     private var reorderedReferencesPromise = ValuePromise<[StarGiftReference]?>(nil)
+     
+-    private var reorderedPinnedReferences: Set<StarGiftReference>? {
+-        didSet {
+-            self.reorderedPinnedReferencesPromise.set(self.reorderedPinnedReferences)
+-        }
+-    }
+-    private var reorderedPinnedReferencesPromise = ValuePromise<Set<StarGiftReference>?>(nil)
+-    
+-    private var reorderRecognizer: ReorderGestureRecognizer?
+-    
++    private var reorderedPinnedReferences = Set<StarGiftReference>()
++    private var reorderRevision = 0
++
+     let maxPinnedCount: Int
+     
+     var contextAction: ((ProfileGiftsContext.State.StarGift, UIView, ContextGesture) -> Void)?
+@@ -144,72 +411,99 @@ final class GiftsListView: UIView {
          self.giftsCollections = giftsCollections
          self.canSelect = canSelect
          self.ignoreCollection = ignoreCollection
 -        self.remainingSelectionCount = remainingSelectionCount
 +        self.remainingSelectionCount = canSelect ? Int(remainingSelectionCount) : .max
                  
-         if let value = context.currentAppConfiguration.with({ $0 }).data?["stargifts_pinned_to_top_limit"] as? Double {
-             self.maxPinnedCount = Int(value)
-@@ -156,13 +429,48 @@ final class GiftsListView: UIView {
+-        if let value = context.currentAppConfiguration.with({ $0 }).data?["stargifts_pinned_to_top_limit"] as? Double {
+-            self.maxPinnedCount = Int(value)
+-        } else {
+-            self.maxPinnedCount = 6
+-        }
+-        
++        let pinLimit = context.currentAppConfiguration.with({ $0 }).data?["stargifts_pinned_to_top_limit"] as? Double
++        self.maxPinnedCount = XGramGiftOrder.pinLimit(pinLimit)
++
+         super.init(frame: .zero)
                                          
          self.dataDisposable = combineLatest(
              queue: Queue.mainQueue(),
@@ -39231,9 +39336,42 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
              let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
              self.statusPromise.set(.single(PeerInfoStatusData(text: presentationData.strings.SharedMedia_GiftCount(state.count ?? 0), isActivity: true, key: .gifts)))
              
-@@ -197,19 +505,30 @@ final class GiftsListView: UIView {
+             if self.isReordering {
+                 var stateItems: [ProfileGiftsContext.State.StarGift] = state.gifts
+                 if let reorderedReferences {
+-                    var fixedStateItems: [ProfileGiftsContext.State.StarGift] = []
+-                    
+-                    var seenIds = Set<StarGiftReference>()
+-                    for reference in reorderedReferences {
+-                        if let index = stateItems.firstIndex(where: { $0.reference == reference }) {
+-                            seenIds.insert(reference)
+-                            var item = stateItems[index]
+-                            if self.reorderedPinnedReferences?.contains(reference) == true, !item.pinnedToTop {
+-                                item = item.withPinnedToTop(true)
+-                            }
+-                            fixedStateItems.append(item)
+-                        }
+-                    }
+-                    
+-                    for item in stateItems {
+-                        if let reference = item.reference, !seenIds.contains(reference) {
+-                            var item = item
+-                            if self.reorderedPinnedReferences?.contains(reference) == true, !item.pinnedToTop {
+-                                item = item.withPinnedToTop(true)
++                    stateItems = XGramGiftOrder.applying(reorderedReferences, to: stateItems, reference: { $0.reference })
++                    if !self.reorderedPinnedReferences.isEmpty {
++                        for i in stateItems.indices where !stateItems[i].pinnedToTop {
++                            if let id = stateItems[i].reference, self.reorderedPinnedReferences.contains(id) {
++                                stateItems[i] = stateItems[i].withPinnedToTop(true)
+                             }
+-                            fixedStateItems.append(item)
+                         }
+                     }
+-                    stateItems = fixedStateItems
+                 }
                  self.starsProducts = stateItems
-                 self.pinnedReferences = Array(stateItems.filter { $0.pinnedToTop }.compactMap { $0.reference })
+-                self.pinnedReferences = Array(stateItems.filter { $0.pinnedToTop }.compactMap { $0.reference })
++                self.pinnedReferences = stateItems.compactMap { $0.pinnedToTop ? $0.reference : nil }
              } else {
 -                self.starsProducts = state.filteredGifts
 -                self.pinnedReferences = Array(state.gifts.filter { $0.pinnedToTop }.compactMap { $0.reference })
@@ -39267,7 +39405,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
              
              if !self.deletedReferences.isEmpty {
                  self.deletedReferences = self.deletedReferences.filter { reference in
-@@ -217,14 +536,19 @@ final class GiftsListView: UIView {
+@@ -217,14 +511,19 @@ final class GiftsListView: UIView {
                  }
              }
              
@@ -39289,19 +39427,108 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
          
          let reorderRecognizer = ReorderGestureRecognizer(
              shouldBegin: { [weak self] point in
-@@ -335,6 +659,9 @@ final class GiftsListView: UIView {
+@@ -335,6 +634,12 @@ final class GiftsListView: UIView {
      func updateIsReordering(isReordering: Bool, animated: Bool) {
          if self.isReordering != isReordering {
              self.isReordering = isReordering
++            self.reorderRevision &+= 1
 +            if isReordering {
++                self.reorderedPinnedReferences.removeAll()
++                self.reorderedReferences = nil
 +                self.setGiftFilter(XGramGiftFilter())
 +            }
              
              self.reorderRecognizer?.isEnabled = isReordering
              
-@@ -451,7 +778,12 @@ final class GiftsListView: UIView {
+@@ -348,21 +653,18 @@ final class GiftsListView: UIView {
+                     }
+                     let _ = self.giftsCollections?.reorderGifts(id: collectionId, gifts: orderedReferences).start()
+                 } else {
+-                    var pinnedReferences: [StarGiftReference] = []
+-                    for gift in starsProducts.prefix(self.maxPinnedCount) {
+-                        if gift.pinnedToTop, let reference = gift.reference {
+-                            pinnedReferences.append(reference)
+-                        }
+-                    }
+-                    self.profileGifts.updatePinnedToTopStarGifts(references: pinnedReferences)
++                    let pins = Array(self.pinnedReferences.prefix(self.maxPinnedCount))
++                    self.profileGifts.updatePinnedToTopStarGifts(references: pins)
+                 }
+-                
+-                Queue.mainQueue().after(1.0) {
++
++                let revision = self.reorderRevision
++                Queue.mainQueue().after(1.0) { [weak self] in
++                    guard let self, self.reorderRevision == revision, !self.isReordering else { return }
++                    self.reorderedPinnedReferences.removeAll()
+                     self.reorderedReferences = nil
+-                    self.reorderedPinnedReferences = nil
+                 }
+             }
+-            
++
+             self.updateScrolling(transition: animated ? .spring(duration: 0.4) : .immediate)
+         }
      }
-                     
+@@ -399,8 +701,8 @@ final class GiftsListView: UIView {
+                         continue
+                     }
+                     if let view = visibleItem.1.view, view.frame.contains(targetPosition), let reorderItemReference = self.starsItems[id]?.0 {
+-                        if let targetIndex = starsProducts.firstIndex(where: { $0.reference == visibleItem.0 }) {
+-                            self.reorderIfPossible(reference: reorderItemReference, toIndex: targetIndex)
++                        if let target = visibleItem.0, target != reorderItemReference {
++                            self.reorderIfPossible(reference: reorderItemReference, to: target, items: starsProducts)
+                         }
+                         break
+                     }
+@@ -413,45 +715,21 @@ final class GiftsListView: UIView {
+         return self.profileGifts.collectionId != nil
+     }
+     
+-    private func reorderIfPossible(reference: StarGiftReference, toIndex: Int) {
+-        if let items = self.starsProducts {
+-            var toIndex = toIndex
+-            
+-            let maxPinnedIndex: Int?
+-            if self.isCollection {
+-                maxPinnedIndex = items.count - 1
+-            } else {
+-                maxPinnedIndex = items.lastIndex(where: { $0.pinnedToTop })
+-            }
+-            if let maxPinnedIndex {
+-                toIndex = min(toIndex, maxPinnedIndex)
+-            } else {
+-                return
+-            }
+-            
+-            var ids = items.compactMap { item -> StarGiftReference? in
+-                return item.reference
+-            }
+-            
+-            if let fromIndex = ids.firstIndex(of: reference) {
+-                if fromIndex < toIndex {
+-                    ids.insert(reference, at: toIndex + 1)
+-                    ids.remove(at: fromIndex)
+-                } else if fromIndex > toIndex {
+-                    ids.remove(at: fromIndex)
+-                    ids.insert(reference, at: toIndex)
+-                }
+-            }
+-            if self.reorderedReferences != ids {
+-                self.reorderedReferences = ids
+-                
+-                HapticFeedback().tap()
+-            }
+-        }
++    private func reorderIfPossible(reference: StarGiftReference, to target: StarGiftReference, items: [ProfileGiftsContext.State.StarGift]) {
++        let pins: Set<StarGiftReference>? = self.isCollection ? nil : Set(self.pinnedReferences)
++        guard let ids = XGramGiftOrder.moving(reference, to: target, in: items.compactMap(\.reference), pinned: pins),
++              self.reorderedReferences != ids else { return }
++        self.reorderedReferences = ids
++        HapticFeedback().tap()
+     }
+-                    
++
      func loadMore() {
 -        self.profileGifts.loadMore()
 +        guard !self.giftOptionsFailed else { return }
@@ -39313,7 +39540,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
      }
      
      private func playDustEffect(itemView: UIView) {
-@@ -501,6 +833,11 @@ final class GiftsListView: UIView {
+@@ -501,6 +779,11 @@ final class GiftsListView: UIView {
          return super.point(inside: point, with: event)
      }
          
@@ -39325,7 +39552,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
      func updateScrolling(interactive: Bool = false, topInset: CGFloat, visibleBounds: CGRect, transition: ComponentTransition) -> CGFloat {
          self.topInset = topInset
          self.visibleBounds = visibleBounds
-@@ -519,17 +856,25 @@ final class GiftsListView: UIView {
+@@ -519,17 +802,25 @@ final class GiftsListView: UIView {
          
          let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)
                      
@@ -39361,7 +39588,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
                  let info: String
                  switch product.gift {
                  case let .generic(gift):
-@@ -540,7 +885,10 @@ final class GiftsListView: UIView {
+@@ -540,7 +831,10 @@ final class GiftsListView: UIView {
                  let stableId = product.reference?.stringValue ?? "\(index)"
                  let id = "\(stableId)_\(info)"
                  let itemId = AnyHashable(id)
@@ -39373,7 +39600,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
                  
                  var itemTransition = transition
                  let visibleItem: ComponentView<Empty>
-@@ -596,12 +944,10 @@ final class GiftsListView: UIView {
+@@ -596,12 +890,10 @@ final class GiftsListView: UIView {
                      }
                  }
                  
@@ -39389,7 +39616,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
                  
                  var itemAlpha: CGFloat = 1.0
                  if isAdded {
-@@ -622,7 +968,7 @@ final class GiftsListView: UIView {
+@@ -622,7 +914,7 @@ final class GiftsListView: UIView {
                              resellPrice: resellAmount?.amount.value,
                              resellPriceCurrency: resellAmount?.currency ?? .stars,
                              isHidden: !product.savedToProfile,
@@ -39398,7 +39625,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
                              isPinned: !self.canSelect && product.pinnedToTop,
                              isEditing: self.isReordering && !self.isCollection,
                              mode: self.canSelect && !isAdded ? .select : .profile,
-@@ -636,16 +982,14 @@ final class GiftsListView: UIView {
+@@ -636,16 +928,14 @@ final class GiftsListView: UIView {
                                      return
                                  }
                                  if self.canSelect {
@@ -39422,7 +39649,39 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
                                  } else if self.isReordering {
                                      if case .unique = product.gift, !product.pinnedToTop, let reference = product.reference, let items = self.starsProducts {
                                          if self.pinnedReferences.count >= self.maxPinnedCount {
-@@ -686,11 +1030,19 @@ final class GiftsListView: UIView {
+@@ -653,27 +943,10 @@ final class GiftsListView: UIView {
+                                             return
+                                         }
+                                         
+-                                        var reorderedPinnedReferences = Set<StarGiftReference>()
+-                                        if let current = self.reorderedPinnedReferences {
+-                                            reorderedPinnedReferences = current
+-                                        }
+-                                        reorderedPinnedReferences.insert(reference)
+-                                        self.reorderedPinnedReferences = reorderedPinnedReferences
+-                                                                                    
+-                                        if let maxPinnedIndex = items.lastIndex(where: { $0.pinnedToTop }) {
+-                                            var reorderedReferences: [StarGiftReference]
+-                                            if let current = self.reorderedReferences {
+-                                                reorderedReferences = current
+-                                            } else {
+-                                                let ids = items.compactMap { item -> StarGiftReference? in
+-                                                    return item.reference
+-                                                }
+-                                                reorderedReferences = ids
+-                                            }
+-                                            reorderedReferences.removeAll(where: { $0 == reference })
+-                                            reorderedReferences.insert(reference, at: maxPinnedIndex + 1)
+-                                            self.reorderedReferences = reorderedReferences
+-                                        }
++                                        // The grid may have paginated since the previous move.
++                                        guard let order = XGramGiftOrder.pinning(reference, in: items.compactMap(\.reference), pinned: Set(self.pinnedReferences)) else { return }
++                                        self.reorderedPinnedReferences.insert(reference)
++                                        self.reorderedReferences = order
+                                     }
+                                 } else {
+                                     let allSubjects: [GiftViewScreen.Subject] = (self.starsProducts ?? []).map { .profileGift(self.peerId, $0) }
+@@ -686,11 +959,19 @@ final class GiftsListView: UIView {
                                          allSubjects: allSubjects,
                                          index: index,
                                          allSubjectsUpdates: self.profileGifts.state
@@ -39446,7 +39705,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
                                          },
                                          profileGiftsContext: self.profileGifts,
                                          updateSavedToProfile: { [weak self] reference, added in
-@@ -835,12 +1187,6 @@ final class GiftsListView: UIView {
+@@ -835,12 +1116,6 @@ final class GiftsListView: UIView {
                      }
                  }
              }
@@ -39459,7 +39718,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
          }
          
          var removeIds: [AnyHashable] = []
-@@ -865,6 +1211,9 @@ final class GiftsListView: UIView {
+@@ -865,6 +1140,9 @@ final class GiftsListView: UIView {
          for id in removeIds {
              self.starsItems.removeValue(forKey: id)
          }
@@ -39469,7 +39728,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
          
          var contentHeight = ceil(CGFloat(starsProducts.count) / CGFloat(defaultItemsInRow)) * (starsOptionSize.height + optionSpacing) - optionSpacing + topInset + 16.0
          
-@@ -1020,6 +1369,7 @@ final class GiftsListView: UIView {
+@@ -1020,6 +1298,7 @@ final class GiftsListView: UIView {
                              guard let self else {
                                  return
                              }
@@ -39477,7 +39736,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
                              self.profileGifts.updateFilter(.All)
                          },
                          animateScale: false
-@@ -1104,7 +1454,33 @@ final class GiftsListView: UIView {
+@@ -1104,7 +1383,33 @@ final class GiftsListView: UIView {
          
          fadeTransition.setAlpha(view: self.emptyResultsClippingView, alpha: emptyResultsAreVisible ? 1.0 : 0.0)
          
@@ -39512,7 +39771,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
              let footerText: ComponentView<Empty>
              if let current = self.footerText {
                  footerText = current
-@@ -1141,6 +1517,7 @@ final class GiftsListView: UIView {
+@@ -1141,6 +1446,7 @@ final class GiftsListView: UIView {
              }
          }
                          
@@ -39520,7 +39779,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..3b2d0dfd2f3daf7ea72ea8dbb2f42990
          return contentHeight
      }
          
-@@ -1156,7 +1533,7 @@ private extension StarGiftReference {
+@@ -1156,7 +1462,7 @@ private extension StarGiftReference {
      var stringValue: String {
          switch self {
          case let .message(messageId):
@@ -40682,10 +40941,10 @@ index 0000000000000000000000000000000000000000..b377e359341aa4c383143f1d7004bc6c
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9c2d981e29144222b1f264486bd897f8a50a3787
+index 0000000000000000000000000000000000000000..c06b28d2e00be3c263be3e8c5dee262693ce6646
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,344 @@
 +import Foundation
 +
 +struct XGramGiftFacets: Equatable {
@@ -40743,7 +41002,7 @@ index 0000000000000000000000000000000000000000..9c2d981e29144222b1f264486bd897f8
 +    private struct Column {
 +        var ids: [String: UInt32] = [:]
 +        var names: [String] = [""]
-+        var ordered: [String] = []
++        private var ordered: [String] = []
 +
 +        @discardableResult
 +        mutating func intern(_ value: String?) -> UInt32 {
@@ -40752,25 +41011,45 @@ index 0000000000000000000000000000000000000000..9c2d981e29144222b1f264486bd897f8
 +            let id = UInt32(self.names.count)
 +            self.ids[value] = id
 +            self.names.append(value)
-+            var low = 0
-+            var high = self.ordered.count
-+            while low < high {
-+                let mid = (low + high) / 2
-+                if self.ordered[mid].localizedStandardCompare(value) == .orderedAscending {
-+                    low = mid + 1
-+                } else {
-+                    high = mid
-+                }
-+            }
-+            self.ordered.insert(value, at: low)
 +            return id
 +        }
 +
-+        func including(_ selected: Set<String>) -> [String] {
-+            guard selected.contains(where: { self.ids[$0] == nil }) else { return self.ordered }
-+            var result = self
-+            for name in selected { result.intern(name) }
-+            return result.ordered
++        // Sort only names not yet published. Splice whole ranges from the
++        // existing catalog instead of shifting its tail for each new string.
++        private static func merging(_ names: [String], with additions: [String]) -> [String] {
++            guard !names.isEmpty else { return additions }
++            var result: [String] = []
++            result.reserveCapacity(names.count + additions.count)
++            var cursor = 0
++            for value in additions {
++                var low = cursor
++                var high = names.count
++                while low < high {
++                    let mid = low + (high - low) / 2
++                    if names[mid].localizedStandardCompare(value) == .orderedAscending {
++                        low = mid + 1
++                    } else {
++                        high = mid
++                    }
++                }
++                result.append(contentsOf: names[cursor ..< low])
++                result.append(value)
++                cursor = low
++            }
++            result.append(contentsOf: names[cursor...])
++            return result
++        }
++
++        mutating func including(_ selected: Set<String> = []) -> [String] {
++            if self.names.count > self.ordered.count + 1 {
++                let additions = self.names.dropFirst(self.ordered.count + 1).sorted {
++                    $0.localizedStandardCompare($1) == .orderedAscending
++                }
++                self.ordered = Self.merging(self.ordered, with: additions)
++            }
++            let missing = selected.filter { !$0.isEmpty && self.ids[$0] == nil }
++            guard !missing.isEmpty else { return self.ordered }
++            return Self.merging(self.ordered, with: missing.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
 +        }
 +
 +        func selection(_ names: Set<String>) -> Selection {
@@ -40798,6 +41077,7 @@ index 0000000000000000000000000000000000000000..9c2d981e29144222b1f264486bd897f8
 +        let symbol: UInt32
 +    }
 +
++    private var valid = true
 +    private var rows: [Row] = []
 +    private var collections = Column()
 +    private var allModels = Column()
@@ -40815,8 +41095,10 @@ index 0000000000000000000000000000000000000000..9c2d981e29144222b1f264486bd897f8
 +
 +    // A changed filter reuses both the compact rows and the sorted catalog.
 +    // A replacement, even one of identical size, invalidates the entire catalog.
-+    func update(count: Int, appendedCount: Int?, filter: XGramGiftFilter, facetAt: (Int) -> XGramGiftFacets) {
-+        let extending = count >= self.rows.count && appendedCount == count - self.rows.count
++    @discardableResult
++    func update(count: Int, appendedCount: Int?, filter: XGramGiftFilter, isCurrent: () -> Bool = { true }, facetAt: (Int) -> XGramGiftFacets) -> Bool {
++        guard isCurrent() else { return false }
++        let extending = self.valid && count >= self.rows.count && appendedCount == count - self.rows.count
 +        let rebuild = !extending || self.filter != filter
 +        if !extending {
 +            self.collections = Column()
@@ -40828,8 +41110,11 @@ index 0000000000000000000000000000000000000000..9c2d981e29144222b1f264486bd897f8
 +            self.rows.removeAll(keepingCapacity: true)
 +        }
 +        let first = self.rows.count
-+        if first == count && !rebuild { return }
++        if first == count && !rebuild { return true }
++        // An interrupted pass must never be treated as a complete append.
++        self.valid = false
 +        for i in first ..< count {
++            if i.isMultiple(of: 256), !isCurrent() { return false }
 +            let gift = facetAt(i)
 +            let collection = self.collections.intern(gift.collection)
 +            let model = self.allModels.intern(gift.model)
@@ -40861,6 +41146,7 @@ index 0000000000000000000000000000000000000000..9c2d981e29144222b1f264486bd897f8
 +            let b = self.backdrops.selection(filter.selected(.backdrop))
 +            let s = self.symbols.selection(filter.selected(.symbol))
 +            for i in (rebuild ? 0 : first) ..< count {
++                if i.isMultiple(of: 256), !isCurrent() { return false }
 +                let row = self.rows[i]
 +                guard c.allows(row.collection) else { continue }
 +                if c.active { self.visibleModels.intern(self.allModels.names[Int(row.model)]) }
@@ -40873,11 +41159,12 @@ index 0000000000000000000000000000000000000000..9c2d981e29144222b1f264486bd897f8
 +            }
 +        }
 +
++        guard isCurrent() else { return false }
 +        var next: [Field: [String]] = [:]
 +        let collectionNames = self.collections.including(selectedCollections)
-+        let modelNames = selectedCollections.isEmpty ? self.allModels.including(filter.selected(.model)) : self.visibleModels.ordered
-+        let backdropNames = filter.isEmpty ? self.backdrops.ordered : self.visibleBackdrops.ordered
-+        let symbolNames = filter.isEmpty ? self.symbols.ordered : self.visibleSymbols.ordered
++        let modelNames = selectedCollections.isEmpty ? self.allModels.including(filter.selected(.model)) : self.visibleModels.including()
++        let backdropNames = filter.isEmpty ? self.backdrops.including() : self.visibleBackdrops.including()
++        let symbolNames = filter.isEmpty ? self.symbols.including() : self.visibleSymbols.including()
 +        if !collectionNames.isEmpty { next[.collection] = collectionNames }
 +        if !modelNames.isEmpty { next[.model] = modelNames }
 +        if !backdropNames.isEmpty { next[.backdrop] = backdropNames }
@@ -40886,6 +41173,8 @@ index 0000000000000000000000000000000000000000..9c2d981e29144222b1f264486bd897f8
 +            self.revision &+= 1
 +            self.options = next
 +        }
++        self.valid = true
++        return true
 +    }
 +}
 +
@@ -40941,6 +41230,62 @@ index 0000000000000000000000000000000000000000..9c2d981e29144222b1f264486bd897f8
 +            if i.isMultiple(of: 128) && !self.current(token) { return nil }
 +            if name.localizedCaseInsensitiveContains(query) { result.append(name) }
 +        }
++        return result
++    }
++}
++
++/// Reorder only addressable gifts. An older page can miss new gifts, include
++/// removed ones, or include placeholders without a reference. Keep those slots
++/// stable and translate positions in the compact ID list, never the source array.
++enum XGramGiftOrder {
++    static func pinLimit(_ value: Double?) -> Int {
++        guard let value, let limit = Int32(exactly: value), limit >= 0 else { return 6 }
++        return Int(limit)
++    }
++
++    static func applying<Item, Id: Hashable>(_ requested: [Id], to items: [Item], reference: (Item) -> Id?) -> [Item] {
++        guard !requested.isEmpty, !items.isEmpty else { return items }
++        var positions: [Id: Int] = [:]
++        var slots: [Int] = []
++        for (i, item) in items.enumerated() {
++            guard let id = reference(item), positions[id] == nil else { continue }
++            positions[id] = i
++            slots.append(i)
++        }
++        var result = items
++        var next = 0
++        for id in requested {
++            guard let i = positions.removeValue(forKey: id) else { continue }
++            result[slots[next]] = items[i]
++            next += 1
++        }
++        // Preserve the relative order of newly loaded gifts.
++        for i in slots where next < slots.count {
++            guard let id = reference(items[i]), positions.removeValue(forKey: id) != nil else { continue }
++            result[slots[next]] = items[i]
++            next += 1
++        }
++        return result
++    }
++
++    static func moving<Id: Hashable>(_ id: Id, to target: Id, in ids: [Id], pinned: Set<Id>?) -> [Id]? {
++        guard let from = ids.firstIndex(of: id), var to = ids.firstIndex(of: target) else { return nil }
++        if let pinned {
++            guard pinned.contains(id), let last = ids.lastIndex(where: { pinned.contains($0) }) else { return nil }
++            to = min(to, last)
++        }
++        guard from != to else { return nil }
++        var result = ids
++        result.remove(at: from)
++        result.insert(id, at: to)
++        return result
++    }
++
++    static func pinning<Id: Hashable>(_ id: Id, in ids: [Id], pinned: Set<Id>) -> [Id]? {
++        guard ids.contains(id), !pinned.contains(id) else { return nil }
++        var result = ids.filter { $0 != id }
++        let next = result.lastIndex(where: { pinned.contains($0) }).map { $0 + 1 } ?? 0
++        result.insert(id, at: next)
 +        return result
 +    }
 +}
