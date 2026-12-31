@@ -7193,10 +7193,10 @@ index 0000000000000000000000000000000000000000..8832b6d74d4943a72dcd0cefc311f500
 +}
 diff --git a/build-system/xgram/GiftIndexChecks.swift b/build-system/xgram/GiftIndexChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..74e8fd309ab617cd42f0129132c99c9d1fd3b367
+index 0000000000000000000000000000000000000000..31fe1061bdc269c9538caf9d6e0c8bd317618e2d
 --- /dev/null
 +++ b/build-system/xgram/GiftIndexChecks.swift
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,299 @@
 +import Foundation
 +#if os(macOS)
 +import Darwin
@@ -7403,6 +7403,62 @@ index 0000000000000000000000000000000000000000..74e8fd309ab617cd42f0129132c99c9d
 +        samples.update(count: 0, appendedCount: nil, filter: scope) { _ in fatalError("empty page") }
 +        precondition(samples.artwork.position(.model, "Gold") == nil)
 +    }
++
++    static func checkChooser() {
++        var window = XGramGiftRowWindow()
++        for size in [0, 1, 47, 48, 49, 176, 177, 20_000] {
++            window.reset(total: size, anchor: nil)
++            precondition(window.count == min(48, size))
++            precondition(window.extend(through: window.count - 13, total: size) == nil)
++            while window.count < size {
++                let old = window.count
++                let next = window.extend(through: old - 1, total: size)
++                precondition(next == (old ..< min(old + 128, size)))
++                precondition(window.count == min(old + 128, size))
++                precondition(window.extend(through: old - 1, total: size) == nil)
++            }
++            precondition(window.count == size)
++            precondition(window.extend(through: size - 1, total: size) == nil)
++        }
++        let entries = (0 ..< 20_000).map { "Gift \($0)" }
++        window.reset(total: entries.count, anchor: 15_000)
++        precondition(window.count == 15_048)
++        precondition(XGramGiftRowWindow.position(of: "Gift 19999", near: 0, in: entries) == 19_999)
++        precondition(XGramGiftRowWindow.position(of: "Gift 17", near: 17, in: entries) == 17)
++        precondition(XGramGiftRowWindow.position(of: "Gift 20000", near: 19_999, in: entries) == nil)
++
++        let search = XGramGiftSearch()
++        let token = search.advance()
++        precondition(search.rows(entries, matching: "19999 Gift", token: token) == ["Gift 19999"])
++        let long = String(repeating: "A", count: 70)
++        let names = ["Gift", "Gift 19", "NORD-ICE", "Crème", "Север · North Star", "🐬 Rio", "İzmir", long]
++        for id in ["ru_RU", "en_US", "tr_TR"] {
++            let locale = Locale(identifier: id)
++            for query in ["g", "GiFt", "19  g", "north СЕВ", "nord-", "creme", "🐬", "izmir", "I", long, long + "a"] {
++                let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
++                let expected = names.filter { name in
++                    words.allSatisfy { name.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive], locale: locale) != nil }
++                }
++                precondition(search.rows(names, matching: query, token: token, locale: locale) == expected)
++            }
++        }
++
++        let index = XGramGiftFilterIndex()
++        let empty = XGramGiftFilter()
++        let source = ["Blue", "Pink"].map { XGramGiftFacets(collection: "Set", model: "Gold", backdrop: $0) }
++        index.update(count: 1, appendedCount: nil, filter: empty) { source[$0] }
++        let first = index.fieldRevisions
++        index.update(count: 2, appendedCount: 1, filter: empty) { source[$0] }
++        precondition(index.fieldRevisions[.model] == first[.model])
++        precondition(index.fieldRevisions[.backdrop] != first[.backdrop])
++        index.update(count: 2, appendedCount: nil, filter: empty) { i in
++            XGramGiftFacets(collection: "Set", model: "Silver", backdrop: source[i].backdrop)
++        }
++        precondition(index.fieldRevisions[.model] != first[.model])
++        let replaced = index.fieldRevisions
++        index.update(count: 0, appendedCount: nil, filter: empty) { _ in fatalError("empty") }
++        precondition(index.fieldRevisions[.model] != replaced[.model])
++    }
 +    #endif
 +
 +    static func main() {
@@ -7436,15 +7492,16 @@ index 0000000000000000000000000000000000000000..74e8fd309ab617cd42f0129132c99c9d
 +        print("XGRAM_GIFT_INDEX build=\(build) count=\(gifts.count) cycles=\(samples.count) median_ns=\((samples[9] + samples[10]) / 2) p95_ns=\(samples[18]) \(memory)")
 +        #if XGRAM_CANDIDATE
 +        checkEditing()
++        checkChooser()
 +        #endif
 +    }
 +}
 diff --git a/build-system/xgram/GiftSimulator.swift b/build-system/xgram/GiftSimulator.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..3363a6098028c944e6da23ddffcce58ff56248a9
+index 0000000000000000000000000000000000000000..681727ce9738a3bb1f0af28f0952925a7395f793
 --- /dev/null
 +++ b/build-system/xgram/GiftSimulator.swift
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,528 @@
 +import UIKit
 +import Darwin
 +import TelegramPresentationData
@@ -7491,6 +7548,14 @@ index 0000000000000000000000000000000000000000..3363a6098028c944e6da23ddffcce58f
 +    // Deterministic fixtures exercise the production layer lifecycle without a
 +    // Telegram login. The device build resolves real files from the profile.
 +    private func installThumbnails(_ panel: XGramGiftChoices) {
++        panel.didShow = { [weak panel, weak self] in
++            guard let panel, let self else { return }
++            self.attachThumbnails(panel)
++            panel.refreshArtwork()
++        }
++    }
++
++    private func attachThumbnails(_ panel: XGramGiftChoices) {
 +        let mode = self.cycle % 4
 +        panel.preview = { [weak self] name in
 +            guard let self else { return nil }
@@ -7523,6 +7588,12 @@ index 0000000000000000000000000000000000000000..3363a6098028c944e6da23ddffcce58f
 +    private var hostCloses = 0
 +    private weak var activePanel: XGramGiftChoices?
 +    private var timings: [Double] = []
++    private var latency: [[String: Double]] = []
++    private var initialized: CFTimeInterval = 0
++    private var published: CFTimeInterval = 0
++    private var laidOut: CFTimeInterval = 0
++    private var submitted: CFTimeInterval = 0
++    private var received: CFTimeInterval = 0
 +    private var start: CFTimeInterval = 0
 +    private var warm = 0
 +    private var endMemory = 0
@@ -7588,6 +7659,8 @@ index 0000000000000000000000000000000000000000..3363a6098028c944e6da23ddffcce58f
 +            theme: PresentationTheme(dark: dark), ru: !dark, reduceMotion: self.cycle >= 2,
 +            requests: self.shortList ? self.shortListRequests : XGramGiftSearch()
 +        )
++        self.initialized = CACurrentMediaTime()
++        self.received = 0
 +        self.installThumbnails(panel)
 +        self.activePanel = panel
 +        panel.apply = { [weak self] value in
@@ -7598,7 +7671,9 @@ index 0000000000000000000000000000000000000000..3363a6098028c944e6da23ddffcce58f
 +        panel.closed = { [weak self] in self?.closes += 1 }
 +        // The profile supplies its current page before the overlay appears.
 +        panel.refresh(self.shortList ? Array(self.names.prefix(2)) : self.names, revision: 1, more: !self.shortList, paused: false, error: false)
++        self.published = CACurrentMediaTime()
 +        panel.show(in: self.view) { [weak self] in self?.hostCloses += 1 }
++        self.laidOut = CACurrentMediaTime()
 +        guard let search = find(UISearchBar.self, in: panel), search.accessibilityLabel == title else {
 +            self.report("FAIL search accessibility")
 +            return
@@ -7622,10 +7697,20 @@ index 0000000000000000000000000000000000000000..3363a6098028c944e6da23ddffcce58f
 +            search.text = query
 +            search.delegate?.searchBar?(search, textDidChange: query)
 +        } else {
-+            for text in ["Gift", "999", "", "сев", "Gift", dark ? "North" : "Север"] {
++            let last = dark ? "North" : "Север"
++            panel.didPublishQuery = { [weak self] value in
++                if value == last { self?.received = CACurrentMediaTime() }
++            }
++            guard let table = find(UITableView.self, in: panel), table.numberOfRows(inSection: 0) == 48 else {
++                self.report("FAIL unbounded first batch")
++                return
++            }
++            for text in ["Gift", "999", "", "сев", "Gift", last] {
 +                search.text = text
 +                search.delegate?.searchBar?(search, textDidChange: text)
++                guard table.isScrollEnabled else { self.report("FAIL search locked scrolling"); return }
 +            }
++            self.submitted = CACurrentMediaTime()
 +        }
 +        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { self.waitForRows() }
 +    }
@@ -7665,7 +7750,27 @@ index 0000000000000000000000000000000000000000..3363a6098028c944e6da23ddffcce58f
 +            }
 +            return
 +        }
-+        if !self.shortList { self.timings.append((CACurrentMediaTime() - self.start) * 1000) }
++        if !self.shortList {
++            let observed = CACurrentMediaTime()
++            guard panel.searchRuns == 1, panel.searchStarted >= self.submitted,
++                  panel.searchFinished >= panel.searchStarted, self.received >= panel.searchFinished else {
++                self.report("FAIL redundant search or missing completion")
++                return
++            }
++            let total = (observed - self.start) * 1000
++            self.timings.append(total)
++            self.latency.append([
++                "cycle": Double(self.cycle), "total_ms": total,
++                "init_ms": (self.initialized - self.start) * 1000,
++                "publish_ms": (self.published - self.initialized) * 1000,
++                "layout_ms": (self.laidOut - self.published) * 1000,
++                "dispatch_ms": (self.submitted - self.laidOut) * 1000,
++                "queue_ms": (panel.searchStarted - self.submitted) * 1000,
++                "query_ms": (panel.searchFinished - panel.searchStarted) * 1000,
++                "apply_ms": (self.received - panel.searchFinished) * 1000,
++                "poll_ms": (observed - self.received) * 1000
++            ])
++        }
 +        DispatchQueue.main.asyncAfter(deadline: .now() + (self.cycle < 2 ? 0.3 : 0.02)) { self.inspect() }
 +    }
 +
@@ -7734,10 +7839,10 @@ index 0000000000000000000000000000000000000000..3363a6098028c944e6da23ddffcce58f
 +    }
 +
 +    private func checkShortList(_ panel: XGramGiftChoices, table: UITableView, cancel: UIButton, done: UIButton) {
-+        // Simulate another category changing while this field stays identical.
++        // Another category changed. The field-specific revision stays at 1.
 +        // There is no outstanding query here, so the marker is safe to advance.
 +        let marker = self.shortListRequests.advance()
-+        panel.refresh(Array(self.names.prefix(2)), revision: 2, more: false, paused: false, error: false)
++        panel.refresh(Array(self.names.prefix(2)), revision: 1, more: false, paused: false, error: false)
 +        guard self.shortListRequests.current(marker), table.allowsSelection else {
 +            self.report("FAIL unchanged options restarted search")
 +            return
@@ -7765,7 +7870,7 @@ index 0000000000000000000000000000000000000000..3363a6098028c944e6da23ddffcce58f
 +        }
 +        // A page removed the previously applied model during the edit.
 +        // Selection changes even if the option names did not need reloading.
-+        panel.refresh(Array(self.names.prefix(2)), revision: 2, more: false, paused: false, error: false, applied: [])
++        panel.refresh(Array(self.names.prefix(2)), revision: 1, more: false, paused: false, error: false, applied: [])
 +        guard selected.accessoryType == .none, !selected.accessibilityTraits.contains(.selected),
 +              added.accessoryType == .checkmark, added.accessibilityTraits.contains(.selected) else {
 +            self.report("FAIL final page resurrected an invalid model or lost the draft")
@@ -7832,6 +7937,54 @@ index 0000000000000000000000000000000000000000..3363a6098028c944e6da23ddffcce58f
 +        }
 +    }
 +
++    // Outside all timing and memory samples. Exercise the real table delegate,
++    // then search for a gift well beyond both published batches.
++    private func verifyPaging(completion: @escaping () -> Void) {
++        let panel = XGramGiftChoices(anchor: self.anchor, title: "Модель", selected: [], theme: PresentationTheme(dark: false), ru: true, reduceMotion: true)
++        panel.refresh(self.names, revision: 1, more: false, paused: false, error: false)
++        panel.show(in: self.view)
++        guard let table = find(UITableView.self, in: panel), let search = find(UISearchBar.self, in: panel),
++              table.numberOfRows(inSection: 0) == 48 else {
++            self.report("FAIL paging initial window")
++            return
++        }
++        let last = "Gift 19999"
++        panel.didPublishQuery = { [weak self, weak panel, weak table] query in
++            guard let self, let panel, let table, query == last else { return }
++            panel.didPublishQuery = nil
++            panel.layoutIfNeeded()
++            table.layoutIfNeeded()
++            let path = IndexPath(row: 0, section: 0)
++            guard table.numberOfRows(inSection: 0) == 1, table.allowsSelection,
++                  table.cellForRow(at: path)?.accessibilityLabel == last else {
++                self.report("FAIL search outside the visible window")
++                return
++            }
++            table.delegate?.tableView?(table, didSelectRowAt: path)
++            guard table.cellForRow(at: path)?.accessoryType == .checkmark else {
++                self.report("FAIL select last match")
++                return
++            }
++            panel.dismiss()
++            completion()
++        }
++        panel.didExtendWindow = { [weak self, weak panel, weak table, weak search] in
++            guard let self, let panel, let table, let search else { return }
++            panel.didExtendWindow = nil
++            guard table.numberOfRows(inSection: 0) == 176 else {
++                self.report("FAIL paging extension")
++                return
++            }
++            search.text = last
++            search.delegate?.searchBar?(search, textDidChange: last)
++        }
++        table.scrollToRow(at: IndexPath(row: 47, section: 0), at: .bottom, animated: false)
++        table.layoutIfNeeded()
++        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak panel] in
++            if panel?.window != nil { self?.report("FAIL paging timeout") }
++        }
++    }
++
 +    private func waitForRelease(_ attempts: Int) {
 +        if self.activePanel != nil {
 +            if attempts >= 60 { self.report("FAIL panel retained cycle=\(self.cycle)"); return }
@@ -7853,12 +8006,27 @@ index 0000000000000000000000000000000000000000..3363a6098028c944e6da23ddffcce58f
 +            self.open()
 +        } else {
 +            let times = self.timings.sorted()
++            guard times.count == self.timedCycles, let maximum = times.last,
++                  let peak = self.timings.firstIndex(of: maximum) else {
++                self.report("FAIL missing peak")
++                return
++            }
++            do {
++                let data = try JSONSerialization.data(withJSONObject: self.latency, options: [.sortedKeys])
++                try data.write(to: self.docs.appendingPathComponent("latency.json"), options: .atomic)
++            } catch {
++                self.report("FAIL writing latency samples")
++                return
++            }
 +            // Restore the upper button before the runner starts recording.
 +            self.view.window?.overrideUserInterfaceStyle = .light
 +            self.placeAnchor(atBottom: false)
 +            self.anchor.setTitle("Модель", for: .normal)
-+            self.awaitRecording()
-+            self.report("PASS cycles=20 rows=20000 released=20 repeat_activation=checked hit_tests=UIKit selection=delegate actions=UIControl routing=root_only short_lists=2 bottom_anchor=checked cancel=backdrop,button rss_warm=\(self.warm) rss_end=\(self.endMemory) open_to_query_median_ms=\(times[10]) max_ms=\(times[19])")
++            self.verifyPaging { [weak self] in
++                guard let self else { return }
++                self.awaitRecording()
++                self.report("PASS cycles=20 rows=20000 released=20 repeat_activation=checked hit_tests=UIKit selection=delegate actions=UIControl routing=root_only short_lists=2 bottom_anchor=checked cancel=backdrop,button paging=checked rss_warm=\(self.warm) rss_end=\(self.endMemory) open_to_query_median_ms=\(times[10]) max_ms=\(maximum) XGRAM_GIFT_LATENCY peak_cycle=\(peak)")
++            }
 +        }
 +    }
 +}
@@ -7905,7 +8073,7 @@ index 0000000000000000000000000000000000000000..8eabf0d0d32d787eb5dfcadf414e876f
 +}
 diff --git a/build-system/xgram/HubArchiveChecks.swift b/build-system/xgram/HubArchiveChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..ecb249bd627fe78d9f057a9ac121f23af060982f
+index 0000000000000000000000000000000000000000..5b4683e5187c919ce123fabd361e59646da4b54d
 --- /dev/null
 +++ b/build-system/xgram/HubArchiveChecks.swift
 @@ -0,0 +1,243 @@
@@ -7937,9 +8105,9 @@ index 0000000000000000000000000000000000000000..ecb249bd627fe78d9f057a9ac121f23a
 +        precondition(index.options[.model]?.count == 5301)
 +        precondition(index.options[.backdrop]?.count == 11)
 +        precondition(index.options[.model]?[2] == "Model 2")
-+        let revision = index.revision
++        let revision = index.fieldRevisions
 +        index.update(count: 50000, appendedCount: 0, filter: empty, facetAt: facets)
-+        precondition(extracts == 50000 && index.revision == revision)
++        precondition(extracts == 50000 && index.fieldRevisions == revision)
 +        // Even a same-sized edit invalidates every old value.
 +        index.update(count: 50000, appendedCount: nil, filter: empty, facetAt: { _ in
 +            XGramGiftFacets(collection: "New", model: nil, backdrop: nil)
@@ -9099,10 +9267,10 @@ index 0000000000000000000000000000000000000000..edbb974166905f6cef005f5b22cbdda8
 +    main()
 diff --git a/build-system/xgram/check_gift_simulator.py b/build-system/xgram/check_gift_simulator.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9e5b3c68466d3388f1db5dad66370a855d8b91ed
+index 0000000000000000000000000000000000000000..853bf6642e7d9134698de0e55d0fa126d9caf7c4
 --- /dev/null
 +++ b/build-system/xgram/check_gift_simulator.py
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,304 @@
 +"""Run the production gift sheet against public UIKit APIs and synthetic data.
 +
 +The first two screenshots and the recording use the upper anchor. The card
@@ -9115,6 +9283,7 @@ index 0000000000000000000000000000000000000000..9e5b3c68466d3388f1db5dad66370a85
 +import hashlib
 +import signal
 +import json
++import math
 +import os
 +from pathlib import Path
 +import platform
@@ -9211,7 +9380,7 @@ index 0000000000000000000000000000000000000000..9e5b3c68466d3388f1db5dad66370a85
 +    sources = [PANE / "XGramGiftChoices.swift", PANE / "XGramGiftFilter.swift"]
 +    for source in sources:
 +        log(source.name, "sha256=" + hashlib.sha256(source.read_bytes()).hexdigest())
-+    run(*swift, "-module-name", "GiftSimulator", "-I", path, *sources, HERE / "GiftSimulator.swift",
++    run(*swift, "-D", "XGRAM_GIFT_PROBE", "-module-name", "GiftSimulator", "-I", path, *sources, HERE / "GiftSimulator.swift",
 +        obj, "-o", app / "GiftSimulator", timeout=120)
 +    manifest = {
 +        "CFBundleIdentifier": BUNDLE, "CFBundleName": "GiftSimulator",
@@ -9223,6 +9392,25 @@ index 0000000000000000000000000000000000000000..9e5b3c68466d3388f1db5dad66370a85
 +    (app / "Info.plist").write_bytes(plistlib.dumps(manifest))
 +    run("codesign", "--force", "--sign", "-", app)
 +    return app
++
++
++def report_latency(samples, model, output):
++    phases = ("init_ms", "publish_ms", "layout_ms", "dispatch_ms", "queue_ms", "query_ms", "apply_ms", "poll_ms")
++    if not isinstance(samples, list) or len(samples) != 20:
++        raise RuntimeError("incomplete gift latency samples")
++    for cycle, row in enumerate(samples):
++        if not isinstance(row, dict) or row.get("cycle") != cycle:
++            raise RuntimeError("unexpected latency cycle")
++        for key in phases + ("total_ms",):
++            value = row.get(key)
++            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
++                raise RuntimeError("invalid latency phase " + key)
++        if abs(sum(row[k] for k in phases) - row["total_ms"]) > 0.001:
++            raise RuntimeError("inconsistent latency sample")
++    peak = max(samples, key=lambda row: row["total_ms"])
++    (output / (model.replace(" ", "-") + "-latency.json")).write_text(json.dumps(samples, indent=2), encoding="utf-8")
++    log(model, "latency cold", json.dumps(samples[0], sort_keys=True))
++    log(model, "latency peak", json.dumps(peak, sort_keys=True))
 +
 +
 +def probe(app, device, runtime, output, deadline):
@@ -9267,10 +9455,12 @@ index 0000000000000000000000000000000000000000..9e5b3c68466d3388f1db5dad66370a85
 +                        raise RuntimeError("empty simulator screenshot")
 +                    (docs / f"next-{number}").touch()
 +                elif line.startswith("PASS "):
-+                    required = {"routing=root_only", "short_lists=2", "bottom_anchor=checked", "cancel=backdrop,button"}
++                    required = {"routing=root_only", "short_lists=2", "bottom_anchor=checked", "cancel=backdrop,button", "paging=checked"}
 +                    missing = required.difference(line.split())
 +                    if missing:
 +                        raise RuntimeError("missing interaction checks: " + ", ".join(sorted(missing)))
++                    samples = json.loads((docs / "latency.json").read_text(encoding="utf-8"))
++                    report_latency(samples, device["name"], output)
 +                    # Additional presentation after all timing samples and release checks.
 +                    destination = output / f"motion-{device['identifier'].split('.')[-1]}.mp4"
 +                    with subprocess.Popen(["xcrun", "simctl", "io", udid, "recordVideo", "--codec=h264", str(destination)]) as recorder:
@@ -11032,6 +11222,113 @@ index 0000000000000000000000000000000000000000..0f46d2917ee451d00e58d7b2ffbb477b
 +        self.assertIn("marker.forumTop", source)
 +        self.assertIn("index.messageIndex.id.id == top", source)
 +        self.assertIn("count: count, marked: false, forumTop: top", source)
+diff --git a/build-system/xgram/test_gift_latency.py b/build-system/xgram/test_gift_latency.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..823a36f16283899d86dcbb97e532da248f013ed6
+--- /dev/null
++++ b/build-system/xgram/test_gift_latency.py
+@@ -0,0 +1,101 @@
++"""Off-device guardrails for opening the profile chooser and issuing searches."""
++from contextlib import redirect_stdout
++from io import StringIO
++import json
++from pathlib import Path
++import runpy
++from tempfile import TemporaryDirectory
++import unittest
++
++HERE = Path(__file__).resolve().parent
++PANE = HERE.parents[1] / "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources"
++CHOOSER = (PANE / "XGramGiftChoices.swift").read_text(encoding="utf-8")
++BAR = (PANE / "XGramGiftFilterBar.swift").read_text(encoding="utf-8")
++MODEL = (PANE / "XGramGiftFilter.swift").read_text(encoding="utf-8")
++PROBE = (HERE / "GiftSimulator.swift").read_text(encoding="utf-8")
++
++
++class GiftLatencyTests(unittest.TestCase):
++    def test_limit_uikit_work_keep_search_and_count_on_the_full_catalogue(self):
++        self.assertIn("XGramGiftRowWindow", MODEL)
++        self.assertIn("return self.rowWindow.count", CHOOSER)
++        self.assertIn("self.rowWindow.reset(", CHOOSER)
++        self.assertIn("self.rowWindow.extend(", CHOOSER)
++        self.assertIn("self.table.insertRows(", CHOOSER)
++        self.assertIn("self.shown.count", CHOOSER)
++        self.assertIn("let names = self.names", CHOOSER)
++        self.assertIn("self.requests.current(token)", CHOOSER)
++        self.assertNotIn("return self.shown.count }", CHOOSER)
++
++    def test_coalesce_the_same_turn_and_keep_scrolling_while_the_query_changes(self):
++        search = CHOOSER.split("func searchBar(_ searchBar:", 1)[1].split("private func receiveRows", 1)[0]
++        self.assertIn("self.requests.advance()", search)
++        self.assertLess(search.index("self.requests.advance()"), search.index("guard !self.searchScheduled"))
++        self.assertLess(search.index("DispatchQueue.main.async"), search.index("self.searchQueue.async"))
++        self.assertIn("requests.current(token)", search)
++        self.assertIn("self.table.allowsSelection = false", search)
++        self.assertNotIn("isScrollEnabled = false", search)
++        self.assertNotIn("asyncAfter", search)
++        self.assertNotIn("self.shown != rows", CHOOSER)
++
++    def test_page_replacement_does_not_compare_the_catalogue_on_the_ui_thread(self):
++        self.assertIn("self.fieldRevisions[field", MODEL)
++        self.assertIn("list.optionsRevision[field]", BAR)
++        self.assertNotIn("self.names != names", CHOOSER)
++        self.assertIn("self.refreshArtwork()", CHOOSER)
++        self.assertIn("picker.didShow", BAR)
++        self.assertIn("choices.window != nil", BAR)
++        self.assertIn("self.choices === choices", BAR)
++        self.assertIn("self.didShow = nil", CHOOSER)
++
++    def test_query_fast_path_does_not_remove_localized_fallback(self):
++        self.assertIn("XGramGiftSearchTerm", MODEL)
++        self.assertIn(".diacriticInsensitive", MODEL)
++        self.assertIn("self.current(token)", MODEL)
++        self.assertIn("ASCII", MODEL)
++
++    def test_open_and_search_are_measured_separately_and_outliers_are_not_discarded(self):
++        for marker in ["init_ms", "publish_ms", "layout_ms", "dispatch_ms", "queue_ms", "query_ms", "apply_ms", "poll_ms", "total_ms", "peak_cycle", "XGRAM_GIFT_LATENCY"]:
++            self.assertIn(marker, PROBE)
++        runner = (HERE / "check_gift_simulator.py").read_text(encoding="utf-8")
++        self.assertIn("latency.json", runner)
++        self.assertIn("latency", PROBE)
++        self.assertIn("max_ms=", PROBE)
++        self.assertIn("open_to_query_median_ms=", PROBE)
++
++    def test_ui_probe_scrolls_then_finds_an_item_outside_the_published_window(self):
++        self.assertIn("panel.didExtendWindow", PROBE)
++        self.assertIn("table.scrollToRow(", PROBE)
++        self.assertIn("table.numberOfRows(inSection: 0) == 176", PROBE)
++        self.assertIn("Gift 19999", PROBE)
++        self.assertIn("paging=checked", PROBE)
++        self.assertIn("paging=checked", (HERE / "check_gift_simulator.py").read_text(encoding="utf-8"))
++
++
++class LatencyReportTests(unittest.TestCase):
++    def setUp(self):
++        self.report = runpy.run_path(str(HERE / "check_gift_simulator.py"))["report_latency"]
++        self.samples = [
++            dict(cycle=i, init_ms=2, publish_ms=2, layout_ms=4, dispatch_ms=2,
++                 queue_ms=1, query_ms=1, apply_ms=1, poll_ms=3, total_ms=16) for i in range(20)
++        ]
++        self.samples[7].update(poll_ms=1144, total_ms=1157)
++
++    def test_report_preserves_the_full_series_and_identifies_the_actual_peak(self):
++        with TemporaryDirectory() as directory, redirect_stdout(StringIO()) as capture:
++            self.report(self.samples, "Test Device", Path(directory))
++            stored = json.loads((Path(directory) / "Test-Device-latency.json").read_text(encoding="utf-8"))
++            self.assertEqual(stored, self.samples)
++            cold, peak = capture.getvalue().splitlines()
++            self.assertEqual(json.loads(cold.split("latency cold ")[1]), self.samples[0])
++            self.assertEqual(json.loads(peak.split("latency peak ")[1]), self.samples[7])
++
++    def test_bad_timing_data_cannot_pass_as_a_measurement(self):
++        invalid = [self.samples[:-1], list(reversed(self.samples))]
++        for change in (dict(total_ms=7), dict(init_ms=-1, layout_ms=7), dict(query_ms=float("nan")), dict(query_ms=None)):
++            invalid.append([dict(self.samples[0], **change)] + self.samples[1:])
++        with TemporaryDirectory() as directory, redirect_stdout(StringIO()):
++            for samples in invalid:
++                with self.assertRaises(RuntimeError):
++                    self.report(samples, "Invalid", Path(directory))
++            self.assertFalse(list(Path(directory).iterdir()))
 diff --git a/build-system/xgram/test_gift_pages.py b/build-system/xgram/test_gift_pages.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..e85de5ab3481aef9b053d590f897b817af87d56d
@@ -42303,7 +42600,7 @@ index 0000000000000000000000000000000000000000..b2f68b56d619ddec9032420c5677a0fd
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-index 08011565e1907ea542ed2db9f764b53ac20220a1..da46d5cf97509f44e7d35812f987450a1affc4c4 100644
+index 08011565e1907ea542ed2db9f764b53ac20220a1..6678f78a83c6947ad6561ace0dd87011d1eba115 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 @@ -28,6 +28,32 @@ import ButtonComponent
@@ -42403,7 +42700,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..da46d5cf97509f44e7d35812f987450a
 +        })
 +    }
 +    private(set) var filterRevision = 0
-+    private(set) var optionsRevision = 0
++    private(set) var optionsRevision: [XGramGiftFilter.Field: Int] = [:]
 +    private(set) var filterHasMore = false
 +    var showsGiftFilters: Bool {
 +        return (self.giftOptionsOpen && self.filterHasMore) || self.giftOptionsFailed || !self.giftOptions.isEmpty || !self.giftFilter.isEmpty || (self.filterHasMore && self.starsProducts?.isEmpty == false)
@@ -42491,7 +42788,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..da46d5cf97509f44e7d35812f987450a
 +        let options: [XGramGiftFilter.Field: [String]]
 +        var artwork = XGramGiftArtworkIndex()
 +        var models: [String: Set<String>] = [:]
-+        let revision: Int
++        let revision: [XGramGiftFilter.Field: Int]
 +        let pinned: [StarGiftReference]
 +        var generation = 0
 +    }
@@ -42500,7 +42797,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..da46d5cf97509f44e7d35812f987450a
 +        let states = self.profileGifts.state
 +        if !indexOptions {
 +            return states |> map { state in
-+                return GiftPage(state: state, filter: XGramGiftFilter(), products: state.filteredGifts, options: [:], revision: 0, pinned: state.gifts.compactMap { $0.pinnedToTop ? $0.reference : nil })
++                return GiftPage(state: state, filter: XGramGiftFilter(), products: state.filteredGifts, options: [:], revision: [:], pinned: state.gifts.compactMap { $0.pinnedToTop ? $0.reference : nil })
 +            }
 +        }
 +        let indexQueue = Queue(name: "XGram.GiftFilter", qos: .userInitiated)
@@ -42537,7 +42834,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..da46d5cf97509f44e7d35812f987450a
 +            processedVersion = version
 +            guard requests.current(token) else { return nil }
 +            let products = filter.isEmpty ? gifts : index.matches.map { gifts[$0] }
-+            return GiftPage(state: state, filter: filter, products: products, options: index.options, artwork: index.artwork, models: index.models, revision: index.revision, pinned: state.gifts.compactMap { $0.pinnedToTop ? $0.reference : nil }, generation: token)
++            return GiftPage(state: state, filter: filter, products: products, options: index.options, artwork: index.artwork, models: index.models, revision: index.fieldRevisions, pinned: state.gifts.compactMap { $0.pinnedToTop ? $0.reference : nil }, generation: token)
 +        }
 +        |> deliverOnMainQueue
 +        |> mapToSignal { page -> Signal<GiftPage, NoError> in
@@ -44378,10 +44675,10 @@ index affd21ed1440f415da05739694bcb20186456cd2..259f348d5cca65813d6c501669007a23
          self.itemGridBinding.onTagTapImpl = { [weak self] in
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftChoices.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftChoices.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c024ffd357
+index 0000000000000000000000000000000000000000..58fd986087c57dd49d8bde6527df611e2237046a
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftChoices.swift
-@@ -0,0 +1,652 @@
+@@ -0,0 +1,743 @@
 +import UIKit
 +import TelegramPresentationData
 +
@@ -44397,6 +44694,7 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +    private var thumbnail: CALayer?
 +    private var stop: (() -> Void)?
 +    private var fileId: Int64?
++    private var checked: Bool?
 +    private var generation = 0
 +
 +    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -44435,6 +44733,7 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +
 +    override func prepareForReuse() {
 +        super.prepareForReuse()
++        self.checked = nil
 +        self.releaseArtwork()
 +    }
 +
@@ -44446,6 +44745,8 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +    }
 +
 +    func setChecked(_ checked: Bool) {
++        guard self.checked != checked else { return }
++        self.checked = checked
 +        self.accessibilityTraits = checked ? [.button, .selected] : .button
 +        self.accessoryType = checked ? .checkmark : .none
 +        var background = UIBackgroundConfiguration.clear()
@@ -44465,11 +44766,18 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +        self.icon.isHidden = false
 +    }
 +
-+    func display(_ value: XGramGiftThumbnail?, fallback: String, accent: UIColor) {
++    func display(_ value: XGramGiftThumbnail?, fallback: UIImage?, accent: UIColor) {
 +        if case let .sticker(id, _, _)? = value, id == self.fileId { return }
++        if case let .backdrop(inner, outer)? = value, let gradient = self.thumbnail as? CAGradientLayer {
++            CATransaction.begin()
++            CATransaction.setDisableActions(true)
++            gradient.colors = [inner.cgColor, outer.cgColor]
++            CATransaction.commit()
++            return
++        }
 +        self.releaseArtwork()
 +        self.icon.tintColor = accent
-+        self.icon.image = UIImage(systemName: fallback, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
++        self.icon.image = fallback
 +        self.swatch.layer.cornerRadius = 11
 +        self.swatch.backgroundColor = accent.withAlphaComponent(0.1)
 +        guard let value else { return }
@@ -44538,6 +44846,12 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +    private var dismissing = false
 +    private var keyboardTop: CGFloat?
 +    private var displayedQuery: String?
++    private var displayedRevision = -1
++    private var searchScheduled = false
++    private var queuedSearch: (value: String, token: Int)?
++    private var rowWindow = XGramGiftRowWindow()
++    private var rowGeneration = 0
++    private var extensionScheduled = false
 +    private var isLoading = false
 +    private var failed = false
 +    private var paused = false
@@ -44550,7 +44864,17 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +    var apply: ((Set<String>) -> Void)?
 +    var load: (() -> Void)?
 +    var closed: (() -> Void)?
++    var didShow: (() -> Void)?
++    #if XGRAM_GIFT_PROBE
++    // The test runner may observe rows several frames after publication.
++    var didPublishQuery: ((String) -> Void)?
++    var didExtendWindow: (() -> Void)?
++    private(set) var searchRuns = 0
++    private(set) var searchStarted: CFTimeInterval = 0
++    private(set) var searchFinished: CFTimeInterval = 0
++    #endif
 +    var placeholderSymbol = "gift.fill"
++    private lazy var placeholderImage = UIImage(systemName: self.placeholderSymbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
 +    var preview: ((String) -> XGramGiftThumbnail?)?
 +
 +    init(anchor: UIView, title: String, selected: Set<String>, theme: PresentationTheme, ru: Bool, reduceMotion: Bool, requests: XGramGiftSearch = XGramGiftSearch()) {
@@ -44811,6 +45135,15 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +        self.setNeedsLayout()
 +        self.layoutIfNeeded()
 +        UIAccessibility.post(notification: .screenChanged, argument: self.search)
++        // Never block the first layout on a catalogue lookup or prefetch.
++        if self.didShow != nil {
++            DispatchQueue.main.async { [weak self] in
++                guard let self, !self.dismissing, self.window != nil else { return }
++                let ready = self.didShow
++                self.didShow = nil
++                ready?()
++            }
++        }
 +        guard !self.reduceMotion && !UIAccessibility.isReduceMotionEnabled else { return }
 +        self.shell.transform = CGAffineTransform(translationX: 0, y: self.entryOffset)
 +        self.alpha = 0
@@ -44831,6 +45164,8 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +        self.endEditing(true)
 +        self.requests.advance()
 +        self.pendingRows = nil
++        self.queuedSearch = nil
++        self.didShow = nil
 +        self.activity.stopAnimating()
 +        self.preview = nil
 +        if commit { self.apply?(self.selected) }
@@ -44873,26 +45208,29 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +                cell.setChecked(self.selected.contains(name))
 +            }
 +        }
++        let controlsChanged = self.revision == -1 || self.isLoading != more || self.failed != error || self.paused != paused
 +        self.isLoading = more
 +        self.failed = error
 +        self.paused = paused
-+        self.updateStatus()
-+        self.setNeedsLayout()
-+        self.pause.isHidden = !more && !error
-+        let icon = error ? "arrow.clockwise" : (paused ? "play.fill" : "pause.fill")
-+        self.pause.setImage(UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
-+        self.pause.accessibilityLabel = error ? (self.ru ? "Повторить" : "Retry") : (paused ? (self.ru ? "Продолжить" : "Resume") : (self.ru ? "Пауза" : "Pause"))
-+        guard revision != self.revision else { return }
-+        // The index revision covers every field. Updating a different field
-+        // must not cancel an in-flight search over the same list of names.
-+        let initial = self.revision == -1
-+        self.revision = revision
-+        guard initial || self.names != names else {
++        if controlsChanged {
++            self.setNeedsLayout()
++            self.pause.isHidden = !more && !error
++            if !self.pause.isHidden {
++                let icon = error ? "arrow.clockwise" : (paused ? "play.fill" : "pause.fill")
++                self.pause.setImage(UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)), for: .normal)
++                self.pause.accessibilityLabel = error ? (self.ru ? "Повторить" : "Retry") : (paused ? (self.ru ? "Продолжить" : "Resume") : (self.ru ? "Пауза" : "Pause"))
++            }
++        }
++        // The serial indexer tracks each field separately, including removals.
++        // A new page with unchanged names may supply a better thumbnail.
++        guard revision != self.revision else {
++            if controlsChanged { self.updateStatus() }
 +            self.refreshArtwork()
 +            return
 +        }
++        self.revision = revision
 +        self.names = names
-+        self.updateStatus()
++        if self.displayedQuery != nil { self.updateStatus() }
 +        self.searchBar(self.search, textDidChange: self.search.text ?? "")
 +    }
 +
@@ -44900,25 +45238,53 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +    func searchBar(_ searchBar: UISearchBar, textDidChange value: String) {
 +        guard !self.dismissing else { return }
 +        let token = self.requests.advance()
-+        let names = self.names
-+        let requests = self.requests
 +        self.pendingRows = nil
-+        if self.displayedQuery != value {
-+            // A tap on an old row may already be queued when typing starts.
-+            self.table.allowsSelection = false
-+            if self.table.isDecelerating {
-+                self.table.setContentOffset(self.table.contentOffset, animated: false)
-+            }
-+            self.table.isScrollEnabled = false
-+        }
-+        if value.isEmpty {
-+            self.receiveRows(names, query: value)
++        self.queuedSearch = nil
++        if self.displayedQuery == value && self.displayedRevision == self.revision {
++            self.table.allowsSelection = true
 +            return
 +        }
++        if value.isEmpty {
++            self.receiveRows(self.names, query: value)
++            return
++        }
++        if self.displayedQuery != value {
++            // Only prevent activation of stale matches. Scrolling stays live.
++            self.table.allowsSelection = false
++        }
++        // Coalesce events in this turn, without a timer or a debounce delay.
++        self.queuedSearch = (value, token)
++        guard !self.searchScheduled else { return }
++        self.searchScheduled = true
++        DispatchQueue.main.async { [weak self] in
++            guard let self, !self.dismissing else { return }
++            self.searchScheduled = false
++            guard let (query, token) = self.queuedSearch, self.requests.current(token) else { return }
++            self.queuedSearch = nil
++            self.searchNames(query, token: token)
++        }
++    }
++
++    private func searchNames(_ value: String, token: Int) {
++        #if XGRAM_GIFT_PROBE
++        self.searchRuns += 1
++        #endif
++        let names = self.names
++        let requests = self.requests
 +        self.searchQueue.async { [weak self] in
++            #if XGRAM_GIFT_PROBE
++            let started = CACurrentMediaTime()
++            #endif
 +            guard let rows = requests.rows(names, matching: value, token: token) else { return }
++            #if XGRAM_GIFT_PROBE
++            let finished = CACurrentMediaTime()
++            #endif
 +            DispatchQueue.main.async { [weak self] in
 +                guard let self, !self.dismissing, requests.current(token) else { return }
++                #if XGRAM_GIFT_PROBE
++                self.searchStarted = started
++                self.searchFinished = finished
++                #endif
 +                self.receiveRows(rows, query: value)
 +            }
 +        }
@@ -44950,31 +45316,33 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +    }
 +
 +    private func showRows(_ rows: [String], query: String) {
-+        // Also unlock A → B → A if both the query and rows equal the original.
-+        self.table.isScrollEnabled = true
 +        self.table.allowsSelection = true
-+        guard self.shown != rows || self.displayedQuery != query else {
-+            self.refreshArtwork()
-+            return
-+        }
-+        var anchor: (name: String, delta: CGFloat)?
++        var anchor: (row: Int, delta: CGFloat)?
 +        if self.displayedQuery == query, let first = self.table.indexPathsForVisibleRows?.first,
-+           self.shown.indices.contains(first.row), self.table.contentOffset.y > 0 {
-+            anchor = (self.shown[first.row], self.table.contentOffset.y - self.table.rectForRow(at: first).minY)
++           self.shown.indices.contains(first.row), self.table.contentOffset.y > 0,
++           let row = XGramGiftRowWindow.position(of: self.shown[first.row], near: first.row, in: rows) {
++            anchor = (row, self.table.contentOffset.y - self.table.rectForRow(at: first).minY)
 +        }
 +        self.displayedQuery = query
++        self.displayedRevision = self.revision
 +        self.shown = rows
++        self.rowGeneration &+= 1
++        self.extensionScheduled = false
++        self.rowWindow.reset(total: rows.count, anchor: anchor?.row)
 +        self.setNeedsLayout()
 +        self.updateStatus()
 +        self.table.reloadData()
-+        if let anchor, let index = rows.firstIndex(of: anchor.name) {
-+            let path = IndexPath(row: index, section: 0)
++        if let anchor {
++            let path = IndexPath(row: anchor.row, section: 0)
 +            self.table.scrollToRow(at: path, at: .top, animated: false)
 +            let maxY = max(0, self.table.contentSize.height - self.table.bounds.height)
 +            self.table.contentOffset.y = min(maxY, max(0, self.table.rectForRow(at: path).minY + anchor.delta))
 +        } else {
 +            self.table.setContentOffset(.zero, animated: false)
 +        }
++        #if XGRAM_GIFT_PROBE
++        self.didPublishQuery?(query)
++        #endif
 +    }
 +
 +    private func flushRows() {
@@ -44991,7 +45359,7 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +        self.flushRows()
 +    }
 +
-+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { return self.shown.count }
++    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { return self.rowWindow.count }
 +    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
 +        let row = tableView.dequeueReusableCell(withIdentifier: "choice", for: indexPath)
 +        guard let cell = row as? GiftChoiceCell, self.shown.indices.contains(indexPath.row) else { return row }
@@ -45010,13 +45378,33 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +
 +    private func displayArtwork(_ cell: GiftChoiceCell) {
 +        guard !self.dismissing, let name = cell.accessibilityLabel else { return }
-+        cell.display(self.preview?(name), fallback: self.placeholderSymbol, accent: self.theme.list.itemAccentColor)
++        cell.display(self.preview?(name), fallback: self.placeholderImage, accent: self.theme.list.itemAccentColor)
 +    }
 +
 +    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
 +        guard let cell = cell as? GiftChoiceCell, let name = cell.accessibilityLabel else { return }
 +        cell.setChecked(self.selected.contains(name))
 +        self.displayArtwork(cell)
++        self.extendWindowIfNeeded(through: indexPath.row)
++    }
++
++    private func extendWindowIfNeeded(through row: Int) {
++        guard !self.extensionScheduled, self.rowWindow.needsMore(through: row, total: self.shown.count) else { return }
++        self.extensionScheduled = true
++        let generation = self.rowGeneration
++        // UIKit must finish asking for cells before its row count can change.
++        DispatchQueue.main.async { [weak self] in
++            guard let self, !self.dismissing, self.rowGeneration == generation else { return }
++            self.extensionScheduled = false
++            guard self.table.numberOfRows(inSection: 0) == self.rowWindow.count,
++                  let range = self.rowWindow.extend(through: row, total: self.shown.count) else { return }
++            UIView.performWithoutAnimation {
++                self.table.insertRows(at: range.map { IndexPath(row: $0, section: 0) }, with: .none)
++            }
++            #if XGRAM_GIFT_PROBE
++            self.didExtendWindow?()
++            #endif
++        }
 +    }
 +
 +    func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
@@ -45036,10 +45424,10 @@ index 0000000000000000000000000000000000000000..542e612f3cab5e9bf0bc7fc8fdcf77c0
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a6750959410112d32ab70c5cb5f656e54173724
+index 0000000000000000000000000000000000000000..6e053d8332803a4c42d8d47abb7b62a10b9a7e09
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
-@@ -0,0 +1,398 @@
+@@ -0,0 +1,482 @@
 +import Foundation
 +
 +struct XGramGiftFacets: Equatable {
@@ -45213,7 +45601,7 @@ index 0000000000000000000000000000000000000000..7a6750959410112d32ab70c5cb5f656e
 +    private(set) var options: [Field: [String]] = [:]
 +    private(set) var artwork = XGramGiftArtworkIndex()
 +    private(set) var matches: [Int] = []
-+    private(set) var revision = 0
++    private(set) var fieldRevisions: [Field: Int] = [:]
 +
 +    // A changed filter reuses both the compact rows and the sorted catalog.
 +    // A replacement, even one of identical size, invalidates the entire catalog.
@@ -45309,10 +45697,12 @@ index 0000000000000000000000000000000000000000..7a6750959410112d32ab70c5cb5f656e
 +        if !modelNames.isEmpty { next[.model] = modelNames }
 +        if !backdropNames.isEmpty { next[.backdrop] = backdropNames }
 +        if !symbolNames.isEmpty { next[.symbol] = symbolNames }
-+        if rebuild || self.options != next {
-+            self.revision &+= 1
-+            self.options = next
++        // Compare names here on the profile index queue, never while opening
++        // a menu on the main thread. A replacement can change only the art.
++        for field in Field.allCases where self.options[field] != next[field] {
++            self.fieldRevisions[field, default: 0] &+= 1
 +        }
++        self.options = next
 +        self.valid = true
 +        return true
 +    }
@@ -45347,6 +45737,86 @@ index 0000000000000000000000000000000000000000..7a6750959410112d32ab70c5cb5f656e
 +    }
 +}
 +
++/// Only publish a small first batch to UIKit. The complete, sorted catalogue
++/// remains the source for searching, selection, and the result counter.
++struct XGramGiftRowWindow {
++    private(set) var count = 0
++
++    mutating func reset(total: Int, anchor: Int?) {
++        let start = min(total, max(0, anchor ?? 0))
++        self.count = start + min(48, total - start)
++    }
++
++    func needsMore(through row: Int, total: Int) -> Bool {
++        return row >= 0 && row < self.count && row >= self.count - 12 && self.count < total
++    }
++
++    mutating func extend(through row: Int, total: Int) -> Range<Int>? {
++        guard self.needsMore(through: row, total: total) else { return nil }
++        let start = self.count
++        self.count += min(128, total - start)
++        return start ..< self.count
++    }
++
++    // Filtering preserves the catalogue's localizedStandardCompare order.
++    // Check an unchanged position first and allow collation ties in a new page.
++    static func position(of name: String, near previous: Int, in rows: [String]) -> Int? {
++        if rows.indices.contains(previous), rows[previous] == name { return previous }
++        var low = 0
++        var high = rows.count
++        while low < high {
++            let mid = low + (high - low) / 2
++            if rows[mid].localizedStandardCompare(name) == .orderedAscending {
++                low = mid + 1
++            } else {
++                high = mid
++            }
++        }
++        while low < rows.count, rows[low].localizedStandardCompare(name) == .orderedSame {
++            if rows[low] == name { return low }
++            low += 1
++        }
++        return nil
++    }
++}
++
++/// Most catalogue names are short ASCII titles. Avoid one Foundation
++/// collation per name and per word on that path. Mixed scripts, accents and
++/// special locale rules still use the original localized comparison.
++private struct XGramGiftSearchTerm {
++    let text: String
++    private let letters: [UInt8]
++    private let requiresCyrillic: Bool
++
++    init(_ text: String) {
++        self.text = text
++        self.letters = text.utf8.count <= 64 && text.utf8.allSatisfy({ $0 < 128 }) ? text.utf8.map(Self.lower) : []
++        self.requiresCyrillic = text.unicodeScalars.contains { (0x0410 ... 0x044f).contains($0.value) }
++    }
++
++    private static func lower(_ byte: UInt8) -> UInt8 {
++        return (65 ... 90).contains(byte) ? byte + 32 : byte
++    }
++
++    func matches(_ name: String, ascii: Bool, locale: Locale) -> Bool {
++        if ascii {
++            if self.requiresCyrillic { return false }
++            if let first = self.letters.first, let result = name.utf8.withContiguousStorageIfAvailable({ buffer -> Bool in
++                guard buffer.count >= self.letters.count else { return false }
++                for start in 0 ... (buffer.count - self.letters.count) where Self.lower(buffer[start]) == first {
++                    var i = 1
++                    while i < self.letters.count, Self.lower(buffer[start + i]) == self.letters[i] { i += 1 }
++                    if i == self.letters.count { return true }
++                }
++                return false
++            }) {
++                return result
++            }
++        }
++        return name.range(of: self.text, options: [.caseInsensitive, .diacriticInsensitive], locale: locale) != nil
++    }
++}
++
 +/// Generations invalidate queued work immediately, including A → B → A edits.
 +final class XGramGiftSearch: @unchecked Sendable {
 +    private let lock = NSLock()
@@ -45366,16 +45836,18 @@ index 0000000000000000000000000000000000000000..7a6750959410112d32ab70c5cb5f656e
 +        return self.generation == token
 +    }
 +
-+    func rows(_ names: [String], matching value: String, token: Int) -> [String]? {
++    func rows(_ names: [String], matching value: String, token: Int, locale: Locale = .current) -> [String]? {
 +        guard self.current(token) else { return nil }
 +        let query = value.trimmingCharacters(in: .whitespacesAndNewlines)
 +        if query.isEmpty { return names }
-+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init)
-+        let locale = Locale.current
++        let terms = query.split(whereSeparator: \.isWhitespace).map { XGramGiftSearchTerm(String($0)) }
++        let language = locale.identifier.prefix(2)
++        let simpleCase = language == "en" || language == "ru"
 +        var result: [String] = []
 +        for (i, name) in names.enumerated() {
 +            if i.isMultiple(of: 128) && !self.current(token) { return nil }
-+            if terms.allSatisfy({ name.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive], locale: locale) != nil }) {
++            let ascii = simpleCase && name.utf8.allSatisfy { $0 < 128 }
++            if terms.allSatisfy({ $0.matches(name, ascii: ascii, locale: locale) }) {
 +                result.append(name)
 +            }
 +        }
@@ -45440,10 +45912,10 @@ index 0000000000000000000000000000000000000000..7a6750959410112d32ab70c5cb5f656e
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilterBar.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilterBar.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..de9dc6a86042b98bf5a2ac782ce2fc610ac8b7e4
+index 0000000000000000000000000000000000000000..50d1824fe4b381d9c34a4d27a43fc310826d7569
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilterBar.swift
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,273 @@
 +import UIKit
 +import Display
 +import UIKitRuntimeUtils
@@ -45520,9 +45992,13 @@ index 0000000000000000000000000000000000000000..de9dc6a86042b98bf5a2ac782ce2fc61
 +              let button = self.buttons[field], button.window != nil else { return }
 +        let original = list.requestedGiftFilter.selected(field)
 +        let picker = XGramGiftChoices(anchor: button, title: self.title(field), selected: original, theme: theme, ru: self.russian, reduceMotion: self.reduceMotion)
-+        let thumbnails = list.giftThumbnailSource(for: field)
-+        picker.preview = { name in thumbnails.thumbnail(name) }
-+        thumbnails.updated = { [weak picker] in picker?.refreshArtwork() }
++        picker.didShow = { [weak self, weak picker, weak list] in
++            guard let self, let list, let picker, self.choices === picker, self.list === list else { return }
++            let thumbnails = list.giftThumbnailSource(for: field)
++            picker.preview = { name in thumbnails.thumbnail(name) }
++            thumbnails.updated = { [weak picker] in picker?.refreshArtwork() }
++            self.updatePicker(list)
++        }
 +        switch field {
 +        case .collection: picker.placeholderSymbol = "gift.fill"
 +        case .model: picker.placeholderSymbol = "cube.fill"
@@ -45560,10 +46036,11 @@ index 0000000000000000000000000000000000000000..de9dc6a86042b98bf5a2ac782ce2fc61
 +
 +    private func updatePicker(_ list: GiftsListView) {
 +        guard let choices, let field = self.openField else { return }
-+        choices.refresh(list.giftOptions[field] ?? [], revision: list.optionsRevision, more: list.filterHasMore, paused: list.giftOptionsPaused, error: list.giftOptionsFailed, applied: list.requestedGiftFilter.selected(field))
-+        if list.filterHasMore && !list.giftOptionsPaused && !list.giftOptionsFailed {
-+            DispatchQueue.main.async { [weak self, weak list] in
-+                guard let self, let list, self.list === list, self.choices != nil else { return }
++        choices.refresh(list.giftOptions[field] ?? [], revision: list.optionsRevision[field] ?? 0, more: list.filterHasMore, paused: list.giftOptionsPaused, error: list.giftOptionsFailed, applied: list.requestedGiftFilter.selected(field))
++        if choices.window != nil, choices.didShow == nil, list.filterHasMore && !list.giftOptionsPaused && !list.giftOptionsFailed {
++            DispatchQueue.main.async { [weak self, weak list, weak choices] in
++                guard let self, let list, let choices, self.list === list, self.choices === choices,
++                      choices.window != nil, list.giftOptionsOpen else { return }
 +                list.requestGiftOptions()
 +            }
 +        }
