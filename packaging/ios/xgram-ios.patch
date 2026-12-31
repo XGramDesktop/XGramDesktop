@@ -12283,10 +12283,10 @@ index 0000000000000000000000000000000000000000..9d3080b9691d80c2d8e94223f2fa38c2
 +                self.assertRegex(result.stdout, r"XGRAM_MUSIC_BYTES resident_warm=[1-9]\d+ resident_10=[1-9]\d+ resident_20=[1-9]\d+ peak=[1-9]\d+")
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..6441d9a521b234dfc582d89d28ef593846443ab6
+index 0000000000000000000000000000000000000000..1b3baad532fd8fae57f689280533939528db6fb5
 --- /dev/null
 +++ b/build-system/xgram/test_lab_privacy.py
-@@ -0,0 +1,424 @@
+@@ -0,0 +1,433 @@
 +from pathlib import Path
 +import shutil
 +import subprocess
@@ -12617,6 +12617,15 @@ index 0000000000000000000000000000000000000000..6441d9a521b234dfc582d89d28ef5938
 +
 +
 +class ResetSettings(unittest.TestCase):
++    def test_reset_after_migration_and_account_recheck(self):
++        reset = source(CORE / "Settings/XGramSettingsReset.swift").split("public static func apply(")[1]
++        self.assertLess(reset.index("XGramPreferences.migrate(defaults: defaults)"), reset.index("defaults.removeObject("))
++        ui = source(SETTINGS / "XGramSettingsResetController.swift")
++        checked = ui.split("appliedOnce = true")[1].split("xgramResetPreferences()")[0]
++        self.assertIn("activeAccountContexts", checked)
++        self.assertIn("$0.1 === context", checked)
++        self.assertIn("owner?.window != nil", checked)
++
 +    def test_explicit_scope_and_confirmation(self):
 +        ui = source(SETTINGS / "XGramSettingsResetController.swift")
 +        reset = source(CORE / "Settings/XGramSettingsReset.swift")
@@ -23800,7 +23809,7 @@ index 0000000000000000000000000000000000000000..2472d4b618b974a98b6ddafac0c9489f
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsController.swift b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..699d349c37038872ac4829ee802ec628708db8c4
+index 0000000000000000000000000000000000000000..447dfb6bffdb780a05f9b4f10c13800b0be80caf
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsController.swift
 @@ -0,0 +1,968 @@
@@ -24352,7 +24361,7 @@ index 0000000000000000000000000000000000000000..699d349c37038872ac4829ee802ec628
 +            controller.view.endEditing(true)
 +            controller.push(xgramAppearanceSettingsController(context: context, focus: id))
 +        case .resetXGram:
-+            xgramConfirmSettingsReset(context: context, completed: { [weak controller] in
++            xgramConfirmSettingsReset(context: context, owner: controller, completed: { [weak controller] in
 +                searchText = ""
 +                refresh()
 +                controller?.dismiss()
@@ -24774,10 +24783,10 @@ index 0000000000000000000000000000000000000000..699d349c37038872ac4829ee802ec628
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramSettingsResetController.swift b/submodules/SettingsUI/Sources/XGramSettingsResetController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..7ab50fb340df001ca3ceed1daec1c221622509fd
+index 0000000000000000000000000000000000000000..b4488bac2420fbcbd959121303602e34cf5e7332
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramSettingsResetController.swift
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,53 @@
 +import AccountContext
 +import AlertUI
 +import Display
@@ -24788,7 +24797,7 @@ index 0000000000000000000000000000000000000000..7ab50fb340df001ca3ceed1daec1c221
 +import TelegramPresentationData
 +import TelegramUIPreferences
 +
-+func xgramConfirmSettingsReset(context: AccountContext, completed: @escaping () -> Void) {
++func xgramConfirmSettingsReset(context: AccountContext, owner: ViewController, completed: @escaping () -> Void) {
 +    let strings = context.sharedContext.currentPresentationData.with { $0.strings }
 +    let ru = strings.baseLanguageCode.hasPrefix("ru")
 +    let title = ru ? "Сбросить настройки XGram?" : "Reset XGram Settings?"
@@ -24796,10 +24805,16 @@ index 0000000000000000000000000000000000000000..7ab50fb340df001ca3ceed1daec1c221
 +        ? "Сбросятся настройки XGram на устройстве и в этом аккаунте. Режимы призрака и стримера выключатся. Telegram снова сможет отправлять отметки. Запись журналов остановится. Переписки, архивы, журналы, шаблоны, правила, исключения и аккаунты сохранятся."
 +        : "This resets XGram settings on this device and for this account. Ghost Mode and Streamer Mode will turn off. Telegram may send receipts again. Logging will stop. Chats, archives, logs, templates, rules, exceptions and accounts will be kept."
 +    var appliedOnce = false
-+    let confirm = TextAlertAction(type: .destructiveAction, title: ru ? "Сбросить настройки" : "Reset Settings", action: {
-+        guard !appliedOnce else { return }
++    let confirm = TextAlertAction(type: .destructiveAction, title: ru ? "Сбросить настройки" : "Reset Settings", action: { [weak owner] in
++        guard !appliedOnce, owner?.window != nil else { return }
 +        appliedOnce = true
-+        let _ = (context.account.xgramResetPreferences()
++        let _ = (context.sharedContext.activeAccountContexts
++        |> take(1)
++        |> deliverOnMainQueue
++        |> mapToSignal { [weak owner] _, accounts, _ -> Signal<Bool, NoError> in
++            guard owner?.window != nil, accounts.contains(where: { $0.1 === context }) else { return .complete() }
++            return context.account.xgramResetPreferences()
++        }
 +        |> deliverOnMainQueue).startStandalone(next: { applied in
 +            guard applied else {
 +                let message = ru ? "Не удалось прочитать настройки аккаунта. Сброс отменён." : "Could not read account settings. Reset cancelled."
@@ -28485,10 +28500,10 @@ index 0000000000000000000000000000000000000000..48710834bff766c4bf857a62ad25e1c4
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramSettingsReset.swift b/submodules/TelegramCore/Sources/Settings/XGramSettingsReset.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..a8fd2bcfc8e157cb60c7be1964c4248513eb5f93
+index 0000000000000000000000000000000000000000..99e82cfe2f6ad00bcd6895a4462988939005a4c4
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramSettingsReset.swift
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,41 @@
 +import Foundation
 +
 +/// Reset only known UI settings and this account's enable switches. In particular
@@ -28512,6 +28527,9 @@ index 0000000000000000000000000000000000000000..a8fd2bcfc8e157cb60c7be1964c42485
 +    ]
 +
 +    public static func apply(defaults: UserDefaults, accountId: Int64) {
++        // An initial migration can also write direct UI keys such as
++        // confirmStories. Run it before removing any of those values.
++        XGramPreferences.migrate(defaults: defaults)
 +        for option in self.options { defaults.removeObject(forKey: "XGram." + option) }
 +        defaults.removeObject(forKey: "XGram.sendQuietByDefault.\(accountId)")
 +        defaults.removeObject(forKey: "XGram.folder.\(accountId)")
@@ -32418,15 +32436,29 @@ index 0000000000000000000000000000000000000000..3e321f6cca6c75a8ef74b189f8f3a207
 +}
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramSettingsResetTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramSettingsResetTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..f25fb36906162bca9dd8d78f7cb6f72bbab152fb
+index 0000000000000000000000000000000000000000..b96c53ef86d2c61a6344a801f9f46120fa440401
 --- /dev/null
 +++ b/submodules/TelegramCore/Tests/StateSync/XGramSettingsResetTests.swift
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,44 @@
 +import Foundation
 +import XCTest
 +@testable import TelegramCore
 +
 +final class XGramSettingsResetTests: XCTestCase {
++    func testFirstResetDoesNotBringBackTheLegacyStoryChoice() throws {
++        let suite = UUID().uuidString
++        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
++        defer { store.removePersistentDomain(forName: suite) }
++        store.set(true, forKey: "XGram.test.master")
++        store.set(true, forKey: "XGram.test.B10")
++        store.set(true, forKey: "XGram.test.A11")
++        XGramSettingsReset.apply(defaults: store, accountId: 8)
++        XCTAssertNil(store.object(forKey: "XGram.confirmStories"))
++        XCTAssertTrue(store.bool(forKey: XGramPreferences.prefix + "A11"))
++        XGramPreferences.migrate(defaults: store)
++        XCTAssertNil(store.object(forKey: "XGram.confirmStories"))
++    }
++
 +    func testResetLeavesContentOtherAccountsAndUnknownKeysUntouched() throws {
 +        let suite = UUID().uuidString
 +        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
