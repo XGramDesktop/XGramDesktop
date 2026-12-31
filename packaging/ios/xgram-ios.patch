@@ -11495,6 +11495,96 @@ index 0000000000000000000000000000000000000000..a8fed932536eb4e161c3bdfd8b9a56a2
 +                "build-system/xgram/HubArchiveChecks.swift", "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
+diff --git a/build-system/xgram/test_hub_regressions.py b/build-system/xgram/test_hub_regressions.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ce9ebd2eeb585b47b97475e0cdf68f3b45396649
+--- /dev/null
++++ b/build-system/xgram/test_hub_regressions.py
+@@ -0,0 +1,84 @@
++"""Offline regression guards for account retirement, preview and selection ownership."""
++from pathlib import Path
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++HUB = (MODULES / "ChatListUI/Sources/XGramAccountHub.swift").read_text(encoding="utf-8")
++PREVIEW = (MODULES / "TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift").read_text(encoding="utf-8")
++GESTURE = (MODULES / "Display/Source/ItemRangeSelectionGesture.swift").read_text(encoding="utf-8")
++
++
++class HubRegressionTests(unittest.TestCase):
++    def test_interrupted_drag_is_restored_before_hiding_or_retiring_an_owner(self):
++        activity = HUB.split("private func updatePageActivity()", 1)[1].split("private func cancelPageMerge", 1)[0]
++        accounts = HUB.split("private func updateAccounts(", 1)[1].split("private func flushPendingPages", 1)[0]
++        self.assertIn("self.cancelRangeSelection()", activity)
++        self.assertIn("self.cancelRangeSelection()", accounts)
++        self.assertLess(accounts.index("self.cancelRangeSelection()"), accounts.index("self.accounts = next"))
++        cancel = HUB.split("private func cancelRangeSelection()", 1)[1].split("private func installRangeSelection", 1)[0]
++        self.assertIn("drag.initial.intersection(self.visibleKeys)", cancel)
++        self.assertLess(cancel.index("self.drag = nil"), cancel.index("self.rangeGesture?.isEnabled = false"))
++        self.assertIn("self.rangeGesture = gesture", HUB)
++
++    def test_entering_selection_consumes_the_pending_search_before_hiding_the_field(self):
++        selection = HUB.split("private func setSelectionMode(", 1)[1].split("func focusHubSearch(", 1)[0]
++        self.assertIn("self.searchRevision &+= 1", selection)
++        self.assertLess(selection.index('self.searchText = self.searchBar.text ?? ""'), selection.index("self.updateSnapshot()"))
++        keyboard = HUB.split("func focusHubSearch(", 1)[1].split("@objc func composeInHub()", 1)[0]
++        self.assertIn("!self.isSelecting", keyboard)
++        self.assertIn("!self.hubCovered", keyboard)
++
++    def test_prefetched_row_rechecks_visual_and_accessible_selection(self):
++        self.assertIn("willDisplay cell: UITableViewCell", HUB)
++        display = HUB.split("willDisplay cell: UITableViewCell", 1)[1].split("didSelectRowAt indexPath", 1)[0]
++        self.assertIn("self.selection.contains(key)", display)
++        self.assertIn("self.configure(cell, for: key", display)
++        self.assertIn("self.item?.selected == selected", HUB)
++        self.assertIn("cell.accessibilityTraits = selected", HUB)
++
++    def test_synchronous_observer_rejection_cannot_present_a_closed_preview(self):
++        build = PREVIEW.split("source.observe(context:", 1)[1]
++        self.assertIn("guard !source.closed", build)
++        self.assertLess(build.index("return nil"), build.index("return menu"))
++        self.assertIn("gesture?.cancel()", build)
++        self.assertIn("guard !self.closed", PREVIEW.split("func animatedIn()", 1)[1].split("public enum", 1)[0])
++
++    def test_retired_session_dismisses_the_hub_chat_preview_and_cannot_open_from_it(self):
++        self.assertIn("private weak var chatPreview: ContextController?", HUB)
++        accounts = HUB.split("private func updateAccounts(", 1)[1].split("private func flushPendingPages", 1)[0]
++        self.assertIn("retired.contains(previewAccountId)", accounts)
++        self.assertIn("self.chatPreview?.dismiss()", accounts)
++        preview = HUB.split("private func previewChat(", 1)[1].split("private func confirmRemoval(", 1)[0]
++        close = preview.split("dismissPreview = {", 1)[1]
++        self.assertIn("self.chatPreview === menu", close)
++        self.assertLess(close.index("self.accounts[key.accountId] === owner"), close.index("self.accountUsage.openChat("))
++
++    def test_compose_uses_the_login_shown_to_the_user_even_if_the_id_is_reused(self):
++        compose = HUB.split("@objc func composeInHub()", 1)[1].split("func scrollViewDidScroll(", 1)[0]
++        self.assertIn("self.accounts[id] === owner", compose)
++        self.assertIn("let owner = self.accounts[option.id]", compose)
++        self.assertIn("open(option.id, owner)", compose)
++        self.assertLess(compose.index("self.accounts[id] === owner"), compose.index("makeComposeController"))
++
++    def test_retired_login_is_released_from_prefetched_and_reusable_cells(self):
++        self.assertIn("NSHashTable<XGramAccountHubCell>.weakObjects()", HUB)
++        self.assertIn("self?.loadedCells.add(cell)", HUB)
++        retirement = HUB.split("private func updateAccounts(", 1)[1].split("private func flushPendingPages", 1)[0]
++        self.assertIn("self.loadedCells.allObjects", retirement)
++        self.assertIn("retired.contains(key.accountId)", retirement)
++        self.assertIn("cell.releaseAccount()", retirement)
++        cell = HUB.split("func releaseAccount()", 1)[1].split("func display(", 1)[0]
++        for marker in ("self.node?.visibility = .none", "self.node = nil", "self.item = nil",
++                       "self.preview = nil", "self.key = nil", "self.accessibilityLabel = nil",
++                       "self.accessibilityValue = nil", "self.previewSource.contextGesture?.cancel()"):
++            self.assertIn(marker, cell)
++        display = HUB.split("func display(_ item:", 1)[1].split("private func render(", 1)[0]
++        self.assertIn("self.isAccessibilityElement = true", display)
++
++    def test_only_the_latest_boundary_pause_can_wake_the_same_display_link(self):
++        step = GESTURE.split("private func step(", 1)[1].split("public override func touchesEnded", 1)[0]
++        self.assertIn("self.pauseRevision &+= 1", step)
++        self.assertLess(step.index("let revision = self.pauseRevision"), step.index("asyncAfter"))
++        self.assertLess(step.index("self.pauseRevision == revision"), step.index("link.isPaused = false"))
++        self.assertIn("self.displayLink === link", step.split("asyncAfter", 1)[1])
 diff --git a/build-system/xgram/test_hub_resources.py b/build-system/xgram/test_hub_resources.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..4bac59f33248b2c8b1de8267a57d1ae0eaa63d86
@@ -14349,10 +14439,10 @@ index 0000000000000000000000000000000000000000..ef2eee6818f18485fd48f1a4e30912ba
 +        self.assertIn("marker.hasEffect(incoming: incoming", selection)
 diff --git a/build-system/xgram/test_xgram_people.py b/build-system/xgram/test_xgram_people.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..737da58b7af0df5977c57897fb5c5e1a36d4eb1a
+index 0000000000000000000000000000000000000000..a4e75f9d1f1c5390fd488953a231e43b6e3bec90
 --- /dev/null
 +++ b/build-system/xgram/test_xgram_people.py
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,128 @@
 +"""Cross-module wiring checks for account, Hub and contacts actions."""
 +from pathlib import Path
 +import unittest
@@ -14388,7 +14478,10 @@ index 0000000000000000000000000000000000000000..737da58b7af0df5977c57897fb5c5e1a
 +        self.assertIn("count == self.requestedCount", pages)
 +        accounts = source.split("private func updateAccounts(", 1)[1].split("private func updatePages(", 1)[0]
 +        self.assertIn("next[id] !== owner", accounts)
-+        self.assertIn("self.drag = nil", accounts)
++        self.assertLess(accounts.index("self.cancelRangeSelection()"), accounts.index("self.accounts = next"))
++        cancel = source.split("private func cancelRangeSelection()", 1)[1].split("private func installRangeSelection", 1)[0]
++        self.assertLess(cancel.index("self.drag = nil"), cancel.index("self.rangeGesture?.isEnabled = false"))
++        self.assertIn("self.updateSelection(drag.initial.intersection(self.visibleKeys))", cancel)
 +        self.assertIn("self.pendingPages = nil", accounts)
 +        # After retiring the first of A/B/C, the menu and rows must both
 +        # describe B as account 1 even while a refresh is waiting for C.
@@ -16047,10 +16140,10 @@ index 5c7f1190b2dabfd3981a25c262510f1645f46448..44ed0da34b8e147cb72acd669f5a95f6
      public let theme: PresentationTheme
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872045032a2
+index 0000000000000000000000000000000000000000..db0ec793eb4d9a341450cdf8e419c66e01dfd259
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1608 @@
+@@ -0,0 +1,1686 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -16271,6 +16364,26 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +        self.node?.setHighlighted(highlighted, at: .zero, animated: animated && !UIAccessibility.isReduceMotionEnabled)
 +    }
 +
++    func showsSelection(editing: Bool, selected: Bool) -> Bool {
++        return self.item?.editing == editing && self.item?.selected == selected
++    }
++
++    func releaseAccount() {
++        self.preview = nil
++        self.previewSource.contextGesture?.cancel()
++        self.previewSource.isGestureEnabled = false
++        self.node?.visibility = .none
++        self.accountBadge.removeFromSuperview()
++        self.node?.view.removeFromSuperview()
++        self.node = nil
++        self.item = nil
++        self.key = nil
++        self.isAccessibilityElement = false
++        self.accessibilityLabel = nil
++        self.accessibilityValue = nil
++        self.accessibilityTraits = []
++    }
++
 +    func display(_ item: ChatListItem, key: XGramAccountHubChatKey, nextIsPinned: Bool, width: CGFloat) {
 +        let animate = self.key == key && self.window != nil && !UIAccessibility.isReduceMotionEnabled
 +            && (self.item?.editing != item.editing || self.item?.selected != item.selected)
@@ -16285,7 +16398,8 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +            node.avatarContainerNode.view.addSubview(self.accountBadge)
 +            self.node = node
 +        }
-+        if self.key != key { self.previewSource.contextGesture?.cancel() }
++        if self.key != key || self.item?.context !== item.context { self.previewSource.contextGesture?.cancel() }
++        self.isAccessibilityElement = true
 +        self.previewSource.isGestureEnabled = true
 +        self.key = key
 +        self.item = item
@@ -16329,6 +16443,7 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +private final class XGramAccountHubController: TelegramBaseController, XGramHubChats, UITableViewDelegate, UISearchBarDelegate {
 +    private let accountContext: AccountContext
 +    private let tableView = UITableView(frame: .zero, style: .plain)
++    private let loadedCells = NSHashTable<XGramAccountHubCell>.weakObjects()
 +    private let searchBar = UISearchBar()
 +    private let accountButton = UIButton(type: .system)
 +    private let folders: ChatListFilterTabContainerNode
@@ -16375,7 +16490,10 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +    private let accountUsage: XGramHubAccountUsage<AccountRecordId>
 +    private var accounts: [AccountRecordId: AccountContext] = [:]
 +    private var interactions: [AccountRecordId: ChatListNodeInteraction] = [:]
++    private weak var chatPreview: ContextController?
++    private var previewAccountId: AccountRecordId?
 +    private var visibleKeys: [XGramAccountHubChatKey] = []
++    private weak var rangeGesture: ItemRangeSelectionGesture?
 +    private var drag: ItemRangeSelection<XGramAccountHubChatKey>?
 +    private var lastDragKey: XGramAccountHubChatKey?
 +    private var hubCovered = true
@@ -16513,6 +16631,7 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +            guard let cell = tableView.dequeueReusableCell(withIdentifier: "Chat", for: indexPath) as? XGramAccountHubCell else {
 +                return nil
 +            }
++            self?.loadedCells.add(cell)
 +            self?.configure(cell, for: key, index: indexPath.row)
 +            return cell
 +        })
@@ -16699,10 +16818,11 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +        if active {
 +            self.searchText = self.searchBar.text ?? ""
 +        } else {
-+            self.drag = nil
 +            self.cancelPageMerge()
 +            self.pendingPages = nil
++            self.cancelRangeSelection()
 +        }
++        self.rangeGesture?.isEnabled = active && self.isSelecting
 +        self.pageActivity.set(active)
 +    }
 +
@@ -16716,11 +16836,25 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +        self.pendingPages = nil
 +        let next = Dictionary(uniqueKeysWithValues: active.map { ($0.0, $0.1) })
 +        let retired = Set(self.accounts.compactMap { id, owner -> AccountRecordId? in next[id] !== owner ? id : nil })
++        if !retired.isEmpty {
++            self.cancelRangeSelection()
++        }
 +        self.accounts = next
 +        if !retired.isEmpty { self.accountUsage.accounts.subtract(retired) }
 +        self.accountUsage.accounts = Set(self.accounts.keys)
 +        if !retired.isEmpty {
-+            self.drag = nil
++            if let previewAccountId = self.previewAccountId, retired.contains(previewAccountId) {
++                self.chatPreview?.dismiss()
++                self.chatPreview = nil
++                self.previewAccountId = nil
++            }
++            // UITableView can keep an offscreen cell in its reuse pool long
++            // after logout. Both ChatListItem and its node retain the owner.
++            for cell in self.loadedCells.allObjects {
++                if let key = cell.key, retired.contains(key.accountId) {
++                    cell.releaseAccount()
++                }
++            }
 +            self.interactions = self.interactions.filter { !retired.contains($0.key) }
 +            self.accountOptions.removeAll { retired.contains($0.id) }
 +            if let filteredAccount = self.filteredAccount, retired.contains(filteredAccount) {
@@ -16949,7 +17083,10 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +    }
 +
 +    private func configure(_ cell: XGramAccountHubCell, for key: XGramAccountHubChatKey, index: Int) {
-+        guard let row = self.rows[key], let owner = self.accounts[key.accountId] else { return }
++        guard let row = self.rows[key], let owner = self.accounts[key.accountId] else {
++            cell.releaseAccount()
++            return
++        }
 +        let interaction: ChatListNodeInteraction
 +        if let existing = self.interactions[key.accountId] {
 +            interaction = existing
@@ -17248,6 +17385,17 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +        return self.dataSource?.itemIdentifier(for: index)
 +    }
 +
++    private func cancelRangeSelection() {
++        guard let drag = self.drag else { return }
++        // UIKit can reset synchronously on disable or later on the next run
++        // loop. Resolve the old range once, before replacing account rows.
++        self.drag = nil
++        self.lastDragKey = nil
++        self.rangeGesture?.isEnabled = false
++        self.updateSelection(drag.initial.intersection(self.visibleKeys))
++        self.rangeGesture?.isEnabled = self.isSelecting && !self.hubCovered && self.accountUsage.foreground
++    }
++
 +    private func installRangeSelection(on view: UIView) {
 +        let gesture = ItemRangeSelectionGesture(prepare: { [weak self] point in
 +            guard let self, self.isSelecting, let key = self.key(at: point) else { return nil }
@@ -17279,6 +17427,8 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +            self.flushPendingPages()
 +        })
 +        gesture.autoscrollView = self.tableView
++        gesture.isEnabled = self.isSelecting && !self.hubCovered && self.accountUsage.foreground
++        self.rangeGesture = gesture
 +        view.addGestureRecognizer(gesture)
 +        self.tableView.panGestureRecognizer.require(toFail: gesture)
 +    }
@@ -17301,10 +17451,15 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +        self.drag = nil
 +        self.flushPendingPages()
 +        self.isSelecting = enabled
++        self.rangeGesture?.isEnabled = enabled && !self.hubCovered && self.accountUsage.foreground
 +        self.selection.removeAll()
 +        if let initial { self.selection.insert(initial) }
 +        if self.isSelecting {
++            // Finish a delayed search before its controls disappear. A callback
++            // from the keyboard must not reorder a range under the user's finger.
 +            self.searchBar.resignFirstResponder()
++            self.searchRevision &+= 1
++            self.searchText = self.searchBar.text ?? ""
 +        }
 +        self.updateSnapshot()
 +        self.requestLayout(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .animated(duration: 0.3, curve: .spring))
@@ -17318,27 +17473,31 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +        self.searchText = query ?? ""
 +        self.updateSnapshot(keepPosition: false)
 +        DispatchQueue.main.async { [weak self] in
-+            self?.searchBar.becomeFirstResponder()
++            guard let self, !self.isSelecting, !self.hubCovered, self.accountUsage.foreground else { return }
++            self.searchBar.becomeFirstResponder()
 +        }
 +    }
 +
 +    @objc func composeInHub() {
-+        let open: (AccountRecordId) -> Void = { [weak self] id in
-+            guard let self, let owner = self.accounts[id],
++        let open: (AccountRecordId, AccountContext) -> Void = { [weak self] id, owner in
++            guard let self, self.accounts[id] === owner,
 +                  let navigation = self.accountContext.sharedContext.mainWindow?.viewController as? NavigationController else { return }
 +            self.accountUsage.openChat(id)
 +            navigation.pushViewController(owner.sharedContext.makeComposeController(context: owner))
 +        }
 +        self.searchBar.resignFirstResponder()
 +        if let id = self.filteredAccount ?? (self.accountOptions.count == 1 ? self.accountOptions.first?.id : nil) {
-+            open(id)
++            if let owner = self.accounts[id] { open(id, owner) }
 +            return
 +        }
 +        guard !self.accountOptions.isEmpty else { return }
 +        let sheet = UIAlertController(title: self.text("Send from", "Отправить от имени"), message: nil, preferredStyle: .actionSheet)
 +        for (index, option) in self.accountOptions.enumerated() {
++            guard let owner = self.accounts[option.id] else { continue }
 +            let name = option.name.isEmpty ? self.text("Account", "Аккаунт") : option.name
-+            sheet.addAction(UIAlertAction(title: "\(index + 1). \(name)", style: .default, handler: { _ in open(option.id) }))
++            sheet.addAction(UIAlertAction(title: "\(index + 1). \(name)", style: .default, handler: { [weak owner] _ in
++                if let owner { open(option.id, owner) }
++            }))
 +        }
 +        sheet.addAction(UIAlertAction(title: self.currentPresentationData.strings.Common_Cancel, style: .cancel))
 +        sheet.popoverPresentationController?.sourceView = self.accountButton
@@ -17424,8 +17583,11 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +        }
 +        let source = xgramHubPreviewSource(controller: preview, node: node, navigation: navigation)
 +        let menu = makeContextController(context: owner, presentationData: self.currentPresentationData, source: source, items: items, gesture: gesture)
-+        dismissPreview = { [weak self, weak menu] animateIn in
-+            guard let self, let menu else { return {} }
++        self.chatPreview = menu
++        self.previewAccountId = key.accountId
++        dismissPreview = { [weak self, weak menu, weak owner] animateIn in
++            guard let self, let menu, self.chatPreview === menu,
++                  let owner, self.accounts[key.accountId] === owner else { return {} }
 +            if animateIn {
 +                self.accountUsage.openChat(key.accountId)
 +                menu.statusBar.statusBarStyle = .Ignore
@@ -17497,6 +17659,15 @@ index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872
 +            self.updateSnapshot(keepPosition: false)
 +        }
 +        searchBar.resignFirstResponder()
++    }
++
++    func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
++        // Prefetched rows can be configured before a drag changes the visible
++        // cells. Keep both the native check and VoiceOver's selected trait current.
++        guard let cell = cell as? XGramAccountHubCell, let key = cell.key,
++              self.dataSource?.itemIdentifier(for: indexPath) == key,
++              !cell.showsSelection(editing: self.isSelecting, selected: self.selection.contains(key)) else { return }
++        self.configure(cell, for: key, index: indexPath.row)
 +    }
 +
 +    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -37616,10 +37787,10 @@ index 0000000000000000000000000000000000000000..07231b6eac6f64df788e8b9dd45939a0
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..ad99c71380cc0aea670dea39b1d983079fde0f45
+index 0000000000000000000000000000000000000000..c58d46474001e1f0b0165e999f1e7a36194bbc22
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,179 @@
 +import UIKit
 +import Display
 +import SwiftSignalKit
@@ -37637,6 +37808,7 @@ index 0000000000000000000000000000000000000000..ad99c71380cc0aea670dea39b1d98307
 +    private weak var sourceView: UIView?
 +    private let observer = MetaDisposable()
 +    private let usage = MetaDisposable()
++    private var didAttachObserver = false
 +    private(set) var closed = false
 +
 +    init(list: ChatListController, sourceView: UIView) {
@@ -37659,11 +37831,14 @@ index 0000000000000000000000000000000000000000..ad99c71380cc0aea670dea39b1d98307
 +            guard let self, !self.closed else { return }
 +            guard let foreground else {
 +                self.stop()
-+                menu?.dismiss()
++                // The initial state can arrive synchronously, before make()
++                // has returned a menu to present. Reject that preview below.
++                if self.didAttachObserver { menu?.dismiss() }
 +                return
 +            }
 +            self.usage.set(foreground ? shared.setAccountUserInterfaceInUse(owner.account.id) : nil)
 +        }))
++        self.didAttachObserver = true
 +    }
 +
 +    func stop() {
@@ -37688,6 +37863,7 @@ index 0000000000000000000000000000000000000000..ad99c71380cc0aea670dea39b1d98307
 +    }
 +
 +    func animatedIn() {
++        guard !self.closed else { return }
 +        self.controller.didAppearInContextPreview()
 +    }
 +}
@@ -37779,6 +37955,10 @@ index 0000000000000000000000000000000000000000..ad99c71380cc0aea670dea39b1d98307
 +            willDismiss?()
 +        }
 +        source.observe(context: context, owner: owner, menu: menu)
++        guard !source.closed else {
++            gesture?.cancel()
++            return nil
++        }
 +        list.interceptPeerSelection = { [weak menu, weak source] peerId, _, messageId in
 +            guard source?.closed == false else { return true }
 +            // Consume the tap even while dismissing. The preview has no navigation stack.
