@@ -14604,6 +14604,133 @@ index 0000000000000000000000000000000000000000..af3f18afb6b657aa2fc6735d856d4781
 +
 +if __name__ == "__main__":
 +    unittest.main()
+diff --git a/build-system/xgram/test_player_lifetime.py b/build-system/xgram/test_player_lifetime.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ecd4f6316eedcaaf370039f4308a3e8211b1fc40
+--- /dev/null
++++ b/build-system/xgram/test_player_lifetime.py
+@@ -0,0 +1,121 @@
++"""Offline source guards for player handoff, queue changes and idle work."""
++from pathlib import Path
++import unittest
++
++
++UI = Path(__file__).resolve().parents[2] / "submodules/TelegramUI/Sources"
++
++
++def section(source, start, end):
++    return source.split(start, 1)[1].split(end, 1)[0]
++
++
++class PlayerLifetimeTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.session = (UI / "XGramMusicSession.swift").read_text(encoding="utf-8")
++        cls.manager = (UI / "MediaManager.swift").read_text(encoding="utf-8")
++        cls.model = (UI / "XGramMusicModel.swift").read_text(encoding="utf-8")
++        cls.player = (UI / "SharedMediaPlayer.swift").read_text(encoding="utf-8")
++        cls.sheet = (UI / "XGramMusicController.swift").read_text(encoding="utf-8")
++        cls.overlay = (UI / "OverlayAudioPlayerControlsNode.swift").read_text(encoding="utf-8")
++
++    def test_pause_or_replacement_invalidates_already_resolved_song(self):
++        # Permissions can already be resolved while MediaManager is still
++        # waiting for musicPlaybackSettings or mediaPlaybackStoredState.
++        install = section(self.manager, "public func setPlaylist(", "public func playlistControl(")
++        self.assertIn("XGramMusicSession.pendingStart(for: playlist?.1)", install)
++        self.assertIn("if pendingStart == nil,", install)
++        self.assertLess(install.index("mediaPlaybackStoredState("), install.index("guard pendingStart?() != false"))
++        self.assertLess(install.index("guard pendingStart?() != false"), install.index("strongSelf.musicMediaPlayer?.stop()"))
++        cancel = section(self.session, "func cancelPending()", "func movePlayback(")
++        self.assertIn("self.installing = nil", cancel)
++        handoff = section(self.session, "static func pendingStart(", "deinit {")
++        for token in ("[weak session, weak playlist]", "session.installing === playlist",
++                      "session.request == request", "self.resolving === session"):
++            self.assertIn(token, handoff)
++        play = section(self.session, "func play(_ track:", "func xgramMusicQueueItems(")
++        self.assertLess(play.index("self.installing = playlist"), play.index("mediaManager.setPlaylist("))
++        self.assertNotIn("Self.resolving = nil", play.split("let location: PeerMessagesPlaylistLocation")[1])
++
++    def test_seek_cannot_reuse_same_message_id_in_a_different_account(self):
++        # Playlist identity consists only of id and location. Two logins may
++        # both have a copy of the same public channel message.
++        install = section(self.manager, "public func setPlaylist(", "public func playlistControl(")
++        music = install.split("case .music, .file:")[1]
++        self.assertIn("strongSelf.musicMediaPlayer?.engine.account === context.account", music)
++        self.assertIn("strongSelf.musicMediaPlayer?.type == type", music)
++
++    def test_native_previous_track_as_suggestion_does_not_reverse_manual_queue(self):
++        # A -> B, Telegram suggests A again. Enqueue C after A. If A remains
++        # in history too, started(A) treats Next as Previous and reinserts B.
++        enqueue = section(self.model, "mutating func enqueue(", "mutating func remove(")
++        self.assertIn("if !self.edited, let suggested = self.next.first", enqueue)
++        self.assertLess(enqueue.index("self.history.removeAll { $0 == suggested }"),
++                        enqueue.index("self.edited = true"))
++
++    def test_manual_queue_stops_automatic_prefetch_of_native_suggestion(self):
++        # Switching to and from manual mode doesn't emit a native playlist
++        # event. Drop an already-running prefetch as well as future ones.
++        self.assertIn("self.queueMode.set(self.queue.edited)", self.session)
++        self.assertIn("ValuePromise<Bool>(false, ignoreRepeated: true)", self.session)
++        self.assertIn("self.queueModeDisposable =", self.player)
++        self.assertIn("self.queueModeDisposable?.dispose()", self.player)
++        self.assertIn("self.updatePrefetchItems(item: state.item", self.player)
++        prefetch = self.player.split("private func updatePrefetchItems(", 1)[1]
++        self.assertIn("if !self.manualMusicQueue, let playbackData", prefetch)
++        self.assertIn("self.prefetchDisposable.set(nil)", prefetch)
++
++    def test_retired_player_cannot_resume_prefetch_when_session_stops(self):
++        # MediaManager can call session.stopped() after player.stop() and
++        # before releasing its last reference to the old player.
++        stop = section(self.player, "func stop() {", "private func updatePrefetchItems(")
++        self.assertIn("self.queueModeDisposable?.dispose()", stop)
++        self.assertIn("self.queueModeDisposable = nil", stop)
++        self.assertIn("self.prefetchDisposable.dispose()", stop)
++
++    def test_automatic_next_cannot_cancel_explicit_selection_still_being_resolved(self):
++        end = section(self.player, "playbackItem.setActionAtEnd({", "switch strongSelf.playlist.looping")
++        self.assertIn("XGramMusicSession.hasPendingPlayback", end)
++        self.assertIn("static var hasPendingPlayback: Bool { self.resolving != nil }", self.session)
++
++    def test_timer_change_does_not_rebuild_pending_and_history_rows(self):
++        notice = section(self.sheet, "forName: XGramMusicSession.changed", "self.pageChanged()")
++        self.assertIn("(changed && self.selectedMusicTab == .queue)", notice)
++        self.assertIn("self.renderedUnavailable != self.session.unavailable", notice)
++        self.assertIn("self.updateControls()", notice)
++
++    def test_equal_titles_do_not_leave_the_previous_profile_file_attached(self):
++        # Two .ogg tracks can have identical displayData including nil albumArt.
++        # Sharing, profile actions and artwork must follow the actual source.
++        change = section(self.overlay, "var itemUpdated = false", "self.chapterDisposable =")
++        self.assertIn("strongSelf.currentFileReference?.media !== fileReference?.media", change)
++        self.assertIn("if itemUpdated || strongSelf.displayData != displayData", change)
++        self.assertIn("strongSelf.currentFileReference = fileReference", change)
++        self.assertIn("strongSelf.currentAlbumArtInitialized = false", change)
++        self.assertIn("strongSelf.shareNode.isHidden = true", change)
++
++    def test_forwarded_copy_in_a_new_playlist_slot_restarts_the_same_document(self):
++        # SharedMediaPlaybackDataSource equality compares the file and flags,
++        # not message identity. Only a queued transition should restart a copy.
++        state = section(self.player, "let previousPlaybackItem =", "strongSelf.playbackItem = nil")
++        self.assertIn("strongSelf.type == .music && strongSelf.scheduledPlaybackAction != nil", state)
++        self.assertIn("!areSharedMediaPlaylistItemIdsEqual(", state)
++        self.assertIn("if musicItemChanged || state.item?.playbackData !=", state)
++
++    def test_pause_while_next_is_loading_also_changes_the_scheduled_action(self):
++        control = section(self.player, "case let .playback(action):", "case let .seek(timestamp):")
++        self.assertIn("self.stateValue?.loading == true", control)
++        self.assertIn("self.scheduledPlaybackAction = .pause", control)
++        self.assertIn("self.scheduledPlaybackAction = .play", control)
++
++    def test_cover_preferences_do_not_relayout_player_on_unrelated_changes(self):
++        node = (UI / "OverlayAudioPlayerControllerNode.swift").read_text(encoding="utf-8")
++        art = (UI.parents[1] / "PhotoResources/Sources/XGramProfileMusicArt.swift").read_text(encoding="utf-8")
++        for source in (node, art):
++            observer = source.split("addObserver(forName: XGramPreferences.changed", 1)[1]
++            self.assertIn('if let key = note.object as? String, key != "B19" { return }', observer)
++
++
++if __name__ == "__main__":
++    unittest.main()
 diff --git a/build-system/xgram/test_player_resources.py b/build-system/xgram/test_player_resources.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..cb4b2090159131e4013bcbb7bac28307b200c043
@@ -22523,10 +22650,10 @@ index cee02dca80d7f677cc047ae2d5566c089867be4c..e895173499bcae2d7cfe70f3731b41de
                      return .single(Tuple(nil, nil, false))
 diff --git a/submodules/PhotoResources/Sources/XGramProfileMusicArt.swift b/submodules/PhotoResources/Sources/XGramProfileMusicArt.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..dac6109fcc8271de9c60321deb6e2f2d3c58585b
+index 0000000000000000000000000000000000000000..7f27bd7d0d4a2d35f86a87a0ccb37230f91c72e8
 --- /dev/null
 +++ b/submodules/PhotoResources/Sources/XGramProfileMusicArt.swift
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,195 @@
 +import UIKit
 +import ImageIO
 +import SwiftSignalKit
@@ -22620,7 +22747,8 @@ index 0000000000000000000000000000000000000000..dac6109fcc8271de9c60321deb6e2f2d
 +            layer.startPoint = CGPoint(x: 0, y: 0.5)
 +            layer.endPoint = CGPoint(x: 1, y: 0.5)
 +        }
-+        self.preferences = NotificationCenter.default.addObserver(forName: XGramPreferences.changed, object: nil, queue: .main) { [weak self] _ in
++        self.preferences = NotificationCenter.default.addObserver(forName: XGramPreferences.changed, object: nil, queue: .main) { [weak self] note in
++            if let key = note.object as? String, key != "B19" { return }
 +            if !XGramPreferences.enabled("B19") { self?.reset() }
 +        }
 +    }
@@ -54431,7 +54559,7 @@ index 848961dda6317529e36e62582c068c1f4f568a78..75b2eff1c5a54e3dbed307bff545eae7
          self.audioSessionDisposable = nil
          audioSessionDisposable?.dispose()
 diff --git a/submodules/TelegramUI/Sources/MediaManager.swift b/submodules/TelegramUI/Sources/MediaManager.swift
-index 5d611cda9fa85f1373b78cd1d2fc572881d33690..c7aeac1b378f320dee4db8e40e7bf70af5845570 100644
+index 5d611cda9fa85f1373b78cd1d2fc572881d33690..97d222eb4bdab7c2b9081f05a13d8cd27917b08e 100644
 --- a/submodules/TelegramUI/Sources/MediaManager.swift
 +++ b/submodules/TelegramUI/Sources/MediaManager.swift
 @@ -132,6 +132,10 @@ public final class MediaManagerImpl: NSObject, MediaManager {
@@ -54445,17 +54573,36 @@ index 5d611cda9fa85f1373b78cd1d2fc572881d33690..c7aeac1b378f320dee4db8e40e7bf70a
                  if let musicMediaPlayer = self.musicMediaPlayer {
                      let type = musicMediaPlayer.type
                      let account = musicMediaPlayer.engine.account
-@@ -522,6 +526,9 @@ public final class MediaManagerImpl: NSObject, MediaManager {
+@@ -522,6 +526,10 @@ public final class MediaManagerImpl: NSObject, MediaManager {
      
      public func setPlaylist(_ playlist: (AccountContext, SharedMediaPlaylist)?, type: MediaManagerPlayerType, control: SharedMediaPlayerControlAction) {
          assert(Queue.mainQueue().isCurrent())
-+        if type != .voice || playlist != nil {
++        let pendingStart = type == .music ? XGramMusicSession.pendingStart(for: playlist?.1) : nil
++        if pendingStart == nil, type != .voice || playlist != nil {
 +            XGramMusicSession.cancelPendingPlayback()
 +        }
          let inputData: Signal<(AccountContext, SharedMediaPlaylist, MusicPlaybackSettings, MediaPlaybackStoredState?)?, NoError>
          if let (context, playlist) = playlist {
              inputData = self.accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.musicPlaybackSettings])
-@@ -637,6 +644,12 @@ public final class MediaManagerImpl: NSObject, MediaManager {
+@@ -544,6 +552,7 @@ public final class MediaManagerImpl: NSObject, MediaManager {
+         
+         self.setPlaylistByTypeDisposables.set((inputData
+         |> deliverOnMainQueue).startStrict(next: { [weak self] inputData in
++            guard pendingStart?() != false else { return }
+             if let strongSelf = self {
+                 let nextPlayerIndex = strongSelf.nextPlayerIndex
+                 strongSelf.nextPlayerIndex += 1
+@@ -592,7 +601,8 @@ public final class MediaManagerImpl: NSObject, MediaManager {
+                     case .music, .file:
+                         strongSelf.voiceMediaPlayer?.control(.playback(.pause))
+                         if let (context, playlist, settings, storedState) = inputData {
+-                            if areSharedMediaPlaylistsEqual(playlist, strongSelf.musicMediaPlayer?.playlist), case .seek = control {
++                            if strongSelf.musicMediaPlayer?.engine.account === context.account, strongSelf.musicMediaPlayer?.type == type,
++                               areSharedMediaPlaylistsEqual(playlist, strongSelf.musicMediaPlayer?.playlist), case .seek = control {
+                                 strongSelf.musicMediaPlayer?.control(control)
+                             } else {
+                                 strongSelf.musicMediaPlayer?.stop()
+@@ -637,6 +647,12 @@ public final class MediaManagerImpl: NSObject, MediaManager {
              case .voice:
                  self.voiceMediaPlayer?.control(control)
              case .music, .file:
@@ -54735,7 +54882,7 @@ index 07e01f8cdf1e5ef681d42480e1555eb9be656301..3a434026d024fda516fa8c8007334dd7
                      var elevatedLayout = true
                      if case .chat = urlContext {
 diff --git a/submodules/TelegramUI/Sources/OverlayAudioPlayerControllerNode.swift b/submodules/TelegramUI/Sources/OverlayAudioPlayerControllerNode.swift
-index 14821932aafbc7539380329e7278b9079f080e99..f34da6548edb62b49d906d89603e6c639bf41263 100644
+index 14821932aafbc7539380329e7278b9079f080e99..fa29bfaa0bdcd13b2773151c9724a6638f30bd6f 100644
 --- a/submodules/TelegramUI/Sources/OverlayAudioPlayerControllerNode.swift
 +++ b/submodules/TelegramUI/Sources/OverlayAudioPlayerControllerNode.swift
 @@ -43,6 +43,7 @@ final class OverlayAudioPlayerControllerNode: ViewControllerTracingNode, ASGestu
@@ -54746,20 +54893,21 @@ index 14821932aafbc7539380329e7278b9079f080e99..f34da6548edb62b49d906d89603e6c63
      private let historyBackgroundNode: ASDisplayNode
      private let historyBackgroundContentNode: ASDisplayNode
      private let historyFrameNode: SparseNode
-@@ -444,6 +445,12 @@ final class OverlayAudioPlayerControllerNode: ViewControllerTracingNode, ASGestu
+@@ -444,6 +445,13 @@ final class OverlayAudioPlayerControllerNode: ViewControllerTracingNode, ASGestu
          self.controlsNode.requestSearchByArtist = { [weak self] artist in
              self?.requestSearchByArtist(artist)
          }
 +        if self.type == .music {
 +            self.updateXGramMusic()
-+            self.xgramPreferences = NotificationCenter.default.addObserver(forName: XGramPreferences.changed, object: nil, queue: .main) { [weak self] _ in
++            self.xgramPreferences = NotificationCenter.default.addObserver(forName: XGramPreferences.changed, object: nil, queue: .main) { [weak self] note in
++                if let key = note.object as? String, key != "B19" { return }
 +                self?.updateXGramMusic()
 +            }
 +        }
          
          self.controlsNode.requestLayout = { [weak self] transition in
              if let self, let validLayout = self.validLayout {
-@@ -620,12 +627,21 @@ final class OverlayAudioPlayerControllerNode: ViewControllerTracingNode, ASGestu
+@@ -620,12 +628,21 @@ final class OverlayAudioPlayerControllerNode: ViewControllerTracingNode, ASGestu
      }
      
      deinit {
@@ -54781,7 +54929,7 @@ index 14821932aafbc7539380329e7278b9079f080e99..f34da6548edb62b49d906d89603e6c63
      override func didLoad() {
          super.didLoad()
          
-@@ -1506,6 +1522,9 @@ final class OverlayAudioPlayerControllerNode: ViewControllerTracingNode, ASGestu
+@@ -1506,6 +1523,9 @@ final class OverlayAudioPlayerControllerNode: ViewControllerTracingNode, ASGestu
              }
              
              var items: [ContextMenuItem] = []
@@ -54792,7 +54940,7 @@ index 14821932aafbc7539380329e7278b9079f080e99..f34da6548edb62b49d906d89603e6c63
                  items.append(
                      .action(ContextMenuActionItem(text: presentationData.strings.MediaPlayer_ContextMenu_SaveTo, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/DownloadTone"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, _ in
 diff --git a/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift b/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift
-index 65615fd4668bede44cabc9d894aa3b0238404176..6b22a044f495c722c51291249dbf7fb5c8e335fa 100644
+index 65615fd4668bede44cabc9d894aa3b0238404176..cb28fd6531aa1d920358503a79616663123be413 100644
 --- a/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift
 +++ b/submodules/TelegramUI/Sources/OverlayAudioPlayerControlsNode.swift
 @@ -200,6 +200,10 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
@@ -54815,7 +54963,70 @@ index 65615fd4668bede44cabc9d894aa3b0238404176..6b22a044f495c722c51291249dbf7fb5
          self.addSubnode(self.shareNode)
          
          self.addSubnode(self.leftDurationLabel)
-@@ -579,6 +585,11 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+@@ -376,11 +382,18 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+             }
+             var itemUpdated = false
+             var valueItemId: SharedMediaPlaylistItemId?
++            var fileReference: FileMediaReference?
+             if let (_, value, _) = value, case let .state(state) = value {
+                 valueItemId = state.item.id
++                if case let .telegramFile(reference, isCopyProtected, _)? = state.item.playbackData?.source {
++                    fileReference = reference
++                    strongSelf.shareNode.isHidden = isCopyProtected || forceCopyProtected
++                }
+             }
+-            if !areSharedMediaPlaylistItemIdsEqual(valueItemId, strongSelf.currentItemId) {
++            if fileReference == nil { strongSelf.shareNode.isHidden = true }
++            if !areSharedMediaPlaylistItemIdsEqual(valueItemId, strongSelf.currentItemId) || strongSelf.currentFileReference?.media !== fileReference?.media {
+                 strongSelf.currentItemId = valueItemId
++                strongSelf.currentAlbumArtInitialized = false
+                 strongSelf.scrubberNode.ignoreSeekId = nil
+                 itemUpdated = true
+             }
+@@ -458,21 +471,14 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+             }
+             strongSelf.updateScrubberAccessibility(position: nil)
+             
+-            if strongSelf.displayData != displayData {
++            // Distinct files can have identical metadata and no album art.
++            if itemUpdated || strongSelf.displayData != displayData {
+                 strongSelf.displayData = displayData
+-                          
+-                if let (_, valueOrLoading, _) = value, case let .state(value) = valueOrLoading, let source = value.item.playbackData?.source {
+-                    switch source {
+-                        case let .telegramFile(fileReference, _, _):
+-                            strongSelf.currentFileReference = fileReference
+-                            if let size = fileReference.media.size {
+-                                strongSelf.scrubberNode.bufferingStatus = strongSelf.engine.resources.resourceRangesStatus(resource: EngineMediaResource(fileReference.media.resource))
+-                                |> map { ranges -> (RangeSet<Int64>, Int64) in
+-                                    return (ranges, size)
+-                                }
+-                            } else {
+-                                strongSelf.scrubberNode.bufferingStatus = nil
+-                            }
++                strongSelf.currentFileReference = fileReference
++                if let fileReference, let size = fileReference.media.size {
++                    strongSelf.scrubberNode.bufferingStatus = strongSelf.engine.resources.resourceRangesStatus(resource: EngineMediaResource(fileReference.media.resource))
++                    |> map { ranges -> (RangeSet<Int64>, Int64) in
++                        return (ranges, size)
+                     }
+                 } else {
+                     strongSelf.scrubberNode.bufferingStatus = nil
+@@ -480,13 +486,6 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+                 strongSelf.updateLabels(transition: .immediate)
+             }
+             
+-            if let (_, valueOrLoading, _) = value, case let .state(value) = valueOrLoading, let source = value.item.playbackData?.source {
+-                switch source {
+-                case let .telegramFile(_, isCopyProtected, _):
+-                    strongSelf.shareNode.isHidden = isCopyProtected || forceCopyProtected
+-                }
+-            }
+-            
+             if itemUpdated {
+                 strongSelf.requestLayout?(.animated(duration: 0.2, curve: .easeInOut))
+             }
+@@ -579,6 +578,11 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
          self.rateButton.addTarget(self, action: #selector(self.rateButtonPressed), forControlEvents: .touchUpInside)
          self.artistButton.addTarget(self, action: #selector(self.artistPressed), forControlEvents: .touchUpInside)
          
@@ -54827,7 +55038,7 @@ index 65615fd4668bede44cabc9d894aa3b0238404176..6b22a044f495c722c51291249dbf7fb5
          self.artistButton.highligthedChanged = { [weak self] highlighted in
              if let strongSelf = self {
                  if highlighted {
-@@ -779,7 +790,7 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+@@ -779,7 +783,7 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
          let sideInset: CGFloat = 20.0
          
          let infoLabelsLeftInset: CGFloat = 53.0
@@ -54836,7 +55047,7 @@ index 65615fd4668bede44cabc9d894aa3b0238404176..6b22a044f495c722c51291249dbf7fb5
          
          let infoVerticalOrigin: CGFloat = 21.0
          
-@@ -810,10 +821,22 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+@@ -810,10 +814,22 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
                  self.view.addSubview(titleView)
              }
              let titleText = titleString?.string ?? ""
@@ -54861,7 +55072,7 @@ index 65615fd4668bede44cabc9d894aa3b0238404176..6b22a044f495c722c51291249dbf7fb5
          }
          
          let makeDescriptionLayout = TextNode.asyncLayout(self.descriptionNode)
-@@ -826,7 +849,11 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+@@ -826,7 +842,11 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
          transition.updateFrame(node: self.descriptionNode, frame: descriptionFrame)
          let _ = descriptionApply()
          
@@ -54874,7 +55085,7 @@ index 65615fd4668bede44cabc9d894aa3b0238404176..6b22a044f495c722c51291249dbf7fb5
          // The artist reads as a button when it searches by artist, as text otherwise (the text node is never an element).
          let descriptionText = descriptionString?.string ?? ""
          self.artistButton.accessibilityLabel = descriptionText
-@@ -954,6 +981,24 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+@@ -954,6 +974,24 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
          self.updateLabels(transition: transition)
          
          transition.updateFrame(node: self.shareNode, frame: CGRect(origin: CGPoint(x: width - rightInset - sideInset - 34.0, y: infoVerticalOrigin), size: CGSize(width: 42.0, height: 42.0)))
@@ -54899,7 +55110,7 @@ index 65615fd4668bede44cabc9d894aa3b0238404176..6b22a044f495c722c51291249dbf7fb5
          
          let albumArtSize = CGSize(width: 46.0, height: 46.0)
          let makeAlbumArtLayout = self.albumArtNode.asyncLayout()
-@@ -961,6 +1006,19 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+@@ -961,6 +999,19 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
          applyAlbumArt()
          let albumArtFrame = CGRect(origin: CGPoint(x: leftInset + sideInset, y: infoVerticalOrigin - 3.0), size: albumArtSize)
          transition.updateFrame(node: self.albumArtNode, frame: albumArtFrame)
@@ -54919,7 +55130,7 @@ index 65615fd4668bede44cabc9d894aa3b0238404176..6b22a044f495c722c51291249dbf7fb5
          
          let scrubberVerticalOrigin: CGFloat = infoVerticalOrigin + 58.0
          let scrubberInset: CGFloat = 9.0
-@@ -1089,6 +1147,10 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
+@@ -1089,6 +1140,10 @@ final class OverlayAudioPlayerControlsNode: ASDisplayNode {
          self.requestCollapse?()
      }
      
@@ -54974,7 +55185,7 @@ index 6182073cca8334142f9da00c7d9ca1e54567820e..7c6f31bd734b875aa311419116a1bc3a
                  if let primaryId = primaryId {
                      if let index = self.activeAccountsValue?.accounts.firstIndex(where: { $0.0 == primaryId }) {
 diff --git a/submodules/TelegramUI/Sources/SharedMediaPlayer.swift b/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
-index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..57f31d2260867241e8cd6182a32552a086347b8e 100644
+index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..f711fe34cf5356d424fccea1f700f5b7da6f9abd 100644
 --- a/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
 +++ b/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
 @@ -158,9 +158,13 @@ final class SharedMediaPlayer {
@@ -54991,7 +55202,47 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..57f31d2260867241e8cd6182a32552a0
                  switch playbackItem {
                  case let .audio(player):
                      self.audioPlayerValue.set(.single(player))
-@@ -261,9 +265,16 @@ final class SharedMediaPlayer {
+@@ -188,6 +192,8 @@ final class SharedMediaPlayer {
+     
+     private var currentPrefetchItems: (SharedMediaPlaybackDataSource, SharedMediaPlaybackDataSource)?
+     private let prefetchDisposable = MetaDisposable()
++    private var queueModeDisposable: Disposable?
++    private var manualMusicQueue = false
+     
+     let type: MediaManagerPlayerType
+     
+@@ -214,13 +220,29 @@ final class SharedMediaPlayer {
+         playlist.currentItemDisappeared = { [weak self] in
+             self?.cancelled?()
+         }
++
++        if type == .music {
++            // Editing Up Next doesn't change Telegram's native playlist.
++            // Stop its speculative download until native order is restored.
++            self.queueModeDisposable = XGramMusicSession.get(engine.account).manualQueueMode.startStrict(next: { [weak self] manual in
++                guard let self else { return }
++                self.manualMusicQueue = manual
++                if let state = self.stateValue {
++                    self.updatePrefetchItems(item: state.item, previousItem: state.previousItem, nextItem: state.nextItem, ordering: state.order)
++                }
++            })
++        }
+         
+         self.stateDisposable = (playlist.state
+         |> deliverOnMainQueue).startStrict(next: { [weak self] state in
+             if let strongSelf = self {
+                 let previousPlaybackItem = strongSelf.playbackItem
+                 strongSelf.updatePrefetchItems(item: state.item, previousItem: state.previousItem, nextItem: state.nextItem, ordering: state.order)
+-                if state.item?.playbackData != strongSelf.stateValue?.item?.playbackData {
++                // Forwarded copies may point at exactly the same document. A
++                // Next/Previous command still has to start the new slot.
++                let musicItemChanged = strongSelf.type == .music && strongSelf.scheduledPlaybackAction != nil
++                    && !areSharedMediaPlaylistItemIdsEqual(state.item?.id, strongSelf.stateValue?.item?.id)
++                if musicItemChanged || state.item?.playbackData != strongSelf.stateValue?.item?.playbackData {
+                     if let playbackItem = strongSelf.playbackItem {
+                         switch playbackItem {
+                             case .audio:
+@@ -261,9 +283,19 @@ final class SharedMediaPlayer {
                      }
                      if let playbackItem = strongSelf.playbackItem {
                          playbackItem.setForceAudioToSpeaker(strongSelf.forceAudioToSpeaker)
@@ -55006,10 +55257,13 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..57f31d2260867241e8cd6182a32552a0
 +                                        strongSelf.control(.playback(.pause))
 +                                        return
 +                                    }
++                                    // An explicit choice can still be resolving as
++                                    // the previous item reaches its last frame.
++                                    if strongSelf.type == .music, XGramMusicSession.hasPendingPlayback { return }
                                      switch strongSelf.playlist.looping {
                                          case .item:
                                              strongSelf.playbackItem?.seek(0.0)
-@@ -335,6 +346,13 @@ final class SharedMediaPlayer {
+@@ -335,6 +367,13 @@ final class SharedMediaPlayer {
                  
                  let updatePlaybackState = strongSelf.stateValue != state || strongSelf.playbackItem != previousPlaybackItem
                  strongSelf.stateValue = state
@@ -55023,7 +55277,15 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..57f31d2260867241e8cd6182a32552a0
                  
                  if updatePlaybackState {
                      let playlistId = strongSelf.playlist.id
-@@ -437,9 +455,18 @@ final class SharedMediaPlayer {
+@@ -419,6 +458,7 @@ final class SharedMediaPlayer {
+         self.markItemAsPlayedDisposable.dispose()
+         self.inForegroundDisposable?.dispose()
+         self.playbackStateValueDisposable?.dispose()
++        self.queueModeDisposable?.dispose()
+         self.prefetchDisposable.dispose()
+         self.audioLevelDisposable.dispose()
+         
+@@ -437,9 +477,18 @@ final class SharedMediaPlayer {
          }
      }
      
@@ -55042,7 +55304,7 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..57f31d2260867241e8cd6182a32552a0
                  self.scheduledPlaybackAction = .play
                  self.playlist.control(.next)
              case .previous:
-@@ -447,10 +474,14 @@ final class SharedMediaPlayer {
+@@ -447,10 +496,32 @@ final class SharedMediaPlayer {
                  if let playbackStateValue = self._playbackStateValue, case let .item(item) = playbackStateValue, item.status.duration > threshold, item.status.timestamp > threshold {
                      self.control(.seek(0.0))
                  } else {
@@ -55054,17 +55316,49 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..57f31d2260867241e8cd6182a32552a0
 +                if self.type == .music, case .pause = action {
 +                    XGramMusicSession.get(self.engine.account).cancelPending()
 +                }
++                // While Telegram resolves Next it still exposes the previous
++                // item. Pausing only that item would autoplay the new one.
++                if self.type == .music, self.stateValue?.loading == true, let scheduled = self.scheduledPlaybackAction {
++                    switch action {
++                    case .pause:
++                        self.scheduledPlaybackAction = .pause
++                    case .play:
++                        self.scheduledPlaybackAction = .play
++                    case .togglePlayPause:
++                        if case .pause = scheduled {
++                            self.scheduledPlaybackAction = .play
++                        } else {
++                            self.scheduledPlaybackAction = .pause
++                        }
++                    }
++                    if case .pause? = self.scheduledPlaybackAction { self.playbackItem?.pause() }
++                    return
++                }
                  if let playbackItem = self.playbackItem {
                      switch action {
                          case .play:
-@@ -489,6 +520,7 @@ final class SharedMediaPlayer {
+@@ -489,6 +560,12 @@ final class SharedMediaPlayer {
      }
      
      func stop() {
 +        self.playbackGeneration &+= 1
++        if self.type == .music {
++            self.queueModeDisposable?.dispose()
++            self.queueModeDisposable = nil
++            self.prefetchDisposable.dispose()
++        }
          if let playbackItem = self.playbackItem {
              switch playbackItem {
                  case let .audio(player):
+@@ -501,7 +578,7 @@ final class SharedMediaPlayer {
+     
+     private func updatePrefetchItems(item: SharedMediaPlaylistItem?, previousItem: SharedMediaPlaylistItem?, nextItem: SharedMediaPlaylistItem?, ordering: MusicPlaybackSettingsOrder) {
+         var prefetchItems: (SharedMediaPlaybackDataSource, SharedMediaPlaybackDataSource)?
+-        if let playbackData = item?.playbackData {
++        if !self.manualMusicQueue, let playbackData = item?.playbackData {
+             switch ordering {
+                 case .regular:
+                     if let previousItem = previousItem?.playbackData {
 diff --git a/submodules/TelegramUI/Sources/TelegramRootController.swift b/submodules/TelegramUI/Sources/TelegramRootController.swift
 index 66e74ffebe12e295a3f297687ff5eff0853a9bf4..167c072d5e0a800bb483f669dc6079141770a404 100644
 --- a/submodules/TelegramUI/Sources/TelegramRootController.swift
@@ -55612,7 +55906,7 @@ index 0000000000000000000000000000000000000000..54d42ba2d92d79cc34f374a4a31a3347
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicController.swift b/submodules/TelegramUI/Sources/XGramMusicController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..325bc2d085ebfede2654ccc4dc9c4d5d28380656
+index 0000000000000000000000000000000000000000..8a399e2c67298ebfdde08b5f7d29cce8771be5ee
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicController.swift
 @@ -0,0 +1,897 @@
@@ -55831,7 +56125,7 @@ index 0000000000000000000000000000000000000000..325bc2d085ebfede2654ccc4dc9c4d5d
 +            let changed = self.queueRevision != self.session.queueRevision
 +            self.queueRevision = self.session.queueRevision
 +            if changed { self.library.refresh() }
-+            if self.selectedMusicTab == .queue || self.renderedUnavailable != self.session.unavailable {
++            if (changed && self.selectedMusicTab == .queue) || self.renderedUnavailable != self.session.unavailable {
 +                self.reload()
 +            } else {
 +                self.updateControls()
@@ -56809,10 +57103,10 @@ index 0000000000000000000000000000000000000000..33fadd7d01e2153168ee1f7e5dc34266
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicModel.swift b/submodules/TelegramUI/Sources/XGramMusicModel.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6368b50f0cd53f09d2af62f4f408ba306569ebf4
+index 0000000000000000000000000000000000000000..a628ff9c473a63492b3095d66ffc1ea42a4e6f04
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicModel.swift
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,246 @@
 +import Foundation
 +
 +struct XGramTrackMetadata {
@@ -57024,6 +57318,11 @@ index 0000000000000000000000000000000000000000..6368b50f0cd53f09d2af62f4f408ba30
 +
 +    mutating func enqueue(_ key: Key, first: Bool) {
 +        guard key != self.current else { return }
++        // A native suggestion can also be the last history entry, for
++        // example after reversing playback order. Next must not act as Back.
++        if !self.edited, let suggested = self.next.first {
++            self.history.removeAll { $0 == suggested }
++        }
 +        self.edited = true
 +        self.history.removeAll { $0 == key }
 +        self.next.removeAll { $0 == key }
@@ -57056,10 +57355,10 @@ index 0000000000000000000000000000000000000000..6368b50f0cd53f09d2af62f4f408ba30
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicSession.swift b/submodules/TelegramUI/Sources/XGramMusicSession.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..fa77f5919f4c6c4f4cf81a67804549c228beff04
+index 0000000000000000000000000000000000000000..2ff5fc11a5c61d56e0a32937207592158d2b183b
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicSession.swift
-@@ -0,0 +1,368 @@
+@@ -0,0 +1,394 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -57146,12 +57445,16 @@ index 0000000000000000000000000000000000000000..fa77f5919f4c6c4f4cf81a67804549c2
 +    typealias ID = EngineMedia.Id
 +    private var tracks: [ID: XGramMusicTrack] = [:]
 +    private var queue = XGramMusicQueue<ID>()
++    private let queueMode = ValuePromise<Bool>(false, ignoreRepeated: true)
++    var manualQueueMode: Signal<Bool, NoError> { self.queueMode.get() }
 +    private var pendingWrap: (target: XGramMusicTrack, revision: UInt64, direction: XGramMusicQueue<ID>.Wrap)?
 +    private var suggested: XGramMusicTrack?
 +    private let loading = MetaDisposable()
 +    // The shared manager has one playback destination. A pending resolution in
 +    // an idle account must not replace a song started from another account.
 +    private static weak var resolving: XGramMusicSession?
++    static var hasPendingPlayback: Bool { self.resolving != nil }
++    private weak var installing: SharedMediaPlaylist?
 +    private(set) var queueRevision: UInt64 = 0
 +    private var request: UInt64 = 0
 +    private(set) var unavailable = false
@@ -57164,6 +57467,20 @@ index 0000000000000000000000000000000000000000..fa77f5919f4c6c4f4cf81a67804549c2
 +
 +    static func cancelPendingPlayback() {
 +        self.resolving?.cancelPending()
++    }
++
++    // The manager reads settings and the saved position after message access
++    // is resolved. Keep the command cancellable until it replaces the player.
++    static func pendingStart(for playlist: SharedMediaPlaylist?) -> (() -> Bool)? {
++        guard let session = self.resolving, let playlist, session.installing === playlist else { return nil }
++        let request = session.request
++        return { [weak session, weak playlist] in
++            guard let session, let playlist, self.resolving === session,
++                  session.request == request, session.installing === playlist else { return false }
++            self.resolving = nil
++            session.installing = nil
++            return true
++        }
 +    }
 +
 +    deinit {
@@ -57249,6 +57566,7 @@ index 0000000000000000000000000000000000000000..fa77f5919f4c6c4f4cf81a67804549c2
 +    private func notify(queueChanged: Bool = true) {
 +        if queueChanged {
 +            self.queueRevision &+= 1
++            self.queueMode.set(self.queue.edited)
 +            if self.tracks.count > self.queue.history.count + self.queue.next.count + (self.queue.current == nil ? 0 : 1) {
 +                let ids = Set(self.queue.history + self.queue.next + [self.queue.current].compactMap { $0 })
 +                self.tracks = self.tracks.filter { ids.contains($0.key) }
@@ -57325,6 +57643,7 @@ index 0000000000000000000000000000000000000000..fa77f5919f4c6c4f4cf81a67804549c2
 +
 +    func cancelPending() {
 +        self.request &+= 1
++        self.installing = nil
 +        self.pendingWrap = nil
 +        self.loading.set(nil)
 +        if Self.resolving === self { Self.resolving = nil }
@@ -57378,9 +57697,13 @@ index 0000000000000000000000000000000000000000..fa77f5919f4c6c4f4cf81a67804549c2
 +        |> timeout(12, queue: .mainQueue(), alternate: .single(false))
 +        |> take(1)
 +        |> deliverOnMainQueue).startStrict(next: { [weak self, weak context] allowed in
-+            guard let self, let context, self.request == request, Self.resolving === self else { return }
-+            Self.resolving = nil
++            guard let self, self.request == request, Self.resolving === self else { return }
++            guard let context else {
++                self.cancelPending()
++                return
++            }
 +            guard allowed else {
++                Self.resolving = nil
 +                self.unavailable = true
 +                self.notify(queueChanged: false)
 +                return
@@ -57388,6 +57711,7 @@ index 0000000000000000000000000000000000000000..fa77f5919f4c6c4f4cf81a67804549c2
 +            if self.unavailable {
 +                self.unavailable = false
 +                self.notify(queueChanged: false)
++                guard self.request == request, Self.resolving === self else { return }
 +            }
 +            let location: PeerMessagesPlaylistLocation
 +            if let id = track.messageId {
@@ -57401,6 +57725,7 @@ index 0000000000000000000000000000000000000000..fa77f5919f4c6c4f4cf81a67804549c2
 +            if let wrap, revision == self.queueRevision {
 +                self.pendingWrap = (track, revision, wrap)
 +            }
++            self.installing = playlist
 +            context.sharedContext.mediaManager.setPlaylist((context, playlist), type: .music, control: .playback(.play))
 +        }))
 +    }
