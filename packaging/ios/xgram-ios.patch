@@ -10145,10 +10145,10 @@ index 0000000000000000000000000000000000000000..7a263321ce179d7b7d7528e272385809
 +        self.assertIn("self.button.accessibilityLabel = component.accessibilityLabel", view)
 diff --git a/build-system/xgram/test_device_contact_binding.py b/build-system/xgram/test_device_contact_binding.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..2bcf86b99fee109dc87c2a6979952ce8c4a0e99f
+index 0000000000000000000000000000000000000000..0d4cdd2eee2a50d260f6af75404af45d69bcce29
 --- /dev/null
 +++ b/build-system/xgram/test_device_contact_binding.py
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,67 @@
 +"""Offline source guards for delayed iPhone contact deletion. No Contacts access."""
 +from pathlib import Path
 +import unittest
@@ -10178,12 +10178,22 @@ index 0000000000000000000000000000000000000000..2bcf86b99fee109dc87c2a6979952ce8
 +        self.assertIn("take(1)", API)
 +        self.assertIn("impl.deleteContactsWithAppSpecificReferences(", MANAGER)
 +
-+    def test_returning_to_the_tab_displays_a_pending_warning(self):
-+        self.assertIn("self.pendingDeviceContactWarning = true", LIST)
++    def test_returning_to_the_tab_retries_pending_warnings(self):
 +        appearance = LIST.split("override public func viewDidAppear(", 1)[1].split("override public func viewDidDisappear", 1)[0]
-+        self.assertIn("if self.pendingDeviceContactWarning", appearance)
-+        self.assertIn("self.presentDeviceContactWarning()", appearance)
-+        self.assertIn("self.pendingDeviceContactWarning = false", LIST)
++        self.assertIn("self.presentPendingContactWarnings()", appearance)
++        for flag in ("pendingDeviceContactWarning", "pendingContactDeletionError"):
++            self.assertIn("self." + flag + " = true", LIST)
++            body = LIST.split("private func presentPendingContactWarnings()", 1)[1].split("@objc func addPressed", 1)[0]
++            self.assertLess(body.index("self.view.window != nil"), body.index("self." + flag + " = false"))
++
++    def test_outstanding_warning_cannot_cover_another_warning(self):
++        body = LIST.split("private func presentPendingContactWarnings()", 1)[1].split("@objc func addPressed", 1)[0]
++        self.assertIn("self.contactWarningController == nil", body)
++        self.assertIn("private weak var contactWarningController: AlertScreen?", LIST)
++        self.assertEqual(body.count("self.present("), 1)
++        dismissed = body.split("alert.dismissed =", 1)[1]
++        self.assertIn("[weak self]", dismissed)
++        self.assertIn("presentPendingContactWarnings()", dismissed)
 +
 +    def test_changed_new_unlinked_or_merged_card_cannot_be_deleted(self):
 +        body = MANAGER.split("private final class DeviceContactDataModernContext", 1)[1]
@@ -18425,21 +18435,23 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..fcc9ae154d90aebf7d0483e6805b6543
                              strongSelf.didSetReady = true
                              strongSelf._ready.set(true)
 diff --git a/submodules/ContactListUI/Sources/ContactsController.swift b/submodules/ContactListUI/Sources/ContactsController.swift
-index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..15f38ab4ec326faba64652d2e70dabe9baa9e176 100644
+index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..8e452d164bce067cbd657308c0427ed923a2b637 100644
 --- a/submodules/ContactListUI/Sources/ContactsController.swift
 +++ b/submodules/ContactListUI/Sources/ContactsController.swift
-@@ -72,7 +72,9 @@ public class ContactsController: ViewController {
+@@ -72,7 +72,11 @@ public class ContactsController: ViewController {
      private var presentationData: PresentationData
      private var presentationDataDisposable: Disposable?
      private var authorizationDisposable: Disposable?
 -    private var selectionDisposable: Disposable?
 +    private let selectAllDisposable = MetaDisposable()
 +    private let contactDeletionSnapshotDisposable = MetaDisposable()
++    private var pendingContactDeletionError = false
 +    private var pendingDeviceContactWarning = false
++    private weak var contactWarningController: AlertScreen?
      private var actionDisposable = MetaDisposable()
      private let sortOrderPromise = Promise<ContactsSortOrder>()
      private let isInVoiceOver = ValuePromise<Bool>(false)
-@@ -190,7 +192,8 @@ public class ContactsController: ViewController {
+@@ -190,7 +194,8 @@ public class ContactsController: ViewController {
          self.presentationDataDisposable?.dispose()
          self.authorizationDisposable?.dispose()
          self.actionDisposable.dispose()
@@ -18449,7 +18461,7 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..15f38ab4ec326faba64652d2e70dabe9
      }
      
      private func updateThemeAndStrings() {
-@@ -301,14 +304,12 @@ public class ContactsController: ViewController {
+@@ -301,14 +306,12 @@ public class ContactsController: ViewController {
              guard let self else {
                  return
              }
@@ -18470,7 +18482,7 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..15f38ab4ec326faba64652d2e70dabe9
              } else {
                  openPeer(peer, false)
              }
-@@ -405,40 +406,16 @@ public class ContactsController: ViewController {
+@@ -405,40 +408,16 @@ public class ContactsController: ViewController {
              self?.presentSortMenu(sourceView: sourceNode.view, gesture: gesture)
          }
          
@@ -18514,15 +18526,13 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..15f38ab4ec326faba64652d2e70dabe9
                  peerIds.append(peerId)
              }
          }
-@@ -452,9 +429,18 @@ public class ContactsController: ViewController {
+@@ -452,9 +431,16 @@ public class ContactsController: ViewController {
          self.contactsNode.contactListNode.enableUpdates = true
      }
      
 +    override public func viewDidAppear(_ animated: Bool) {
 +        super.viewDidAppear(animated)
-+        if self.pendingDeviceContactWarning {
-+            self.presentDeviceContactWarning()
-+        }
++        self.presentPendingContactWarnings()
 +    }
 +
      override public func viewDidDisappear(_ animated: Bool) {
@@ -18533,7 +18543,7 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..15f38ab4ec326faba64652d2e70dabe9
          self.contactsNode.contactListNode.enableUpdates = false
      }
      
-@@ -525,99 +511,187 @@ public class ContactsController: ViewController {
+@@ -525,99 +511,201 @@ public class ContactsController: ViewController {
              sourceView = value
          }
          
@@ -18755,31 +18765,45 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..15f38ab4ec326faba64652d2e70dabe9
 -    
 +
 +    private func presentContactDeletionError() {
-+        guard self.isNodeLoaded, self.view.window != nil else { return }
-+        let strings = self.presentationData.strings
-+        let ru = strings.baseLanguageCode.hasPrefix("ru")
-+        self.present(AlertScreen(
-+            context: self.context,
-+            title: ru ? "Удаление не подтверждено" : "Deletion not confirmed",
-+            text: ru ? "Проверьте список контактов перед повторной попыткой." : "Check your contact list before trying again.",
-+            actions: [AlertScreen.Action(title: strings.Common_OK)]
-+        ), in: .window(.root))
++        self.pendingContactDeletionError = true
++        self.presentPendingContactWarnings()
 +    }
 +
 +    private func presentDeviceContactWarning() {
-+        guard self.isNodeLoaded, self.view.window != nil else {
-+            self.pendingDeviceContactWarning = true
-+            return
-+        }
-+        self.pendingDeviceContactWarning = false
++        self.pendingDeviceContactWarning = true
++        self.presentPendingContactWarnings()
++    }
++
++    // One batch can fail while a different one has already reached Contacts.
++    // Keep both notices while the tab is hidden or the previous alert is closing.
++    private func presentPendingContactWarnings() {
++        guard self.pendingContactDeletionError || self.pendingDeviceContactWarning,
++              self.isNodeLoaded, self.view.window != nil, self.contactWarningController == nil else { return }
 +        let strings = self.presentationData.strings
 +        let ru = strings.baseLanguageCode.hasPrefix("ru")
-+        self.present(AlertScreen(
++        var messages: [String] = []
++        if self.pendingContactDeletionError {
++            messages.append(ru ? "Удаление в Telegram не подтверждено. Проверьте список контактов перед повторной попыткой." : "Deletion in Telegram could not be confirmed. Check your contact list before trying again.")
++        }
++        if self.pendingDeviceContactWarning {
++            messages.append(ru ? "Не удалось подтвердить удаление некоторых связанных карточек на iPhone. Проверьте их привязку и доступ к контактам." : "Removal of some linked contacts from iPhone could not be confirmed. Check linked cards and Contacts access.")
++        }
++        self.pendingContactDeletionError = false
++        self.pendingDeviceContactWarning = false
++        let alert = AlertScreen(
 +            context: self.context,
-+            title: ru ? "Контакты iPhone" : "iPhone contacts",
-+            text: ru ? "Удаление в Telegram завершено. Некоторые карточки iPhone не удалось удалить. Проверьте привязку контактов и доступ к телефонной книге." : "Removed from Telegram. Some iPhone contacts could not be deleted. Check linked contacts and Contacts access.",
++            title: ru ? "Удаление контактов" : "Deleting Contacts",
++            text: messages.joined(separator: "\n\n"),
 +            actions: [AlertScreen.Action(title: strings.Common_OK)]
-+        ), in: .window(.root))
++        )
++        self.contactWarningController = alert
++        alert.dismissed = { [weak self] _ in
++            self?.contactWarningController = nil
++            Queue.mainQueue().async { [weak self] in
++                self?.presentPendingContactWarnings()
++            }
++        }
++        self.present(alert, in: .window(.root))
 +    }
 +
      @objc func addPressed() {
