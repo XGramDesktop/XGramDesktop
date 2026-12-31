@@ -9434,6 +9434,43 @@ index 0000000000000000000000000000000000000000..bc9c8e887aa176ab623d7c402a73170e
 +        }
 +    }
 +}
+diff --git a/build-system/xgram/test_account_drag_lifecycle.py b/build-system/xgram/test_account_drag_lifecycle.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0cb9fb1cb9fedd708b29c1017540a0dadf7b0e36
+--- /dev/null
++++ b/build-system/xgram/test_account_drag_lifecycle.py
+@@ -0,0 +1,31 @@
++"""Source contracts for the shared Settings account drag and both layouts."""
++from pathlib import Path
++import unittest
++
++PEER = Path(__file__).resolve().parents[2] / "submodules/TelegramUI/Components/PeerInfo"
++DRAG = (PEER / "AccountPeerContextItem/Sources/XGramAccountDrag.swift").read_text(encoding="utf-8")
++SETTINGS = [(PEER / p).read_text(encoding="utf-8") for p in (
++    "ProfileScreen/Sources/Settings/SettingsScreenComponent.swift",
++    "PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift",
++)]
++
++
++class AccountDragLifecycle(unittest.TestCase):
++    def test_interruption_stops_the_link_without_waiting_for_a_frame(self):
++        self.assertIn("UIApplication.willResignActiveNotification", DRAG)
++        self.assertIn("self.finish(cancelled: true)", DRAG.split("func interrupt(", 1)[1].split("}", 1)[0])
++        finish = DRAG.split("private func finish(", 1)[1].split("static func move(", 1)[0]
++        self.assertLess(finish.index("removeObserver("), finish.index("guard let host"))
++        self.assertLess(finish.index("displayLink?.invalidate()"), finish.index("guard let host"))
++        self.assertIn("if !cancelled {", finish.split("self.layoutRows(dropping: true)", 1)[1])
++
++    def test_invalid_layout_asks_the_current_owner_to_recompute_rows(self):
++        finish = DRAG.split("private func finish(", 1)[1].split("static func move(", 1)[0]
++        self.assertIn("self.rows.allSatisfy", finish)
++        self.assertIn("self.moving", finish.split("self.background.removeFromSuperview()", 1)[1].split("return", 1)[0])
++        self.assertIn("self.relayout", finish)
++        for settings in SETTINGS:
++            drag = settings.split("XGramAccountDrag.begin(", 1)[1].split("}, menu:", 1)[0]
++            self.assertIn("relayout: { [weak self]", drag)
++            self.assertIn("elementsEqual(ids", drag)
++            self.assertNotIn(".map { $0.0.account.id } == ids", drag)
 diff --git a/build-system/xgram/test_account_order.py b/build-system/xgram/test_account_order.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..0b32356ca50dc8e2089114a9a78ecba818b1087b
@@ -38431,10 +38468,10 @@ index d252f02634377efe0f1569f357e7a9057e5a194c..432219298759448c593eefa4a45a99b9
                  availableWidth: size.width - sideInset - rightTextInset,
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..966ae0ef1d82574e4476ed8aac7add69896c65c9
+index 0000000000000000000000000000000000000000..4f776ecce8713685b9d531c91635ec47d2f08f6b
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountDrag.swift
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,261 @@
 +import UIKit
 +import AccountContext
 +import Display
@@ -38459,6 +38496,8 @@ index 0000000000000000000000000000000000000000..966ae0ef1d82574e4476ed8aac7add69
 +    private let insets: UIEdgeInsets
 +    private let scroll: (CGFloat) -> Void
 +    private let valid: () -> Bool
++    private let relayout: () -> Void
++    private weak var container: UIView?
 +    private let menu: (ContextGesture?) -> Void
 +    private let startedAt = CACurrentMediaTime()
 +    private let background = UIView()
@@ -38468,7 +38507,7 @@ index 0000000000000000000000000000000000000000..966ae0ef1d82574e4476ed8aac7add69
 +    private var moving = false
 +
 +    @discardableResult
-+    public static func begin(context: AccountContext, id: AccountRecordId, gesture: ContextGesture, host: UIView, ids: [AccountRecordId], rows: [UIView], insets: UIEdgeInsets, color: UIColor, scroll: @escaping (CGFloat) -> Void, valid: @escaping () -> Bool, menu: @escaping (ContextGesture?) -> Void) -> Bool {
++    public static func begin(context: AccountContext, id: AccountRecordId, gesture: ContextGesture, host: UIView, ids: [AccountRecordId], rows: [UIView], insets: UIEdgeInsets, color: UIColor, scroll: @escaping (CGFloat) -> Void, valid: @escaping () -> Bool, relayout: @escaping () -> Void, menu: @escaping (ContextGesture?) -> Void) -> Bool {
 +        guard ids.count > 1, ids.count == rows.count, Set(ids).count == ids.count,
 +              let source = ids.firstIndex(of: id), let container = rows.first?.superview,
 +              host.window != nil, container.isDescendant(of: host), valid(),
@@ -38476,12 +38515,12 @@ index 0000000000000000000000000000000000000000..966ae0ef1d82574e4476ed8aac7add69
 +              zip(rows, rows.dropFirst()).allSatisfy({ $0.0.center.y < $0.1.center.y }) else {
 +            return false
 +        }
-+        let session = XGramAccountDrag(context: context, source: source, gesture: gesture, host: host, ids: ids, rows: rows, insets: insets, scroll: scroll, valid: valid, menu: menu)
++        let session = XGramAccountDrag(context: context, source: source, gesture: gesture, host: host, ids: ids, rows: rows, insets: insets, scroll: scroll, valid: valid, relayout: relayout, menu: menu)
 +        session.start(gesture: gesture, color: color)
 +        return true
 +    }
 +
-+    private init(context: AccountContext, source: Int, gesture: ContextGesture, host: UIView, ids: [AccountRecordId], rows: [UIView], insets: UIEdgeInsets, scroll: @escaping (CGFloat) -> Void, valid: @escaping () -> Bool, menu: @escaping (ContextGesture?) -> Void) {
++    private init(context: AccountContext, source: Int, gesture: ContextGesture, host: UIView, ids: [AccountRecordId], rows: [UIView], insets: UIEdgeInsets, scroll: @escaping (CGFloat) -> Void, valid: @escaping () -> Bool, relayout: @escaping () -> Void, menu: @escaping (ContextGesture?) -> Void) {
 +        self.context = context
 +        self.gesture = gesture
 +        self.host = host
@@ -38500,6 +38539,8 @@ index 0000000000000000000000000000000000000000..966ae0ef1d82574e4476ed8aac7add69
 +        self.insets = insets
 +        self.scroll = scroll
 +        self.valid = valid
++        self.relayout = relayout
++        self.container = rows[source].superview
 +        self.menu = menu
 +        super.init()
 +    }
@@ -38527,9 +38568,14 @@ index 0000000000000000000000000000000000000000..966ae0ef1d82574e4476ed8aac7add69
 +        // resets its callbacks without sending externalEnded on a system cancel.
 +        let link = CADisplayLink(target: self, selector: #selector(self.step(_:)))
 +        self.displayLink = link
++        NotificationCenter.default.addObserver(self, selector: #selector(self.interrupt(_:)), name: UIApplication.willResignActiveNotification, object: nil)
 +        link.add(to: .main, forMode: .common)
 +        UIImpactFeedbackGenerator(style: .light).impactOccurred()
 +        self.feedback.prepare()
++    }
++
++    @objc private func interrupt(_ notification: Notification) {
++        self.finish(cancelled: true)
 +    }
 +
 +    private var holdAction: XGramAccountOrder.HoldAction {
@@ -38559,7 +38605,7 @@ index 0000000000000000000000000000000000000000..966ae0ef1d82574e4476ed8aac7add69
 +    @objc private func step(_ link: CADisplayLink) {
 +        guard let gesture = self.gesture, gesture.state == .began || gesture.state == .changed,
 +              let host = self.host, host.window != nil, host.bounds.size == self.size,
-+              self.rows[self.source].window === host.window, self.valid() else {
++              self.rows[self.source].window === host.window, self.rows[self.source].superview === self.container, self.valid() else {
 +            self.finish(cancelled: true)
 +            return
 +        }
@@ -38593,7 +38639,8 @@ index 0000000000000000000000000000000000000000..966ae0ef1d82574e4476ed8aac7add69
 +        let row = self.rows[self.source]
 +        guard let host = self.host, let container = row.superview else { return }
 +        let y = container.convert(CGPoint(x: 0.0, y: self.fingerY - self.grabOffset), from: host).y
-+        row.center.y = min(self.slots[self.slots.count - 1], max(self.slots[0], y))
++        let center = min(self.slots[self.slots.count - 1], max(self.slots[0], y))
++        if row.center.y != center { row.center.y = center }
 +        let index = XGramAccountOrder.destination(y: y, current: self.target, slots: self.slots)
 +        if index != self.target {
 +            self.target = index
@@ -38618,12 +38665,16 @@ index 0000000000000000000000000000000000000000..966ae0ef1d82574e4476ed8aac7add69
 +
 +    private func finish(cancelled: Bool, continuing gesture: ContextGesture? = nil) {
 +        guard self.displayLink != nil else { return }
++        NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
 +        self.displayLink?.invalidate()
 +        self.displayLink = nil
 +        self.gesture?.externalUpdated = nil
 +        self.gesture?.externalEnded = nil
-+        guard let host = self.host, host.bounds.size == self.size, self.valid() else {
++        guard let host = self.host, host.bounds.size == self.size, let container = self.container,
++              container.isDescendant(of: host), self.rows.allSatisfy({ $0.superview === container }), self.valid() else {
 +            self.background.removeFromSuperview()
++            // Stale coordinates can overwrite a layout already changed by rotation or logout.
++            if self.moving { DispatchQueue.main.async(execute: self.relayout) }
 +            return
 +        }
 +        let cancelled = cancelled || host.window == nil || self.rows[self.source].window !== host.window
@@ -38633,7 +38684,9 @@ index 0000000000000000000000000000000000000000..966ae0ef1d82574e4476ed8aac7add69
 +        }
 +        if cancelled { self.target = self.source }
 +        self.layoutRows(dropping: true)
-+        Self.move(ids: self.ids, from: self.source, to: self.target, context: self.context)
++        if !cancelled {
++            Self.move(ids: self.ids, from: self.source, to: self.target, context: self.context)
++        }
 +    }
 +
 +    private static func move(ids original: [AccountRecordId], from: Int, to: Int, context: AccountContext) {
@@ -40666,10 +40719,10 @@ index db6637da5cc38c958d886184f704d3809394be06..88e0a536aea9a1afaf2d8d1d4894713c
      items[.logout]!.append(PeerInfoScreenActionItem(id: ItemLogout, text: presentationData.strings.Settings_Logout, color: .destructive, alignment: .center, action: {
          interaction.openSettings(.logout)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
-index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..cc4b67184598fc1b996f4a4e07570c4de87a0d8d 100644
+index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..304cb81c759fe97843f3036146bb664d49caaee9 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
-@@ -13,78 +13,80 @@ import ComponentFlow
+@@ -13,78 +13,82 @@ import ComponentFlow
  import ComponentDisplayAdapters
  import EmojiStatusComponent
  import SettingsUI
@@ -40708,7 +40761,9 @@ index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..cc4b67184598fc1b996f4a4e07570c4d
 +                scroll.contentOffset.y = min(maximum, max(0.0, scroll.contentOffset.y + delta))
 +            }, valid: { [weak self] in
 +                guard let self, self.selectedAccountIds == nil, !self.state.isEditing else { return false }
-+                return self.data?.globalSettings?.accountsAndPeers.map { $0.0.account.id } == ids
++                return self.data?.globalSettings?.accountsAndPeers.elementsEqual(ids, by: { $0.0.account.id == $1 }) == true
++            }, relayout: { [weak self] in
++                self?.headerNode.requestUpdateLayout?(false)
 +            }, menu: { [weak self, weak node] continuingGesture in
 +                guard let self, let node else { return }
 +                self.presentAccountPreview(id: id, node: node, gesture: continuingGesture)
@@ -40805,7 +40860,7 @@ index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..cc4b67184598fc1b996f4a4e07570c4d
              guard let self else { return }
              let controller = textAlertController(
                  context: self.context,
-@@ -95,9 +97,11 @@ extension PeerInfoScreenNode {
+@@ -95,9 +99,11 @@ extension PeerInfoScreenNode {
                      TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {
                      }),
                      TextAlertAction(type: .defaultDestructiveAction, title: presentationData.strings.Settings_Logout, action: { [weak self] in
@@ -45545,7 +45600,7 @@ index e7cec918b759ea3ea2b456e97a93cfd885c64b74..d954fbbc3a34280d890467a7d39f2ec9
          |> deliverOnMainQueue).startStrict(next: { [weak self] data, presentationData in
              guard let self else {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
-index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..c7ae2ff03f3d73c1b3961ea7888244ba52dcde11 100644
+index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..16e414f46f39edf30b4a739ef9517a3da9009096 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsScreenComponent.swift
 @@ -18,6 +18,7 @@ import ItemListPeerItem
@@ -45581,7 +45636,7 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..c7ae2ff03f3d73c1b3961ea7888244ba
                  self.controller?.performRowAction(action)
              }
              // The header's Settings-only taps: the status line's copy menu, the emoji status (or star) opens the picker.
-@@ -120,6 +128,24 @@ final class SettingsScreenComponent: Component {
+@@ -120,6 +128,26 @@ final class SettingsScreenComponent: Component {
                      gesture?.cancel()
                      return
                  }
@@ -45595,7 +45650,9 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..c7ae2ff03f3d73c1b3961ea7888244ba
 +                        page.setOffset(min(page.maxOffset, max(0.0, page.offset + delta)))
 +                    }, valid: { [weak self] in
 +                        guard let self, self.selectedAccountIds == nil, !self.isEditing else { return false }
-+                        return self.component?.data?.globalSettings?.accountsAndPeers.map { $0.0.account.id } == ids
++                        return self.component?.data?.globalSettings?.accountsAndPeers.elementsEqual(ids, by: { $0.0.account.id == $1 }) == true
++                    }, relayout: { [weak self] in
++                        self?.state?.updated(transition: .immediate)
 +                    }, menu: { [weak self, weak extracted] continuingGesture in
 +                        guard let self, let extracted else { return }
 +                        self.controller?.openAccountMenu(id: accountId, sourceView: extracted, gesture: continuingGesture)
@@ -45606,7 +45663,7 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..c7ae2ff03f3d73c1b3961ea7888244ba
                  self.controller?.openAccountMenu(id: accountId, sourceView: extracted, gesture: gesture)
              }
          }
-@@ -130,6 +156,41 @@ final class SettingsScreenComponent: Component {
+@@ -130,6 +158,41 @@ final class SettingsScreenComponent: Component {
              }
          }
  
@@ -45648,7 +45705,7 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..c7ae2ff03f3d73c1b3961ea7888244ba
          /// Today's bot icon (`PeerInfoSettingsItems.swift:202-217`): the app's static settings icon, 30 pt, through
          /// `renderAttachAppIcon`; a bot without one has an empty icon.
          private func loadBotIcons(_ bots: [AttachMenuBot], context: AccountContext) {
-@@ -170,7 +231,7 @@ final class SettingsScreenComponent: Component {
+@@ -170,7 +233,7 @@ final class SettingsScreenComponent: Component {
                  return ""
              }
              var parts: [String] = []
@@ -45657,7 +45714,7 @@ index 7fc6ee30b4cb857332749f0e7efd7f5e1f4af472..c7ae2ff03f3d73c1b3961ea7888244ba
                  parts.append(formatPhoneNumber(context: context, number: phone))
              }
              if let username = user.addressName, !username.isEmpty {
-@@ -278,14 +339,24 @@ final class SettingsScreenComponent: Component {
+@@ -278,14 +341,24 @@ final class SettingsScreenComponent: Component {
                  var contents = self.rowContents
                  self.loadBotIcons(data.globalSettings?.bots ?? [], context: component.context)
                  let logoutTitle = component.presentationData.strings.Settings_Context_Logout
