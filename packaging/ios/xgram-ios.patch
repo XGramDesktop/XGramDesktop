@@ -10846,10 +10846,10 @@ index 0000000000000000000000000000000000000000..0d4cdd2eee2a50d260f6af75404af45d
 +        self.assertIn("removeReferences(for: contactId)", diff)
 diff --git a/build-system/xgram/test_editor_regressions.py b/build-system/xgram/test_editor_regressions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..74d05667d4e225ce405fe6c8da66f3bb7bf8993b
+index 0000000000000000000000000000000000000000..2bd06e765e86bd1da6df780bb763e1a38560c30b
 --- /dev/null
 +++ b/build-system/xgram/test_editor_regressions.py
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,52 @@
 +"""Prevent late editor actions, costly list body scans and stale query results."""
 +from pathlib import Path
 +import unittest
@@ -10884,8 +10884,19 @@ index 0000000000000000000000000000000000000000..74d05667d4e225ce405fe6c8da66f3bb
 +        insertion = HOST.split("insert: { [weak self]", 1)[1].split("}, select:", 1)[0]
 +        self.assertIn("draft !=", insertion)
 +        self.assertLess(insertion.index("draft !="), insertion.index("host.close"))
-+        self.assertIn("guard !replace || draft == latest", insertion)
++        self.assertIn("draft != latest", insertion)
++        self.assertLess(insertion.index("draft != latest"), insertion.index("self.fillComposer("))
 +        self.assertIn("guard !Task.isCancelled, text == original else", VIEW.split("let response = try await session.respond", 1)[1].split("replace(response.content)", 1)[0])
++
++    def test_apply_before_dismissal_and_keep_unchanged_structured_draft(self):
++        insertion = HOST.split("insert: { [weak self]", 1)[1].split("}, select:", 1)[0]
++        self.assertIn("host.isOpen", insertion)
++        self.assertLess(insertion.index("self.fillComposer("), insertion.index("host.close"))
++        self.assertLess(insertion.index("self.xgramCanInsertTemplate"), insertion.index("self.fillComposer("))
++        self.assertIn("!styles.isEmpty", insertion)
++        self.assertIn("text.utf8.elementsEqual(source.utf8)", insertion)
++        self.assertIn("latest.content.length", insertion)
++        self.assertEqual(HOST.count("draft.inputText"), 1)
 +
 +    def test_select_jump_and_translate_recheck_the_topic_not_only_the_peer(self):
 +        actions = HOST.split("}, select: { [weak self]", 1)[1].split("}, text: source)", 1)[0]
@@ -48706,10 +48717,10 @@ index 0000000000000000000000000000000000000000..e876b499b4bbc81edf90ba95d937c659
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerXGramTools.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramTools.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..4ce9520544836851622a658acad757eb2e143877
+index 0000000000000000000000000000000000000000..c90a82ff8aa43fac6985350c6c7e256e98267777
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/ChatControllerXGramTools.swift
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,192 @@
 +import Foundation
 +import UIKit
 +import SwiftUI
@@ -48729,8 +48740,16 @@ index 0000000000000000000000000000000000000000..4ce9520544836851622a658acad757eb
 +
 +private final class XGramChatToolsHost {
 +    weak var viewController: UIViewController?
++    private var closing = false
++
++    var isOpen: Bool {
++        guard let controller = self.viewController else { return false }
++        return !self.closing && !controller.isBeingDismissed && controller.viewIfLoaded?.window != nil
++    }
 +
 +    func close(_ completion: @escaping () -> Void) {
++        guard self.isOpen else { return }
++        self.closing = true
 +        viewController?.dismiss(animated: true, completion: completion)
 +    }
 +}
@@ -48793,9 +48812,18 @@ index 0000000000000000000000000000000000000000..4ce9520544836851622a658acad757eb
 +        if let message, !self.xgramCanInspectText(message) { return }
 +        let current = self.presentationInterfaceState
 +        let draft = current.interfaceState.composeInputState
-+        let selection = draft.selectionRange.clamped(to: 0 ..< draft.inputText.length)
-+        let range = selection.isEmpty ? NSRange(location: 0, length: draft.inputText.length) : NSRange(location: selection.lowerBound, length: selection.count)
-+        let source = message?.text ?? draft.inputText.attributedSubstring(from: range).string
++        let range: NSRange
++        let source: String
++        if let message {
++            range = NSRange(location: 0, length: 0)
++            source = message.text
++        } else {
++            // The attributed compatibility view materializes the entire rich draft.
++            let input = draft.inputText
++            let selection = draft.selectionRange.clamped(to: 0 ..< input.length)
++            range = selection.isEmpty ? NSRange(location: 0, length: input.length) : NSRange(location: selection.lowerBound, length: selection.count)
++            source = input.attributedSubstring(from: range).string
++        }
 +        let location = self.chatLocation
 +        let canInsert = self.xgramCanInsertTemplate
 +        var history: [XGramChatLine] = []
@@ -48826,8 +48854,15 @@ index 0000000000000000000000000000000000000000..4ce9520544836851622a658acad757eb
 +        let ru = self.xgramMessageActionsUseRussian
 +        let host = XGramChatToolsHost()
 +        let tools = XGramChatToolsView(ru: ru, account: String(self.context.account.id.int64), history: history, messageJSON: json, canInsert: canInsert, isMessage: message != nil, canReplace: !draft.isEmpty, insert: { [weak self] text, styles, replace in
-+            guard let self, self.chatLocation == location else { return }
-+            if replace && draft != self.presentationInterfaceState.interfaceState.composeInputState {
++            guard host.isOpen else { return }
++            guard let self, self.chatLocation == location, self.xgramCanInsertTemplate else {
++                let alert = UIAlertController(title: nil, message: ru ? "Сейчас нельзя вставить текст в этот чат. Правки остались в редакторе." : "Can't insert text in this chat right now. Your edits are still in the editor.", preferredStyle: .alert)
++                alert.addAction(UIAlertAction(title: "OK", style: .default))
++                host.viewController?.present(alert, animated: true)
++                return
++            }
++            let latest = self.presentationInterfaceState.interfaceState.composeInputState
++            if replace && draft != latest {
 +                // Keep both drafts. The user can still append, copy or save
 +                // their edits if another client changed the chat meanwhile.
 +                let alert = UIAlertController(title: nil, message: ru ? "Черновик в чате изменился. Ваш текст остался в редакторе. Его можно добавить в конец или скопировать." : "The chat draft changed. Your edits are still here. You can append or copy them.", preferredStyle: .alert)
@@ -48835,13 +48870,9 @@ index 0000000000000000000000000000000000000000..4ce9520544836851622a658acad757eb
 +                host.viewController?.present(alert, animated: true)
 +                return
 +            }
-+            host.close { [weak self] in
-+                guard let self, self.chatLocation == location, self.xgramCanInsertTemplate else { return }
-+                let latest = self.presentationInterfaceState.interfaceState.composeInputState
-+                guard !replace || draft == latest else {
-+                    self.controllerInteraction?.displayUndo(.copy(text: ru ? "Черновик изменился. Откройте редактор заново." : "Draft changed. Reopen the editor."))
-+                    return
-+                }
++            // Apply while the checked draft is current on the main queue.
++            // Rebuilding unchanged plain text would erase existing entities.
++            if !replace || !styles.isEmpty || !text.utf8.elementsEqual(source.utf8) {
 +                var attributes: [NSAttributedString.Key: Any] = [:]
 +                for style in styles {
 +                    switch style {
@@ -48853,10 +48884,11 @@ index 0000000000000000000000000000000000000000..4ce9520544836851622a658acad757eb
 +                    case .spoiler: attributes[ChatTextInputAttributes.spoiler] = true
 +                    }
 +                }
-+                let insertion = replace ? range : NSRange(location: latest.inputText.length, length: 0)
++                let insertion = replace ? range : NSRange(location: latest.content.length, length: 0)
 +                let content = (!replace && !latest.isEmpty ? "\n" : "") + text
 +                self.fillComposer(with: latest.replacingFlatRange(insertion, with: NSAttributedString(string: content, attributes: attributes)))
 +            }
++            host.close {}
 +        }, select: { [weak self] selection in
 +            host.close { [weak self] in
 +                guard let self, self.chatLocation == location else { return }
