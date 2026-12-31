@@ -13917,6 +13917,48 @@ index 0000000000000000000000000000000000000000..a98599e496b593ab738fa2a0fff22edc
 +                "submodules/Display/Source/ItemRangeSelection.swift", main, "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
+diff --git a/build-system/xgram/test_selection_resources.py b/build-system/xgram/test_selection_resources.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..35285f166d9244275d472595559954a33e618ff7
+--- /dev/null
++++ b/build-system/xgram/test_selection_resources.py
+@@ -0,0 +1,36 @@
++"""Shared selection recognizer and scroll edge resource checks."""
++from pathlib import Path
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++GIFTS = MODULES / "TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources"
++GESTURE = (MODULES / "Display/Source/ItemRangeSelectionGesture.swift").read_text(encoding="utf-8")
++HUB = (MODULES / "ChatListUI/Sources/XGramAccountHub.swift").read_text(encoding="utf-8")
++
++
++class SelectionResources(unittest.TestCase):
++    def test_scheduled_frame_is_not_the_owner_of_a_detached_gesture(self):
++        self.assertNotIn("CADisplayLink(target: self", GESTURE)
++        self.assertIn("DisplayLinkTarget { [weak self]", GESTURE)
++        self.assertIn("deinit", GESTURE)
++        self.assertIn("self.displayLink === link", GESTURE)
++
++    def test_callbacks_cannot_end_a_cancelled_drag_twice(self):
++        update = GESTURE.split("private func trackPoint()", 1)[1].split("private func step", 1)[0]
++        self.assertIn("guard self.trackingRange", update.split("self.update(CGPoint", 1)[1])
++        reset = GESTURE.split("public override func reset()", 1)[1]
++        self.assertLess(reset.index("self.start = nil"), reset.index("self.finish("))
++        finish = GESTURE.split("public override func touchesEnded(", 1)[1].split("public override func touchesCancelled(", 1)[0]
++        self.assertLess(finish.index("self.state = .ended"), finish.index("self.finish(false)"))
++
++    def test_stationary_edges_back_off_and_wake_for_appended_rows(self):
++        self.assertIn("public weak var autoscrollView: UIScrollView?", GESTURE)
++        self.assertIn("link.isPaused = true", GESTURE)
++        self.assertIn("[weak self, weak link]", GESTURE)
++        self.assertIn("link.isPaused = false", GESTURE)
++        for screen in [HUB, (GIFTS / "AddGiftsScreen.swift").read_text(encoding="utf-8"),
++                       (GIFTS / "PeerInfoGiftsPaneNode.swift").read_text(encoding="utf-8")]:
++            self.assertIn(".autoscrollView =", screen)
++        self.assertIn("key != self.lastDragKey", HUB)
++        self.assertIn("if y != table.contentOffset.y", HUB)
 diff --git a/build-system/xgram/test_settings_lifecycle.py b/build-system/xgram/test_settings_lifecycle.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..d33fb49ec66498c69343281680713bd1a5e57813
@@ -15908,10 +15950,10 @@ index 5c7f1190b2dabfd3981a25c262510f1645f46448..44ed0da34b8e147cb72acd669f5a95f6
      public let theme: PresentationTheme
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..23726f3d638bcd3c2da1e39b2bd8c9449b1535af
+index 0000000000000000000000000000000000000000..5187293495c6225c903487ca864fa872045032a2
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1602 @@
+@@ -0,0 +1,1608 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -16238,6 +16280,7 @@ index 0000000000000000000000000000000000000000..23726f3d638bcd3c2da1e39b2bd8c944
 +    private var interactions: [AccountRecordId: ChatListNodeInteraction] = [:]
 +    private var visibleKeys: [XGramAccountHubChatKey] = []
 +    private var drag: ItemRangeSelection<XGramAccountHubChatKey>?
++    private var lastDragKey: XGramAccountHubChatKey?
 +    private var hubCovered = true
 +    private let pageActivity = ValuePromise<Bool>(false, ignoreRepeated: true)
 +    private let mergeQueue = Queue(name: "XGram.AccountHub.Merge", qos: .userInitiated)
@@ -17111,21 +17154,25 @@ index 0000000000000000000000000000000000000000..23726f3d638bcd3c2da1e39b2bd8c944
 +    private func installRangeSelection(on view: UIView) {
 +        let gesture = ItemRangeSelectionGesture(prepare: { [weak self] point in
 +            guard let self, self.isSelecting, let key = self.key(at: point) else { return nil }
++            self.lastDragKey = nil
 +            self.drag = ItemRangeSelection(anchor: key, initial: self.selection)
 +            return point.x < self.tableView.frame.minX + 54.0 ? .check : .row
 +        }, viewport: { [weak self] in
 +            guard let self, self.isSelecting else { return .zero }
 +            return self.tableView.frame
 +        }, update: { [weak self] point in
-+            guard let self, let drag = self.drag, let key = self.key(at: point),
++            guard let self, let drag = self.drag, let key = self.key(at: point), key != self.lastDragKey,
 +                  let selected = drag.selection(in: self.visibleKeys, through: key) else { return }
++            self.lastDragKey = key
 +            self.updateSelection(selected)
 +        }, scroll: { [weak self] distance in
 +            guard let table = self?.tableView else { return }
 +            let top = -table.adjustedContentInset.top
 +            let bottom = max(top, table.contentSize.height - table.bounds.height + table.adjustedContentInset.bottom)
 +            let y = min(bottom, max(top, table.contentOffset.y + distance))
-+            table.setContentOffset(CGPoint(x: table.contentOffset.x, y: y), animated: false)
++            if y != table.contentOffset.y {
++                table.setContentOffset(CGPoint(x: table.contentOffset.x, y: y), animated: false)
++            }
 +        }, finish: { [weak self] cancelled in
 +            guard let self else { return }
 +            if cancelled, self.isSelecting, let drag = self.drag {
@@ -17134,6 +17181,7 @@ index 0000000000000000000000000000000000000000..23726f3d638bcd3c2da1e39b2bd8c944
 +            self.drag = nil
 +            self.flushPendingPages()
 +        })
++        gesture.autoscrollView = self.tableView
 +        view.addGestureRecognizer(gesture)
 +        self.tableView.panGestureRecognizer.require(toFail: gesture)
 +    }
@@ -20170,10 +20218,10 @@ index 0000000000000000000000000000000000000000..890c099fbdd72c0c76ff54c7570d797b
 +}
 diff --git a/submodules/Display/Source/ItemRangeSelectionGesture.swift b/submodules/Display/Source/ItemRangeSelectionGesture.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c48ff2edf4842fb0ea92e736a761eca7cc26334f
+index 0000000000000000000000000000000000000000..bb5a8b9af28607fc5a4d04dc869b0893ba1ab192
 --- /dev/null
 +++ b/submodules/Display/Source/ItemRangeSelectionGesture.swift
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,187 @@
 +import UIKit
 +
 +/// Installed on a stationary viewport. Fast vertical swipes off the checks
@@ -20192,6 +20240,23 @@ index 0000000000000000000000000000000000000000..c48ff2edf4842fb0ea92e736a761eca7
 +    private var point = CGPoint.zero
 +    private var displayLink: CADisplayLink?
 +    private var active = false
++
++    // UIKit-backed lists can tell when a scroll request hit a boundary.
++    // Other list engines retain their own scrolling and pagination behavior.
++    public weak var autoscrollView: UIScrollView?
++
++    private var trackingRange: Bool {
++        return self.active && self.isEnabled && (self.state == .began || self.state == .changed)
++    }
++
++    deinit {
++        self.displayLink?.invalidate()
++    }
++
++    private func stopScrolling() {
++        self.displayLink?.invalidate()
++        self.displayLink = nil
++    }
 +
 +    public init(prepare: @escaping (CGPoint) -> Start?, viewport: @escaping () -> CGRect, update: @escaping (CGPoint) -> Void, scroll: @escaping (CGFloat) -> Void, finish: @escaping (Bool) -> Void) {
 +        self.prepare = prepare
@@ -20239,6 +20304,7 @@ index 0000000000000000000000000000000000000000..c48ff2edf4842fb0ea92e736a761eca7
 +            self.active = true
 +            self.update(self.origin)
 +        } else {
++            guard self.trackingRange else { return }
 +            self.state = .changed
 +        }
 +        self.trackPoint()
@@ -20253,31 +20319,56 @@ index 0000000000000000000000000000000000000000..c48ff2edf4842fb0ea92e736a761eca7
 +    }
 +
 +    private func trackPoint() {
++        guard self.trackingRange else { self.stopScrolling(); return }
 +        let rect = self.viewport()
-+        guard !rect.isEmpty else {
++        guard !rect.isEmpty, self.view?.window != nil else {
++            self.stopScrolling()
 +            self.state = .cancelled
 +            return
 +        }
 +        self.update(CGPoint(x: min(rect.maxX - 1.0, max(rect.minX, self.point.x)), y: min(rect.maxY - 1.0, max(rect.minY, self.point.y))))
++        // The last deselection can synchronously close the panel and disable
++        // this recognizer. Never restart its display link from the old callback.
++        guard self.trackingRange else { self.stopScrolling(); return }
 +        if self.velocity(in: rect) == 0.0 {
-+            self.displayLink?.invalidate()
-+            self.displayLink = nil
-+        } else if self.displayLink == nil {
-+            let link = CADisplayLink(target: self, selector: #selector(self.step(_:)))
++            self.stopScrolling()
++        } else if let link = self.displayLink {
++            if link.isPaused { link.isPaused = false }
++        } else {
++            let target = DisplayLinkTarget { [weak self] link in
++                guard let self else { link.invalidate(); return }
++                self.step(link)
++            }
++            let link = CADisplayLink(target: target, selector: #selector(DisplayLinkTarget.event(_:)))
 +            self.displayLink = link
 +            link.add(to: .main, forMode: .common)
 +        }
 +    }
 +
-+    @objc private func step(_ link: CADisplayLink) {
-+        guard self.active, self.view?.window != nil else {
-+            link.invalidate()
-+            self.displayLink = nil
++    private func step(_ link: CADisplayLink) {
++        guard self.displayLink === link else { link.invalidate(); return }
++        guard self.trackingRange else { self.stopScrolling(); return }
++        let rect = self.viewport()
++        guard self.view?.window != nil, !rect.isEmpty else {
++            self.stopScrolling()
++            self.state = .cancelled
 +            return
 +        }
 +        let dt = min(1.0 / 30.0, link.targetTimestamp - link.timestamp)
-+        self.scroll(self.velocity(in: self.viewport()) * CGFloat(dt))
++        let before = self.autoscrollView?.contentOffset.y
++        self.scroll(self.velocity(in: rect) * CGFloat(dt))
++        guard self.displayLink === link, self.trackingRange else { return }
 +        self.trackPoint()
++        if let before, before == self.autoscrollView?.contentOffset.y, self.displayLink === link {
++            // At either end, periodically check for a newly loaded page. A
++            // finger movement resumes full-rate tracking immediately.
++            link.isPaused = true
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self, weak link] in
++                guard let self, let link, self.displayLink === link else { return }
++                guard self.trackingRange else { self.stopScrolling(); return }
++                link.isPaused = false
++            }
++        }
 +    }
 +
 +    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -20286,31 +20377,36 @@ index 0000000000000000000000000000000000000000..c48ff2edf4842fb0ea92e736a761eca7
 +            if let touch = touches.first {
 +                self.point = touch.location(in: self.view)
 +                self.trackPoint()
-+                guard self.state != .cancelled else { return }
 +            }
++            guard self.trackingRange else { return }
++            self.stopScrolling()
 +            self.active = false
 +            self.start = nil
-+            self.finish(false)
 +            self.state = .ended
-+        } else {
++            self.finish(false)
++        } else if self.state == .possible {
 +            self.state = .failed
 +        }
 +    }
 +
 +    public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
 +        super.touchesCancelled(touches, with: event)
-+        self.state = self.active ? .cancelled : .failed
++        self.stopScrolling()
++        if self.trackingRange {
++            self.state = .cancelled
++        } else if self.state == .possible {
++            self.state = .failed
++        }
 +    }
 +
 +    public override func reset() {
-+        self.displayLink?.invalidate()
-+        self.displayLink = nil
-+        if self.start != nil {
-+            self.finish(self.active)
-+        }
++        self.stopScrolling()
++        let prepared = self.start != nil
++        let wasActive = self.active
 +        self.active = false
 +        self.start = nil
 +        super.reset()
++        if prepared { self.finish(wasActive) }
 +    }
 +}
 diff --git a/submodules/Display/Source/NativeWindowHostView.swift b/submodules/Display/Source/NativeWindowHostView.swift
@@ -39513,10 +39609,10 @@ index 0000000000000000000000000000000000000000..f51ed4688878c65186902790dcefe61f
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
-index b3733eaa5efcec00d0251cac4110bd9d850ab4a7..506c40c8f0e969f742fba9cfaa7407c03be85720 100644
+index b3733eaa5efcec00d0251cac4110bd9d850ab4a7..84b21d35b2a1378e7dfdd8514a31c4190d57b291 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/AddGiftsScreen.swift
-@@ -83,6 +83,28 @@ final class AddGiftsScreenComponent: Component {
+@@ -83,6 +83,29 @@ final class AddGiftsScreenComponent: Component {
              
              self.scrollView.delegate = self
              self.addSubview(self.scrollView)
@@ -39540,12 +39636,13 @@ index b3733eaa5efcec00d0251cac4110bd9d850ab4a7..506c40c8f0e969f742fba9cfaa7407c0
 +            }, finish: { [weak self] cancelled in
 +                self?.giftsListView?.finishSelection(cancelled: cancelled)
 +            })
++            gesture.autoscrollView = self.scrollView
 +            self.addGestureRecognizer(gesture)
 +            self.scrollView.panGestureRecognizer.require(toFail: gesture)
          }
          
          required init?(coder: NSCoder) {
-@@ -245,7 +267,7 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
+@@ -245,7 +268,7 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
          self.peerId = peerId
          self.collectionId = collectionId
          self.completion = completion
@@ -40669,7 +40766,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..4194e0ae1db28f2a0c00b4f9d13ab44c
              return "p_\(peerId.toInt64())_\(id)"
          case let .slug(slug):
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
-index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc7386e99611 100644
+index ce92654c81f09ccc1e98c624d61632b92c682590..82ae75c950eeb170d7d6982a95d597b7f4439e55 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/PeerInfoGiftsPaneNode.swift
 @@ -2,6 +2,7 @@ import AsyncDisplayKit
@@ -40708,7 +40805,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
          self.giftsListView = GiftsListView(context: context, peerId: peerId, profileGifts: profileGifts, giftsCollections: profileGiftsCollections, canSelect: false)
                  
          super.init()
-@@ -239,6 +244,38 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -239,6 +244,39 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.scrollNode.view.contentInsetAdjustmentBehavior = .never
          self.scrollNode.view.delegate = self
          self.scrollNode.view.scrollsToTop = false
@@ -40734,6 +40831,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
 +            self?.giftsListView.finishSelection(cancelled: cancelled)
 +        })
 +        selectionGesture.isEnabled = false
++        selectionGesture.autoscrollView = self.scrollNode.view
 +        self.view.addGestureRecognizer(selectionGesture)
 +        self.scrollNode.view.panGestureRecognizer.require(toFail: selectionGesture)
 +        self.selectionGesture = selectionGesture
@@ -40747,7 +40845,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
          
          if let tabSelectorView = self.tabSelector.view {
              self.scrollNode.view.insertSubview(self.giftsListView, aboveSubview: tabSelectorView)
-@@ -247,6 +284,67 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -247,6 +285,67 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          }
      }
      
@@ -40815,7 +40913,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
      private func item(at point: CGPoint) -> (AnyHashable, ComponentView<Empty>)? {
          return self.giftsListView.item(at: self.giftsListView.convert(point, from: self.view))
      }
-@@ -372,14 +470,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -372,14 +471,18 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
      }
      
      public func scrollToTop() -> Bool {
@@ -40837,7 +40935,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
      public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
          cancelContextGestures(view: scrollView)
      }
-@@ -431,6 +533,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -431,6 +534,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          guard self.currentCollection != collection else {
              return
          }
@@ -40847,7 +40945,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
          var animateRight = false
          if case let .collection(currentId) = self.currentCollection {
              if case let .collection(nextId) = collection {
-@@ -442,7 +547,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -442,7 +548,13 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              animateRight = true
          }
  
@@ -40861,7 +40959,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
          
          let profileGifts: ProfileGiftsContext
          switch collection {
-@@ -456,6 +567,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -456,6 +568,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          }
  
          self.giftsListView = GiftsListView(context: self.context, peerId: self.peerId, profileGifts: profileGifts, giftsCollections: self.profileGiftsCollections, canSelect: false)
@@ -40870,7 +40968,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
          self.giftsListView.pageColor = self.pageColor
          self.giftsListView.tintsColors = self.followsLookSwitch
          self.giftsListView.baseTheme = self.baseTheme
-@@ -601,7 +714,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -601,7 +715,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          self.parentController?.presentInGlobalOverlay(contextController)
      }
      
@@ -40879,7 +40977,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
          if let params = self.currentParams {
              let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
                  
-@@ -753,7 +866,25 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -753,7 +867,25 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  })
              }
              
@@ -40905,7 +41003,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
              
              var bottomScrollInset: CGFloat = 0.0
              let size = params.size
-@@ -770,7 +901,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -770,7 +902,8 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              if !self.canGift || self.resultsAreEmpty {
                  panelVisibility = 0.0
              }
@@ -40915,7 +41013,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
              
              if let current = self.panelContentContainer {
                  panelContentContainer = current
-@@ -780,6 +912,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -780,6 +913,7 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                  self.panelContentContainer = panelContentContainer
              }
              
@@ -40923,7 +41021,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
              let panelTransition: ComponentTransition = .immediate
              if let current = self.panelEdgeEffectView {
                  panelEdgeEffectView = current
-@@ -947,26 +1080,44 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -947,26 +1081,44 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              
              ComponentTransition.spring(duration: 0.4).setSublayerTransform(view: panelContentContainer, transform: CATransform3DMakeTranslation(0.0, bottomPanelHeight * (1.0 - panelVisibility), 0.0))
              
@@ -40979,7 +41077,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
      @objc private func buttonPressed() {
          if self.peerId == self.context.account.peerId || self.canManage {
              if case let .collection(id) = self.currentCollection {
-@@ -1211,6 +1362,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1211,6 +1363,17 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              }
          }
          
@@ -40997,7 +41095,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
          if case let .unique(gift) = gift.gift {
              let link = "https://t.me/nft/\(gift.slug)"
              
-@@ -1307,16 +1469,22 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1307,16 +1470,22 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
              })))
          }
          
@@ -41028,7 +41126,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
                          var animationFile: TelegramMediaFile?
                          switch gift.gift {
                          case let .generic(gift):
-@@ -1329,14 +1497,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1329,14 +1498,14 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                                  }
                              }
                          }
@@ -41045,7 +41143,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
                          if let animationFile {
                              let resultController = UndoOverlayController(
                                  presentationData: presentationData,
-@@ -1348,10 +1516,12 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1348,10 +1517,12 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
                              )
                              self.parentController?.present(resultController, in: .window(.root))
                          }
@@ -41060,7 +41158,7 @@ index ce92654c81f09ccc1e98c624d61632b92c682590..9fea758d5a7667fe67c188f68c03bc73
              if case let .unique(uniqueGift) = gift.gift {
                  items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Context_Transfer, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Peer Info/TransferIcon"), color: theme.contextMenu.primaryColor) }, action: { [weak self] c, f in
                      c?.dismiss(completion: { [weak self] in
-@@ -1526,13 +1696,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
+@@ -1526,13 +1697,9 @@ public final class PeerInfoGiftsPaneNode: ASDisplayNode, PeerInfoPaneNode, PeerI
          
          let visibleBounds = self.scrollNode.bounds.insetBy(dx: 0.0, dy: -10.0)
          
