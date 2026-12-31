@@ -11283,10 +11283,10 @@ index 0000000000000000000000000000000000000000..1129ed60b648835f7772810cc1fe2ad2
 +"""
 diff --git a/build-system/xgram/test_gift_query.py b/build-system/xgram/test_gift_query.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bef3b56fbcb05da80b2289aba4297bb21131208d
+index 0000000000000000000000000000000000000000..0428be0d06e6ca0c7cf114b8f7b952290da16f89
 --- /dev/null
 +++ b/build-system/xgram/test_gift_query.py
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,177 @@
 +"""Exercise the production profile query transitions without a Telegram session."""
 +from pathlib import Path
 +import shutil
@@ -11301,6 +11301,7 @@ index 0000000000000000000000000000000000000000..bef3b56fbcb05da80b2289aba4297bb2
 +def probe_source():
 +    impl = CORE.read_text(encoding="utf-8").split("private var unfilteredDataStateBeforeLoad:", 1)[1]
 +    reload = impl[impl.index("    func reload()"):impl.index("    func loadMore(")]
++    cleanup = impl[impl.index("    private func endPendingGiftUpdates()"):impl.index("    private func applyingPendingMembership(")]
 +    changes = impl[impl.index("    func updateFilter("):impl.index("\n}", impl.index("    private func pushState("))]
 +    # Keep query switching, cancellation and result projection verbatim. Substitute
 +    # only the asynchronous network boundary with a pending, manually resolved page.
@@ -11342,6 +11343,10 @@ index 0000000000000000000000000000000000000000..bef3b56fbcb05da80b2289aba4297bb2
 +    var unfilteredDataStateBeforeLoad: Page?
 +    var giftFilterPageBeforeLoad: (Page, Bool)?
 +    var giftPageFailed = false
++    // Seed all three queues to detect stale edits leaking into the next page.
++    var membershipDuringLoad = [11]
++    var visibilityDuringLoad = [11: true]
++    var confirmedGiftUpdatesDuringLoad = [11: 22]
 +    struct Pages { func invalidateIndex() {} }
 +    let mainPages = Pages(), filteredPages = Pages()
 +    var loadGeneration = 0
@@ -11364,7 +11369,7 @@ index 0000000000000000000000000000000000000000..bef3b56fbcb05da80b2289aba4297bb2
 +        self.giftPageFailed = true
 +        self.pushState()
 +    }
-+""" + reload + changes + r"""
++""" + reload + cleanup + changes + r"""
 +}
 +struct XGramGiftFilter {
 +    var isEmpty = true
@@ -11400,8 +11405,16 @@ index 0000000000000000000000000000000000000000..bef3b56fbcb05da80b2289aba4297bb2
 +precondition(grid.retryVisible())
 +grid.isReordering = true
 +precondition(!grid.retryVisible())
++let cancelled = Query()
++let beforeCancel = Query.Page.ready(canLoadMore: true, nextOffset: "page2")
++cancelled.giftFilterPageBeforeLoad = (beforeCancel, false)
++cancelled.dataState = .loading
++cancelled.cancelGiftFilterLoad()
++precondition(cancelled.dataState == beforeCancel && cancelled.giftFilterPageBeforeLoad == nil)
++precondition(cancelled.membershipDuringLoad.isEmpty && cancelled.visibilityDuringLoad.isEmpty && cancelled.confirmedGiftUpdatesDuringLoad.isEmpty)
 +let query = Query()
 +query.updateFilter(.hidden)
++precondition(query.membershipDuringLoad.isEmpty && query.visibilityDuringLoad.isEmpty && query.confirmedGiftUpdatesDuringLoad.isEmpty)
 +precondition(query._state?.dataState == .loading && query._state?.filteredGifts == [])
 +query.filteredGifts = [11]
 +query.filteredCount = 1
@@ -11434,6 +11447,15 @@ index 0000000000000000000000000000000000000000..bef3b56fbcb05da80b2289aba4297bb2
 +
 +
 +class GiftQueryTests(unittest.TestCase):
++    def test_isolated_probe_keeps_the_actual_pending_update_cleanup(self):
++        source = probe_source()
++        self.assertIn("private func endPendingGiftUpdates()", source)
++        for field in ("membershipDuringLoad", "visibilityDuringLoad", "confirmedGiftUpdatesDuringLoad"):
++            self.assertIn("var " + field, source)
++            self.assertIn("self." + field + ".removeAll()", source)
++            self.assertIn("cancelled." + field + ".isEmpty", source)
++            self.assertIn("query." + field + ".isEmpty", source)
++
 +    @unittest.skipUnless(shutil.which("swiftc"), "Swift compiler required")
 +    def test_filter_switch_failure_and_late_page(self):
 +        with tempfile.TemporaryDirectory() as work:
