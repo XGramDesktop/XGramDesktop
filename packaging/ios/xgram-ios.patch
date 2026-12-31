@@ -7078,10 +7078,10 @@ index 0000000000000000000000000000000000000000..91e4476b6ffa69a0d7f7c948a5e50c3b
 +}
 diff --git a/build-system/xgram/ChatToolChecks.swift b/build-system/xgram/ChatToolChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..14face5b20bf0bad0bb5319a8de04cb3a1be69a2
+index 0000000000000000000000000000000000000000..aa10558352336accb8fed326bf33037434ad3406
 --- /dev/null
 +++ b/build-system/xgram/ChatToolChecks.swift
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,82 @@
 +import Foundation
 +
 +@main
@@ -7100,6 +7100,12 @@ index 0000000000000000000000000000000000000000..14face5b20bf0bad0bb5319a8de04cb3
 +        let sample = XGramChatLine(id: 9, author: "Алексей", text: "Meet tomorrow", timestamp: 100, fromSender: true)
 +        precondition(sample.matches("АЛЕКСЕЙ") && sample.matches("today, TOMORROW"))
 +        precondition(!sample.matches("yesterday, ,today") && sample.matches(""))
++        let stats = XGramTextTools.statistics("  👩‍💻\tдва\r\n🌟 ")
++        precondition(stats?.words == 3 && stats?.characters == 10)
++        let long = String(repeating: "abc def\n", count: 25_000)
++        precondition(XGramTextTools.statistics(long)?.words == 50_000)
++        precondition(XGramTextOperation.uppercase.apply("Ответ") == "ОТВЕТ")
++        precondition(XGramTextOperation.lowercase.apply("ОТВЕТ") == "ответ")
 +        precondition(XGramTextTools.clean("  one  два\tтри\n\n\n\n  😂  \n") == "one два три\n\n😂")
 +        precondition(XGramTextTools.clean("one\r\ntwo\r\n\r\nthree") == "one\ntwo\n\nthree")
 +        precondition(XGramChatLine.searchTerms("  one , , two \n") == ["one", "two"])
@@ -14004,6 +14010,49 @@ index 0000000000000000000000000000000000000000..8912e770e87a2e6bc680c833a78aef65
 +                SOURCES / "XGramStreamerSession.swift", main, "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
+diff --git a/build-system/xgram/test_text_resources.py b/build-system/xgram/test_text_resources.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b3b1a603a0ab26b750200904a92a4e7751d4a3d0
+--- /dev/null
++++ b/build-system/xgram/test_text_resources.py
+@@ -0,0 +1,37 @@
++"""Guards for chat text work and cancellation. Executable cases in ChatToolChecks.swift."""
++from pathlib import Path
++import unittest
++
++
++CHAT = Path(__file__).resolve().parents[2] / "submodules/TelegramUI/Sources/Chat"
++VIEW = (CHAT / "XGramChatToolsView.swift").read_text(encoding="utf-8")
++TOOLS = (CHAT / "XGramTextTools.swift").read_text(encoding="utf-8")
++TRANSLATION = (CHAT / "XGramSystemTools.swift").read_text(encoding="utf-8")
++
++
++class TextResources(unittest.TestCase):
++    def test_editor_actions_cannot_block_render_or_overwrite_a_new_draft(self):
++        for name in ("links", "clean", "uppercase", "lowercase", "summary"):
++            self.assertIn("runText(." + name, VIEW)
++        job = VIEW.split("private func runText(", 1)[1].split("private func transform(", 1)[0]
++        self.assertIn("Task.detached(priority: .userInitiated)", job)
++        self.assertIn("worker.cancel()", job)
++        self.assertLess(job.index("guard text == original"), job.index("replace(result)"))
++        self.assertNotIn("detector.matches(", TOOLS)
++        self.assertIn("detector.enumerateMatches(", TOOLS)
++
++    def test_word_counts_do_not_split_the_draft_on_each_render(self):
++        self.assertNotIn("text.split(whereSeparator:", VIEW)
++        self.assertNotIn("disabled(normalized.isEmpty)", VIEW)
++        self.assertIn(".task(id: text)", VIEW)
++        self.assertIn("Task.detached(priority: .utility)", VIEW)
++        self.assertIn("XGramTextTools.statistics(", VIEW)
++
++    def test_cancelled_translation_cannot_leave_the_spinner_or_publish_partial_results(self):
++        task = TRANSLATION.split(".translationTask(request)", 1)[1].split("#endif", 1)[0]
++        self.assertIn("defer {", task)
++        self.assertIn("if generation == stamp", task)
++        self.assertIn(".onDisappear", task)
++        self.assertIn("progress = false", task.split(".onDisappear", 1)[1])
++        self.assertIn("!Task.isCancelled", task)
++        self.assertNotIn("translations[id] = response.targetText", task)
 diff --git a/build-system/xgram/test_xgram_journals.py b/build-system/xgram/test_xgram_journals.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..ef2eee6818f18485fd48f1a4e30912ba805e1b68
@@ -46991,10 +47040,10 @@ index 0000000000000000000000000000000000000000..f80d05815ebd40ffbbcdc255714be930
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift b/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..5eb29dd66416e6889d1d58f62ce10a644832102e
+index 0000000000000000000000000000000000000000..85d1e9f38bba7ad97cf9ce1252700f9b0c0777e9
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift
-@@ -0,0 +1,513 @@
+@@ -0,0 +1,532 @@
 +import Foundation
 +#if canImport(TelegramCore)
 +import TelegramCore
@@ -47091,6 +47140,7 @@ index 0000000000000000000000000000000000000000..5eb29dd66416e6889d1d58f62ce10a64
 +    @State private var senderOnly = false
 +    @State private var styles = Set<XGramDraftStyle>()
 +    @State private var previous: String?
++    @State private var statistics: (words: Int, characters: Int)?
 +    @State private var library = XGramTextLibrary()
 +    @State private var libraryReady = false
 +    @State private var loadFailed = false
@@ -47164,11 +47214,17 @@ index 0000000000000000000000000000000000000000..5eb29dd66416e6889d1d58f62ce10a64
 +        task = nil
 +    }
 +
-+    private func summarize(_ input: String, fromConversation: Bool = false) {
++    private func runText(_ operation: XGramTextOperation, conversation: [XGramChatLine]? = nil) {
 +        guard !busy else { return }
++        let original = text
 +        task = Task { @MainActor in
 +            guard !Task.isCancelled else { return }
-+            let worker = Task.detached(priority: .userInitiated) { XGramTextTools.shortSummary(input) }
++            let worker = Task.detached(priority: .userInitiated) {
++                guard !Task.isCancelled else { return "" }
++                let input = conversation?.map(\.display).joined(separator: "\n") ?? original
++                guard !Task.isCancelled else { return "" }
++                return operation.apply(input)
++            }
 +            let result = await withTaskCancellationHandler(operation: {
 +                await worker.value
 +            }, onCancel: {
@@ -47176,9 +47232,13 @@ index 0000000000000000000000000000000000000000..5eb29dd66416e6889d1d58f62ce10a64
 +            })
 +            guard !Task.isCancelled else { return }
 +            task = nil
-+            guard !result.isEmpty else { return }
++            guard text == original else { return }
++            guard !result.isEmpty else {
++                if case .links = operation { notice = ru ? "Ссылки не найдены." : "No links found." }
++                return
++            }
 +            replace(result)
-+            if fromConversation {
++            if conversation != nil {
 +                editingReply = nil
 +                styles.removeAll()
 +                tab = 0
@@ -47217,6 +47277,7 @@ index 0000000000000000000000000000000000000000..5eb29dd66416e6889d1d58f62ce10a64
 +    }
 +
 +    @ViewBuilder private var editor: some View {
++        let empty = !text.contains(where: { !$0.isWhitespace })
 +        Section {
 +            TextEditor(text: $text)
 +                .frame(minHeight: 112, maxHeight: 240)
@@ -47239,9 +47300,9 @@ index 0000000000000000000000000000000000000000..5eb29dd66416e6889d1d58f62ce10a64
 +                    insert(text, styles, canReplace && !isMessage)
 +                } label: {
 +                    Label(!isMessage && canReplace ? (ru ? "Обновить черновик" : "Update draft") : (ru ? "Вставить в чат" : "Insert in chat"), systemImage: "arrow.down.to.line")
-+                }.disabled(normalized.isEmpty)
++                }.disabled(empty)
 +                if canReplace && !isMessage {
-+                    Button(ru ? "Добавить в конец" : "Append to draft") { insert(text, styles, false) }.disabled(normalized.isEmpty)
++                    Button(ru ? "Добавить в конец" : "Append to draft") { insert(text, styles, false) }.disabled(empty)
 +                }
 +            }
 +            if let previous {
@@ -47253,15 +47314,28 @@ index 0000000000000000000000000000000000000000..5eb29dd66416e6889d1d58f62ce10a64
 +            HStack {
 +                Text(ru ? "Редактор" : "Editor")
 +                Spacer()
-+                Text("\(text.split(whereSeparator: \.isWhitespace).count) " + (ru ? "слов" : "words") + " · \(text.count)")
++                Text(statistics.map { "\($0.words) " + (ru ? "слов" : "words") + " · \($0.characters)" } ?? "…")
 +                    .monospacedDigit()
++                    .task(id: text) {
++                        let input = text
++                        if input.utf8.count > 4096 {
++                            try? await Task.sleep(nanoseconds: 120_000_000)
++                        }
++                        guard !Task.isCancelled else { return }
++                        let worker = Task.detached(priority: .utility) { XGramTextTools.statistics(input) }
++                        let value = await withTaskCancellationHandler(operation: {
++                            await worker.value
++                        }, onCancel: { worker.cancel() })
++                        guard !Task.isCancelled, text == input else { return }
++                        statistics = value
++                    }
 +            }
 +        } footer: {
 +            Text(ru ? "Формат применяется при вставке. Отправка остаётся за вами." : "Formatting applies on insert. Review the draft before sending.")
 +        }
 +        Section {
 +            XGramTranslationButton(ru: ru, source: text, update: replace, telegramTranslate: telegramTranslate)
-+            Button { summarize(text) } label: {
++            Button { runText(.summary) } label: {
 +                Label(ru ? "Ключевые фразы" : "Key sentences", systemImage: "text.alignleft")
 +            }
 +            Menu {
@@ -47272,13 +47346,10 @@ index 0000000000000000000000000000000000000000..5eb29dd66416e6889d1d58f62ce10a64
 +                Label(ru ? "ИИ на устройстве" : "On-device AI", systemImage: "sparkles")
 +            }
 +            Menu {
-+                Button(ru ? "Убрать лишние пробелы" : "Clean whitespace") { replace(XGramTextTools.clean(text)) }
-+                Button(ru ? "ВЕРХНИЙ РЕГИСТР" : "UPPERCASE") { replace(text.uppercased()) }
-+                Button(ru ? "нижний регистр" : "lowercase") { replace(text.lowercased()) }
-+                Button(ru ? "Извлечь ссылки" : "Extract links") {
-+                    let result = XGramTextTools.extractLinks(text)
-+                    if result.isEmpty { notice = ru ? "Ссылки не найдены." : "No links found." } else { replace(result) }
-+                }
++                Button(ru ? "Убрать лишние пробелы" : "Clean whitespace") { runText(.clean) }
++                Button(ru ? "ВЕРХНИЙ РЕГИСТР" : "UPPERCASE") { runText(.uppercase) }
++                Button(ru ? "нижний регистр" : "lowercase") { runText(.lowercase) }
++                Button(ru ? "Извлечь ссылки" : "Extract links") { runText(.links) }
 +            } label: {
 +                Label(ru ? "Изменить текст" : "Transform text", systemImage: "textformat")
 +            }
@@ -47303,7 +47374,7 @@ index 0000000000000000000000000000000000000000..5eb29dd66416e6889d1d58f62ce10a64
 +            } label: {
 +                Label(editingReply == nil ? (ru ? "В быстрые ответы" : "Save as quick reply") : (ru ? "Сохранить изменения" : "Update quick reply"), systemImage: "text.bubble")
 +            }.disabled(!libraryReady)
-+        }.disabled(normalized.isEmpty)
++        }.disabled(empty)
 +        XGramImageTools(ru: ru)
 +        if let messageJSON {
 +            Section {
@@ -47415,13 +47486,10 @@ index 0000000000000000000000000000000000000000..5eb29dd66416e6889d1d58f62ce10a64
 +                    select(results.suffix(100).map(\.id))
 +                }
 +                Button(ru ? "Сводка переписки" : "Conversation summary") {
-+                    summarize(results.map(\.display).joined(separator: "\n"), fromConversation: true)
++                    runText(.summary, conversation: results)
 +                }
 +                Button(ru ? "Открыть переписку в редакторе" : "Open conversation in editor") {
-+                    replace(results.map(\.display).joined(separator: "\n"))
-+                    editingReply = nil
-+                    styles.removeAll()
-+                    tab = 0
++                    runText(.open, conversation: results)
 +                }
 +            }
 +        }
@@ -49604,10 +49672,10 @@ index 0000000000000000000000000000000000000000..607a5eecc811949ee7824d7d5d3f4ef2
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramSystemTools.swift b/submodules/TelegramUI/Sources/Chat/XGramSystemTools.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..f15a4a87dc21caf83edc7be31006228a0d6a1e27
+index 0000000000000000000000000000000000000000..e5d1cbfeadc0d89f0b5ab0fbf4c9cae70eeae885
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramSystemTools.swift
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,192 @@
 +import Foundation
 +import SwiftUI
 +import UIKit
@@ -49685,26 +49753,37 @@ index 0000000000000000000000000000000000000000..f15a4a87dc21caf83edc7be31006228a
 +        }
 +        .navigationTitle(ru ? "Перевод чата" : "Chat translation")
 +        .translationTask(request) { session in
++            guard progress, request != nil else { return }
 +            let stamp = generation
++            defer {
++                if generation == stamp {
++                    progress = false
++                    request = nil
++                }
++            }
 +            do {
 +                for start in stride(from: 0, to: lines.count, by: 20) {
++                    guard generation == stamp, !Task.isCancelled else { return }
 +                    let batch = lines[start ..< min(start + 20, lines.count)]
 +                    let requests = batch.map { TranslationSession.Request(sourceText: $0.text, clientIdentifier: String($0.id)) }
 +                    let responses = try await session.translations(from: requests)
 +                    guard generation == stamp, !Task.isCancelled else { return }
++                    var updated = translations
 +                    for response in responses {
 +                        if let value = response.clientIdentifier, let id = Int32(value) {
-+                            translations[id] = response.targetText
++                            updated[id] = response.targetText
 +                        }
 +                    }
++                    translations = updated
 +                }
 +            } catch {
-+                if generation == stamp { failed = true }
++                if generation == stamp && !Task.isCancelled { failed = true }
 +            }
-+            if generation == stamp {
-+                progress = false
-+                request = nil
-+            }
++        }
++        .onDisappear {
++            generation = UUID()
++            request = nil
++            progress = false
 +        }
 +    }
 +}
@@ -49791,10 +49870,10 @@ index 0000000000000000000000000000000000000000..f15a4a87dc21caf83edc7be31006228a
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramTextTools.swift b/submodules/TelegramUI/Sources/Chat/XGramTextTools.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e39145ab79433a64ecd7512f2eb3b14f4b3a25f7
+index 0000000000000000000000000000000000000000..95092d2d0e84ee4ede06babf024803e9cca40f25
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramTextTools.swift
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,206 @@
 +import Foundation
 +
 +struct XGramTextEntry: Identifiable, Codable, Equatable, Sendable {
@@ -49861,7 +49940,7 @@ index 0000000000000000000000000000000000000000..e39145ab79433a64ecd7512f2eb3b14f
 +    }
 +}
 +
-+struct XGramChatLine: Identifiable {
++struct XGramChatLine: Identifiable, Sendable {
 +    let id: Int32
 +    let author: String
 +    let text: String
@@ -49887,13 +49966,43 @@ index 0000000000000000000000000000000000000000..e39145ab79433a64ecd7512f2eb3b14f
 +    }
 +}
 +
++enum XGramTextOperation: Sendable {
++    case summary, clean, uppercase, lowercase, links, open
++
++    func apply(_ value: String) -> String {
++        switch self {
++        case .summary: return XGramTextTools.shortSummary(value)
++        case .clean: return XGramTextTools.clean(value)
++        case .uppercase: return value.uppercased()
++        case .lowercase: return value.lowercased()
++        case .links: return XGramTextTools.extractLinks(value)
++        case .open: return value
++        }
++    }
++}
++
 +enum XGramTextTools {
++    static func statistics(_ text: String) -> (words: Int, characters: Int)? {
++        var words = 0
++        var characters = 0
++        var inWord = false
++        for character in text {
++            if characters.isMultiple(of: 512), Task.isCancelled { return nil }
++            let word = !character.isWhitespace
++            if word && !inWord { words += 1 }
++            inWord = word
++            characters += 1
++        }
++        return (words, characters)
++    }
++
 +    static func shortSummary(_ text: String, limit: Int = 5) -> String {
 +        let lines = text.split(whereSeparator: \.isNewline).flatMap { line -> [String] in
 +            guard !Task.isCancelled else { return [] }
 +            var sentences: [String] = []
 +            let value = String(line)
-+            value.enumerateSubstrings(in: value.startIndex ..< value.endIndex, options: .bySentences) { part, _, _, _ in
++            value.enumerateSubstrings(in: value.startIndex ..< value.endIndex, options: .bySentences) { part, _, _, stop in
++                if Task.isCancelled { stop = true; return }
 +                if let part {
 +                    sentences.append(part.trimmingCharacters(in: .whitespacesAndNewlines))
 +                }
@@ -49902,17 +50011,24 @@ index 0000000000000000000000000000000000000000..e39145ab79433a64ecd7512f2eb3b14f
 +        }.filter { !$0.isEmpty }
 +        guard !Task.isCancelled else { return "" }
 +        var seen = Set<String>()
-+        let unique = lines.filter { seen.insert($0.lowercased()).inserted }
-+        let words = unique.map { Set($0.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).filter { $0.count > 3 }.map(String.init)) }
++        var unique: [String] = []
++        var words: [Set<String>] = []
 +        var counts: [String: Int] = [:]
-+        for line in words {
-+            for word in line { counts[word, default: 0] += 1 }
++        for line in lines {
++            guard !Task.isCancelled else { return "" }
++            let lowered = line.lowercased()
++            guard seen.insert(lowered).inserted else { continue }
++            let terms = Set(lowered.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).filter { $0.count > 3 }.map(String.init))
++            unique.append(line)
++            words.append(terms)
++            for word in terms { counts[word, default: 0] += 1 }
 +        }
 +        let scores = words.enumerated().map { index, terms -> Double in
 +            let sum = terms.reduce(0) { $0 + min(6, counts[$1] ?? 0) }
 +            let question = unique[index].contains("?") ? 1.0 : 0.0
 +            return Double(sum) / sqrt(Double(max(1, terms.count))) + question
 +        }
++        guard !Task.isCancelled else { return "" }
 +        let ranked = unique.indices.sorted { scores[$0] == scores[$1] ? $0 < $1 : scores[$0] > scores[$1] }
 +        return ranked.prefix(max(0, limit)).sorted().map { "• " + unique[$0] }.joined(separator: "\n")
 +    }
@@ -49928,11 +50044,14 @@ index 0000000000000000000000000000000000000000..e39145ab79433a64ecd7512f2eb3b14f
 +    static func extractLinks(_ text: String) -> String {
 +        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return "" }
 +        var seen = Set<String>()
-+        return detector.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match -> String? in
-+            guard let url = match.url, let scheme = url.scheme?.lowercased(), ["http", "https", "tg"].contains(scheme),
-+                  seen.insert(url.absoluteString).inserted else { return nil }
-+            return url.absoluteString
-+        }.joined(separator: "\n")
++        var urls: [String] = []
++        detector.enumerateMatches(in: text, options: [.reportProgress], range: NSRange(text.startIndex..., in: text)) { match, _, stop in
++            if Task.isCancelled { stop.pointee = true; return }
++            guard let url = match?.url, let scheme = url.scheme?.lowercased(), ["http", "https", "tg"].contains(scheme),
++                  seen.insert(url.absoluteString).inserted else { return }
++            urls.append(url.absoluteString)
++        }
++        return urls.joined(separator: "\n")
 +    }
 +}
 +
