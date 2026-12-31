@@ -10498,10 +10498,10 @@ index 0000000000000000000000000000000000000000..5b052d2c00e225b5fc68a4f65061555f
 +        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
 diff --git a/build-system/xgram/test_history_load.py b/build-system/xgram/test_history_load.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..86160f514a45024182d4dfd045c4f68ad9ac9056
+index 0000000000000000000000000000000000000000..2d47c1fe88725bd1caa25ebb2a1ac84de37b7977
 --- /dev/null
 +++ b/build-system/xgram/test_history_load.py
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,222 @@
 +"""Run production filter code with inert identifiers and a disposable preferences suite."""
 +from pathlib import Path
 +import platform
@@ -10555,6 +10555,20 @@ index 0000000000000000000000000000000000000000..86160f514a45024182d4dfd045c4f68a
 +var local = XGramFilterRule(pattern: "private")
 +local.caseSensitive = true
 +try r.save([local], global: false)
++do {
++    try r.save([], global: false, replacing: [])
++    preconditionFailure("An outdated editor erased a newer rule")
++} catch XGramHistoryRules.WriteError.changed {}
++precondition(r.list(global: false) == [local])
++let brokenKey = "XGram.rules.v2.103.peer.401.rules"
++let broken = Data([0xff])
++d.set(broken, forKey: brokenKey)
++do {
++    try XGramHistoryRules(account: b, peer: q).save([local], global: false, replacing: [])
++    preconditionFailure("Unreadable data was replaced by the editor")
++} catch XGramHistoryRules.WriteError.unreadable {}
++precondition(d.data(forKey: brokenKey) == broken)
++d.removeObject(forKey: brokenKey)
 +var allow = XGramFilterRule(pattern: "allowed")
 +allow.exception = true
 +try r.save([XGramFilterRule(pattern: "offer"), allow], global: true)
@@ -11486,10 +11500,10 @@ index 0000000000000000000000000000000000000000..63f5477451ebd240f3861281f1ac796c
 +        self.assertIn("maxMessageLength", content)
 diff --git a/build-system/xgram/test_lab_b07.py b/build-system/xgram/test_lab_b07.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bbcb8335a1119ab93e90292ba93c9f6930c0f332
+index 0000000000000000000000000000000000000000..c85c62588da73ce960c435acfc4b60c856badc59
 --- /dev/null
 +++ b/build-system/xgram/test_lab_b07.py
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,84 @@
 +from pathlib import Path
 +import unittest
 +import tempfile
@@ -11507,6 +11521,21 @@ index 0000000000000000000000000000000000000000..bbcb8335a1119ab93e90292ba93c9f69
 +        self.assertIn("highlight?.xgramArchiveIndex", source)
 +        self.assertIn("message.index != archiveFocus", source)
 +        self.assertIn("source.index == archiveFocus ||", source)
++
++    def test_rule_editor_checks_scope_snapshot_and_storage_before_replacement(self):
++        sheet = (ROOT / "submodules/ChatListUI/Sources/XGramRuleSheet.swift").read_text(encoding="utf-8")
++        core = (ROOT / "submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift").read_text(encoding="utf-8")
++        self.assertIn("replacing: entries", sheet)
++        self.assertIn("guard !initialized", sheet)
++        self.assertIn("set: switchScope", sheet)
++        self.assertIn("draft = previous.draft", sheet)
++        self.assertIn("catch XGramHistoryRules.WriteError.changed", sheet)
++        rows = sheet.split("private var ruleList:")[1].split("private var sharing:")[0]
++        self.assertGreaterEqual(rows.count("guard matchesSnapshot()"), 3)
++        save = core.split("public func save(")[1].split("public var authors")[0]
++        self.assertLess(save.index("writeLock.lock()"), save.index("current != expected"))
++        self.assertLess(save.index("current != expected"), save.index("UserDefaults.standard.set("))
++        self.assertIn("throw WriteError.unreadable", save)
 +
 +    def test_b07_entry_points(self):
 +        content = (ROOT / "submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift").read_text(encoding='utf-8')
@@ -17190,10 +17219,10 @@ index 0000000000000000000000000000000000000000..e75f4c49c718752960ee9bf336c91d6d
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramRuleSheet.swift b/submodules/ChatListUI/Sources/XGramRuleSheet.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b874bfa3a52ab97b90ff8a78c0a12c29e9bd81af
+index 0000000000000000000000000000000000000000..041a2d28c555d690777d68b83b101197d9887e54
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramRuleSheet.swift
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,275 @@
 +import UIKit
 +import SwiftUI
 +import Combine
@@ -17250,7 +17279,19 @@ index 0000000000000000000000000000000000000000..b874bfa3a52ab97b90ff8a78c0a12c29
 +    @State private var draft = XGramFilterRule(pattern: "")
 +    @State private var editing: Int?
 +    @State private var importPreview: [XGramFilterRule]?
-+    @State private var error = false
++    private struct ScopeDraft {
++        let entries: [XGramFilterRule]
++        let draft: XGramFilterRule
++        let editing: Int?
++        let preview: [XGramFilterRule]?
++    }
++    private enum Problem: String, Identifiable {
++        case invalid, conflict, unavailable
++        var id: String { rawValue }
++    }
++    @State private var problem: Problem?
++    @State private var initialized = false
++    @State private var otherDraft: ScopeDraft?
 +    @State private var hidden: [String] = []
 +    @State private var muted: [String: String] = [:]
 +    @State private var showing = false
@@ -17264,9 +17305,26 @@ index 0000000000000000000000000000000000000000..b874bfa3a52ab97b90ff8a78c0a12c29
 +        hidden = rules.messages
 +    }
 +
++    private func switchScope(_ next: Bool) {
++        guard next != global else { return }
++        let previous = otherDraft
++        otherDraft = ScopeDraft(entries: entries, draft: draft, editing: editing, preview: importPreview)
++        global = next
++        refresh()
++        if let previous {
++            draft = previous.draft
++            importPreview = previous.preview
++            if previous.entries == entries {
++                editing = previous.editing
++            } else if previous.editing != nil {
++                problem = .conflict
++            }
++        }
++    }
++
 +    private func save(_ items: [XGramFilterRule], preservingDraft: Bool = false, removed: IndexSet = []) {
 +        do {
-+            try rules.save(items, global: global)
++            try rules.save(items, global: global, replacing: entries)
 +            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
 +                if preservingDraft {
 +                    entries = items
@@ -17285,7 +17343,13 @@ index 0000000000000000000000000000000000000000..b874bfa3a52ab97b90ff8a78c0a12c29
 +                    refresh()
 +                }
 +            }
-+        } catch { self.error = true }
++        } catch XGramHistoryRules.WriteError.changed {
++            entries = rules.list(global: global)
++            editing = nil
++            problem = .conflict
++        } catch XGramHistoryRules.WriteError.unreadable {
++            problem = .unavailable
++        } catch { self.problem = .invalid }
 +    }
 +
 +    private var editor: some View {
@@ -17308,28 +17372,34 @@ index 0000000000000000000000000000000000000000..b874bfa3a52ab97b90ff8a78c0a12c29
 +    }
 +
 +    private var ruleList: some View {
-+        Section(footer: Text(ru ? "Основные фильтры продолжают действовать. Исключения имеют приоритет над выражениями." : "Existing filters stay active. Exceptions override expressions.")) {
++        let snapshot = entries
++        let scope = global
++        func matchesSnapshot() -> Bool {
++            return scope == global && snapshot == entries
++        }
++        return Section(footer: Text(ru ? "Основные фильтры продолжают действовать. Исключения имеют приоритет над выражениями." : "Existing filters stay active. Exceptions override expressions.")) {
 +            if !accountOnly {
-+                Picker(ru ? "Область" : "Scope", selection: $global) {
-+                Text(ru ? "Этот чат" : "This chat").tag(false)
-+                Text(ru ? "Аккаунт" : "Account").tag(true)
-+                }.pickerStyle(.segmented).onChange(of: global) { _ in refresh() }
++                Picker(ru ? "Область" : "Scope", selection: Binding(get: { global }, set: switchScope)) {
++                    Text(ru ? "Этот чат" : "This chat").tag(false)
++                    Text(ru ? "Аккаунт" : "Account").tag(true)
++                }.pickerStyle(.segmented)
 +            }
-+            ForEach(Array(entries.enumerated()), id: \.offset) { index, rule in
++            ForEach(Array(snapshot.enumerated()), id: \.offset) { index, rule in
 +                Toggle(isOn: Binding(get: { rule.enabled }, set: { value in
-+                    guard entries.indices.contains(index) else { return }
++                    guard matchesSnapshot(), entries.indices.contains(index) else { return }
 +                    var items = entries
 +                    items[index].enabled = value
 +                    save(items, preservingDraft: true)
 +                })) {
 +                    Button((rule.exception ? "✓ " : "") + rule.pattern) {
++                        guard matchesSnapshot() else { return }
 +                        draft = rule
 +                        editing = index
 +                    }.buttonStyle(.borderless)
 +                }
 +            }.onDelete { offsets in
 +                var items = entries
-+                guard offsets.allSatisfy({ items.indices.contains($0) }) else { return }
++                guard matchesSnapshot(), offsets.allSatisfy({ items.indices.contains($0) }) else { return }
 +                items.remove(atOffsets: offsets)
 +                save(items, preservingDraft: true, removed: offsets)
 +            }
@@ -17341,12 +17411,12 @@ index 0000000000000000000000000000000000000000..b874bfa3a52ab97b90ff8a78c0a12c29
 +            Button(ru ? "Проверить правила из буфера" : "Preview rules from clipboard") {
 +                importPreview = nil
 +                do {
-+                    guard let source = UIPasteboard.general.string, source.utf8.count <= 65536 else { self.error = true; return }
++                    guard let source = UIPasteboard.general.string, source.utf8.count <= 65536 else { self.problem = .invalid; return }
 +                    let data = Data(source.utf8)
 +                    let valid = try XGramHistoryRules.validatedRules(data)
-+                    guard !valid.isEmpty else { self.error = true; return }
++                    guard !valid.isEmpty else { self.problem = .invalid; return }
 +                    importPreview = valid
-+                } catch { self.error = true }
++                } catch { self.problem = .invalid }
 +            }
 +            if let importPreview {
 +                ForEach(Array(importPreview.enumerated()), id: \.offset) { _, item in
@@ -17362,7 +17432,7 @@ index 0000000000000000000000000000000000000000..b874bfa3a52ab97b90ff8a78c0a12c29
 +                    let data = try JSONEncoder().encode(entries)
 +                    _ = try XGramHistoryRules.validatedRules(data)
 +                    UIPasteboard.general.setItems([["public.utf8-plain-text": String(decoding: data, as: UTF8.self)]], options: [.localOnly: true])
-+                } catch { self.error = true }
++                } catch { self.problem = .invalid }
 +            }.disabled(entries.isEmpty)
 +        }
 +    }
@@ -17403,6 +17473,8 @@ index 0000000000000000000000000000000000000000..b874bfa3a52ab97b90ff8a78c0a12c29
 +            .navigationTitle(ru ? "Фильтры" : "Filters")
 +            .navigationBarItems(trailing: Button(ru ? "Готово" : "Done") { presentation.wrappedValue.dismiss() })
 +            .onAppear {
++                guard !initialized else { return }
++                initialized = true
 +                if accountOnly { global = true }
 +                refresh()
 +                showing = rules.revealing
@@ -17413,8 +17485,15 @@ index 0000000000000000000000000000000000000000..b874bfa3a52ab97b90ff8a78c0a12c29
 +            .onReceive(NotificationCenter.default.publisher(for: XGramHistoryRules.visibilityChanged).receive(on: DispatchQueue.main)) { _ in
 +                showing = rules.revealing
 +            }
-+            .alert(isPresented: $error) {
-+                Alert(title: Text(ru ? "Проверьте выражение или JSON" : "Check the pattern or JSON"), message: Text(ru ? "До 32 правил, по 256 знаков." : "Up to 32 rules, 256 characters each."))
++            .alert(item: $problem) { issue in
++                switch issue {
++                case .invalid:
++                    return Alert(title: Text(ru ? "Проверьте выражение или JSON" : "Check the pattern or JSON"), message: Text(ru ? "До 32 правил, по 256 знаков." : "Up to 32 rules, 256 characters each."))
++                case .conflict:
++                    return Alert(title: Text(ru ? "Правила изменились" : "Rules changed"), message: Text(ru ? "Список обновлён. Черновик остался в редакторе. Проверьте правила перед сохранением." : "The list was refreshed. Your draft is still in the editor. Review the rules before saving."))
++                case .unavailable:
++                    return Alert(title: Text(ru ? "Не удалось прочитать правила" : "Could not read rules"), message: Text(ru ? "Сохранённые данные не изменены." : "Stored rules were left untouched."))
++                }
 +            }
 +        }.navigationViewStyle(.stack)
 +    }
@@ -27117,10 +27196,10 @@ index 0000000000000000000000000000000000000000..d1d81c33342c869f9ca6588f1b23645c
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..5a161fa3ec3dc2b2939fecb65f72195b838cebf6
+index 0000000000000000000000000000000000000000..d055e8e26022cf7f7f66c411b82da36330a7b315
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift
-@@ -0,0 +1,287 @@
+@@ -0,0 +1,307 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -27356,10 +27435,30 @@ index 0000000000000000000000000000000000000000..5a161fa3ec3dc2b2939fecb65f72195b
 +    }
 +
 +    public func list(global: Bool) -> [XGramFilterRule] { Self.read(global ? root : chat) }
-+    public func save(_ items: [XGramFilterRule], global: Bool) throws {
++    public enum WriteError: Error { case changed, unreadable }
++    private static let writeLock = NSLock()
++
++    public func save(_ items: [XGramFilterRule], global: Bool, replacing expected: [XGramFilterRule]? = nil) throws {
 +        let data = try JSONEncoder().encode(items)
 +        _ = try Self.validatedRules(data)
-+        UserDefaults.standard.set(data, forKey: (global ? root : chat) + ".rules")
++        let key = (global ? root : chat) + ".rules"
++        do {
++            Self.writeLock.lock()
++            defer { Self.writeLock.unlock() }
++            let current: [XGramFilterRule]
++            if let stored = UserDefaults.standard.object(forKey: key) {
++                guard let bytes = stored as? Data,
++                      let decoded = try? JSONDecoder().decode([XGramFilterRule].self, from: bytes) else {
++                    throw WriteError.unreadable
++                }
++                current = decoded
++            } else {
++                current = []
++            }
++            if let expected, current != expected { throw WriteError.changed }
++            guard current != items else { return }
++            UserDefaults.standard.set(data, forKey: key)
++        }
 +        Self.refresh()
 +    }
 +    public var authors: [String: String] { UserDefaults.standard.dictionary(forKey: root + ".authors") as? [String: String] ?? [:] }
