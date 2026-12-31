@@ -9689,6 +9689,93 @@ index 0000000000000000000000000000000000000000..a7f4277b1a632941188eb3c772b151ce
 +                ROOT / "build-system/xgram/ChatToolChecks.swift", "-o", exe
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
+diff --git a/build-system/xgram/test_gift_pins.py b/build-system/xgram/test_gift_pins.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1129ed60b648835f7772810cc1fe2ad2d8039454
+--- /dev/null
++++ b/build-system/xgram/test_gift_pins.py
+@@ -0,0 +1,81 @@
++"""Exercise the pin planner from TelegramCore with two synthetic pages, offline."""
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import unittest
++
++
++SOURCE = Path(__file__).resolve().parents[2] / "submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift"
++
++
++class GiftPinTests(unittest.TestCase):
++    @unittest.skipUnless(shutil.which("swiftc"), "Requires Swift")
++    def test_order_visibility_and_filter_membership(self):
++        source = SOURCE.read_text(encoding="utf-8")
++        start = source.index("    private enum GiftPinChange")
++        end = source.index("    func updateStarGiftPinnedToTop(", start)
++        with tempfile.TemporaryDirectory() as work:
++            swift = Path(work) / "Probe.swift"
++            exe = Path(work) / "Probe"
++            swift.write_text(FIXTURE + source[start:end] + CHECKS, encoding="utf-8")
++            subprocess.run(["swiftc", "-swift-version", "5", "-parse-as-library", swift, "-o", exe], check=True, timeout=60)
++            subprocess.run([exe], check=True, timeout=10)
++
++
++FIXTURE = r"""
++typealias StarGiftReference = Int
++enum ProfileGiftsContext {
++    enum State {
++        struct StarGift {
++            let reference: Int?
++            let date: Int
++            var savedToProfile = true
++            var pinnedToTop = false
++            func withSavedToProfile(_ value: Bool) -> Self {
++                var copy = self
++                copy.savedToProfile = value
++                return copy
++            }
++            func withPinnedToTop(_ value: Bool) -> Self {
++                var copy = self
++                copy.pinnedToTop = value
++                return copy
++            }
++        }
++    }
++}
++@main enum Probe {
++"""
++
++CHECKS = r"""
++    static func main() {
++        typealias Gift = ProfileGiftsContext.State.StarGift
++        let a = Gift(reference: 1, date: 1, pinnedToTop: true)
++        let b = Gift(reference: 2, date: 2, savedToProfile: false)
++        let c = Gift(reference: 3, date: 3, pinnedToTop: true)
++        let d = Gift(reference: 4, date: 4)
++        let e = Gift(reference: 5, date: 5)
++        let main = [a, c, e, d]
++        let filtered = [c, d, b, e]
++        let pin = giftPinPlan(gifts: main, filteredGifts: filtered, change: .toggle(2, true), hiddenOnly: false, dateOrder: false)!
++        precondition(pin.references == [1, 3, 2] && pin.save == [2])
++        precondition(pin.gifts.compactMap { $0.reference } == [1, 3, 2, 5, 4])
++        precondition(pin.filteredGifts.compactMap { $0.reference } == [3, 2, 4, 5])
++        precondition(pin.filteredGifts[1].savedToProfile && pin.filteredGifts[1].pinnedToTop)
++        let again = giftPinPlan(gifts: pin.gifts, filteredGifts: pin.filteredGifts, change: .toggle(3, true), hiddenOnly: false, dateOrder: false)!
++        precondition(again.references == pin.references && again.save.isEmpty)
++        let unpin = giftPinPlan(gifts: pin.gifts, filteredGifts: pin.filteredGifts, change: .toggle(3, false), hiddenOnly: false, dateOrder: true)!
++        precondition(unpin.references == [1, 2])
++        precondition(unpin.gifts.compactMap { $0.reference } == [1, 2, 5, 4, 3])
++        precondition(unpin.filteredGifts.compactMap { $0.reference } == [2, 5, 4, 3])
++        precondition(!unpin.filteredGifts.last!.pinnedToTop)
++        let replace = giftPinPlan(gifts: main, filteredGifts: [b], change: .replace([2, 2, 1]), hiddenOnly: true, dateOrder: true)!
++        precondition(replace.references == [2, 1] && replace.save == [2] && replace.filteredGifts.isEmpty)
++        precondition(replace.gifts.filter { $0.pinnedToTop }.compactMap { $0.reference } == [2, 1])
++        precondition(giftPinPlan(gifts: main, filteredGifts: [], change: .replace([3, 99]), hiddenOnly: false, dateOrder: true) == nil)
++        let clear = giftPinPlan(gifts: main, filteredGifts: [], change: .replace([]), hiddenOnly: false, dateOrder: true)!
++        precondition(clear.references.isEmpty && !clear.gifts.contains { $0.pinnedToTop })
++    }
++}
++"""
 diff --git a/build-system/xgram/test_gift_scroll.py b/build-system/xgram/test_gift_scroll.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..592f9b7abf886469a3fdaf063c102c26b90abc72
@@ -27086,10 +27173,21 @@ index 7feca91713dd0f921c592c1fe53338911f510605..0b16f4c9396d152870a9dfe315deb2c9
          
          public func updateStoriesArePinned(peerId: EnginePeer.Id, ids: [Int32: EngineStoryItem], isPinned: Bool) -> Signal<Never, UpdateStoriesArePinnedError> {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
-index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdbb6383dc5 100644
+index 1a515ef41386939f69fafb402421ef4ca581a44b..f35149df6a72cd22855a883f6ed4286c2401669e 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Payments/StarGifts.swift
-@@ -2161,6 +2161,27 @@ func giftsEntryId(peerId: EnginePeer.Id, collectionId: Int32?) -> ItemCacheEntry
+@@ -1697,7 +1697,9 @@ func _internal_updateStarGiftsPinnedToTop(account: Account, peerId: EnginePeer.I
+         return (peer, starGifts)
+     }
+     |> mapToSignal { peer, starGifts in
+-        guard let inputPeer = peer.flatMap(apiInputPeer) else {
++        // This call replaces every pin. Never send a partial list when a
++        // peer could not be resolved in the transaction.
++        guard starGifts.count == references.count, let inputPeer = peer.flatMap(apiInputPeer) else {
+             return .complete()
+         }
+         return account.network.request(Api.functions.payments.toggleStarGiftsPinnedToTop(peer: inputPeer, stargift: starGifts))
+@@ -2161,6 +2163,27 @@ func giftsEntryId(peerId: EnginePeer.Id, collectionId: Int32?) -> ItemCacheEntry
  }
  
  private let confirmedProfileGiftUpdates = ValuePipe<(account: Account, peerId: PeerId, reference: StarGiftReference, gift: StarGift.UniqueGift)>()
@@ -27117,7 +27215,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
  
  private final class ProfileGiftsContextImpl {
      private let queue: Queue
-@@ -2172,6 +2193,8 @@ private final class ProfileGiftsContextImpl {
+@@ -2172,6 +2195,8 @@ private final class ProfileGiftsContextImpl {
      private let cacheDisposable = MetaDisposable()
      private let actionDisposable = MetaDisposable()
      private let confirmedGiftUpdatesDisposable = MetaDisposable()
@@ -27126,7 +27224,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
      
      private var sorting: ProfileGiftsContext.Sorting
      private var filter: ProfileGiftsContext.Filters
-@@ -2181,6 +2204,8 @@ private final class ProfileGiftsContextImpl {
+@@ -2181,6 +2206,8 @@ private final class ProfileGiftsContextImpl {
      private var count: Int32?
      private var dataState: ProfileGiftsContext.State.DataState = .ready(canLoadMore: true, nextOffset: nil)
      private var unfilteredDataStateBeforeLoad: ProfileGiftsContext.State.DataState?
@@ -27135,7 +27233,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
      private var loadGeneration = 0
      private var confirmedGiftUpdatesDuringLoad: [Int64: StarGift.UniqueGift] = [:]
      
-@@ -2218,6 +2243,11 @@ private final class ProfileGiftsContextImpl {
+@@ -2218,6 +2245,11 @@ private final class ProfileGiftsContextImpl {
              guard let self, self.account === update.account, self.peerId == update.peerId else { return }
              self.updateUniqueGiftLocally(reference: update.reference, gift: update.gift, confirmed: true)
          }))
@@ -27147,7 +27245,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
          self.loadMore()
      }
      
-@@ -2226,6 +2256,7 @@ private final class ProfileGiftsContextImpl {
+@@ -2226,19 +2258,40 @@ private final class ProfileGiftsContextImpl {
          self.cacheDisposable.dispose()
          self.actionDisposable.dispose()
          self.confirmedGiftUpdatesDisposable.dispose()
@@ -27155,11 +27253,22 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
      }
      
      func reload() {
-@@ -2238,7 +2269,24 @@ private final class ProfileGiftsContextImpl {
+-        self.gifts = []
++        // Keep the full profile (including pins) while refreshing a filtered
++        // query. Request a fresh first page on the next return to All.
+         self.dataState = .ready(canLoadMore: true, nextOffset: nil)
++        self.unfilteredDataStateBeforeLoad = nil
+         if self.filter != .All || self.sorting != .date {
+-            // A filtered load reads `filteredDataState`: without this a fully loaded filtered list never reloads.
+             self.filteredDataState = .ready(canLoadMore: true, nextOffset: nil)
++        } else {
++            self.gifts = []
+         }
          self.loadMore(reload: true)
      }
-     
+-    
 -    func loadMore(reload: Bool = false) {
++
 +    // Only the optional profile-filter prefetch can be interrupted. Native
 +    // first loads, user scrolling, edits and other profile requests stay intact.
 +    func cancelGiftFilterLoad() {
@@ -27181,7 +27290,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
          let peerId = self.peerId
          let collectionId = self.collectionId
          let accountPeerId = self.account.peerId
-@@ -2246,8 +2294,8 @@ private final class ProfileGiftsContextImpl {
+@@ -2246,8 +2299,8 @@ private final class ProfileGiftsContextImpl {
          let postbox = self.account.postbox
          let filter = self.filter
          let sorting = self.sorting
@@ -27192,7 +27301,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
          let isFiltered = self.filter != .All || self.sorting != .date
          if !isFiltered {
              self.filteredGifts = []
-@@ -2261,9 +2309,12 @@ private final class ProfileGiftsContextImpl {
+@@ -2261,9 +2314,12 @@ private final class ProfileGiftsContextImpl {
          guard case let .ready(true, initialNextOffset) = dataState else {
              return
          }
@@ -27205,7 +27314,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
          if !isFiltered || isUniqueOnlyFilter || isPeerColorFilter, self.gifts.isEmpty, initialNextOffset == nil, !reload {
              self.cacheDisposable.set((self.account.postbox.transaction { transaction -> CachedProfileGifts? in
                  let cachedGifts = transaction.retrieveItemCacheEntry(id: giftsEntryId(peerId: peerId, collectionId: collectionId))?.get(CachedProfileGifts.self)
-@@ -2273,7 +2324,7 @@ private final class ProfileGiftsContextImpl {
+@@ -2273,7 +2329,7 @@ private final class ProfileGiftsContextImpl {
                  guard let self, self.loadGeneration == loadGeneration, let cachedGifts else {
                      return
                  }
@@ -27214,7 +27323,27 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
                  if isPeerColorFilter, case .loading = self.filteredDataState {
                      let gifts = correctedGifts.filter({ gift in
                          if case let .unique(uniqueGift) = gift.gift, let _ = uniqueGift.peerColor {
-@@ -2318,7 +2369,7 @@ private final class ProfileGiftsContextImpl {
+@@ -2282,7 +2338,8 @@ private final class ProfileGiftsContextImpl {
+                             return false
+                         }
+                     })
+-                    self.gifts = gifts
++                    self.gifts = correctedGifts
++                    self.filteredGifts = gifts
+                     self.count = cachedGifts.count
+                     self.notificationsEnabled = cachedGifts.notificationsEnabled
+                     self.pushState()
+@@ -2294,7 +2351,8 @@ private final class ProfileGiftsContextImpl {
+                             return false
+                         }
+                     })
+-                    self.gifts = gifts
++                    self.gifts = correctedGifts
++                    self.filteredGifts = gifts
+                     self.count = cachedGifts.count
+                     self.notificationsEnabled = cachedGifts.notificationsEnabled
+                     self.pushState()
+@@ -2318,7 +2376,7 @@ private final class ProfileGiftsContextImpl {
              self.dataState = .loading
          }
          if !reload {
@@ -27223,7 +27352,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
          }
          
          let signal: Signal<([ProfileGiftsContext.State.StarGift], Int32, String?, Bool?), NoError> = self.account.postbox.transaction { transaction -> Api.InputPeer? in
-@@ -2326,7 +2377,7 @@ private final class ProfileGiftsContextImpl {
+@@ -2326,7 +2384,7 @@ private final class ProfileGiftsContextImpl {
          }
          |> mapToSignal { inputPeer -> Signal<([ProfileGiftsContext.State.StarGift], Int32, String?, Bool?), NoError> in
              guard let inputPeer else {
@@ -27232,7 +27361,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
              }
              var flags: Int32 = 0
              if let _ = collectionId {
-@@ -2367,7 +2418,7 @@ private final class ProfileGiftsContextImpl {
+@@ -2367,7 +2425,7 @@ private final class ProfileGiftsContextImpl {
              }
              |> mapToSignal { result -> Signal<([ProfileGiftsContext.State.StarGift], Int32, String?, Bool?), NoError> in
                  guard let result else {
@@ -27241,7 +27370,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
                  }
                  return postbox.transaction { transaction -> ([ProfileGiftsContext.State.StarGift], Int32, String?, Bool?) in
                      switch result {
-@@ -2392,12 +2443,30 @@ private final class ProfileGiftsContextImpl {
+@@ -2392,12 +2450,30 @@ private final class ProfileGiftsContextImpl {
              }
          }
          
@@ -27274,7 +27403,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
              self.confirmedGiftUpdatesDuringLoad.removeAll()
              let count = max(0, receivedCount - Int32(receivedGifts.count - gifts.count))
              if isFiltered {
-@@ -2429,10 +2498,66 @@ private final class ProfileGiftsContextImpl {
+@@ -2429,10 +2505,66 @@ private final class ProfileGiftsContextImpl {
              }
              
              self.notificationsEnabled = notificationsEnabled
@@ -27342,31 +27471,285 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
      func updateStarGiftAddedToProfile(reference: StarGiftReference, added: Bool) {
          self.actionDisposable.set(
              _internal_updateStarGiftAddedToProfile(account: self.account, reference: reference, added: added).startStrict()
-@@ -3043,6 +3168,8 @@ private final class ProfileGiftsContextImpl {
-         guard self.filter != filter else {
-             return
-         }
-+        self.cancelGiftFilterLoad()
-+        self.giftPageFailed = false
-         self.filter = filter
-         self.filteredDataState = .ready(canLoadMore: true, nextOffset: nil)
+@@ -2473,132 +2605,119 @@ private final class ProfileGiftsContextImpl {
          self.pushState()
-@@ -3054,6 +3181,8 @@ private final class ProfileGiftsContextImpl {
-         guard self.sorting != sorting else {
-             return
+     }
+     
+-    func updateStarGiftPinnedToTop(reference: StarGiftReference, pinnedToTop: Bool) {
+-        var pinnedGifts = self.gifts.filter { $0.pinnedToTop }
+-        var saveToProfile = false
+-        if var gift = self.gifts.first(where: { $0.reference == reference }) {
+-            gift = gift.withPinnedToTop(pinnedToTop)
+-            if pinnedToTop {
+-                if !gift.savedToProfile {
+-                    gift = gift.withSavedToProfile(true)
+-                    saveToProfile = true
++    private enum GiftPinChange {
++        case toggle(StarGiftReference, Bool)
++        case replace([StarGiftReference])
++    }
++
++    // Telegram expects the complete pin order. A filtered page can be missing
++    // existing pins and can contain the new gift before the main grid does.
++    private static func giftPinPlan(
++        gifts: [ProfileGiftsContext.State.StarGift],
++        filteredGifts: [ProfileGiftsContext.State.StarGift],
++        change: GiftPinChange,
++        hiddenOnly: Bool,
++        dateOrder: Bool
++    ) -> (references: [StarGiftReference], save: [StarGiftReference], gifts: [ProfileGiftsContext.State.StarGift], filteredGifts: [ProfileGiftsContext.State.StarGift])? {
++        typealias Gift = ProfileGiftsContext.State.StarGift
++        var references: [StarGiftReference] = []
++        var seen = Set<StarGiftReference>()
++        switch change {
++        case let .toggle(target, pinned):
++            for page in [gifts, filteredGifts] {
++                for gift in page where gift.pinnedToTop {
++                    guard let id = gift.reference else { return nil }
++                    if (pinned || id != target) && seen.insert(id).inserted {
++                        references.append(id)
++                    }
+                 }
+-                pinnedGifts.append(gift)
+-            } else {
+-                pinnedGifts.removeAll(where: { $0.reference == reference })
+             }
++            if pinned && seen.insert(target).inserted { references.append(target) }
++        case let .replace(order):
++            references = order.filter { seen.insert($0).inserted }
          }
-+        self.cancelGiftFilterLoad()
+-        let existingGifts = Set(pinnedGifts.compactMap { $0.reference })
+-        var updatedGifts: [ProfileGiftsContext.State.StarGift] = []
+-        for gift in self.gifts {
+-            if let reference = gift.reference, existingGifts.contains(reference) {
+-                continue
+-            }
+-            var gift = gift
+-            if gift.reference == reference {
+-                gift = gift.withPinnedToTop(pinnedToTop)
++
++        // Retain only the requested pins, not a second index of a large profile.
++        var pins: [StarGiftReference: Gift] = [:]
++        var inFilter = Set<StarGiftReference>()
++        for gift in gifts {
++            if let id = gift.reference, seen.contains(id) { pins[id] = gift }
++        }
++        for gift in filteredGifts {
++            if let id = gift.reference, seen.contains(id) {
++                pins[id] = gift
++                inFilter.insert(id)
+             }
+-            updatedGifts.append(gift)
+         }
+-        updatedGifts.sort { lhs, rhs in
+-            lhs.date > rhs.date
++        // Never send a truncated replacement after a concurrent list refresh.
++        guard pins.count == references.count else { return nil }
++        let save = references.filter { pins[$0]?.savedToProfile == false }
++        let pinned = references.compactMap { pins[$0]?.withPinnedToTop(true).withSavedToProfile(true) }
++        let filteredPins = hiddenOnly ? [] : pinned.filter { gift in
++            guard let id = gift.reference else { return false }
++            return inFilter.contains(id)
+         }
+-        updatedGifts.insert(contentsOf: pinnedGifts, at: 0)
+-        self.gifts = updatedGifts
+-        
+-        var effectiveReferences = pinnedGifts.compactMap { $0.reference }
+-        if !self.filteredGifts.isEmpty {
+-            var filteredPinnedGifts = self.filteredGifts.filter { $0.pinnedToTop }
+-            if var gift = self.filteredGifts.first(where: { $0.reference == reference }) {
+-                gift = gift.withPinnedToTop(pinnedToTop)
+-                if pinnedToTop {
+-                    if !gift.savedToProfile {
+-                        gift = gift.withSavedToProfile(true)
+-                    }
+-                    filteredPinnedGifts.append(gift)
++
++        func remaining(_ page: [Gift], sortByDate: Bool) -> [Gift] {
++            var unpinned = false
++            var result: [Gift] = []
++            for gift in page {
++                if let id = gift.reference, seen.contains(id) { continue }
++                if gift.pinnedToTop {
++                    result.append(gift.withPinnedToTop(false))
++                    unpinned = true
+                 } else {
+-                    filteredPinnedGifts.removeAll(where: { $0.reference == reference })
+-                }
+-            }
+-            let existingFilteredGifts = Set(filteredPinnedGifts.compactMap { $0.reference })
+-            var updatedFilteredGifts: [ProfileGiftsContext.State.StarGift] = []
+-            for gift in self.filteredGifts {
+-                if let reference = gift.reference, existingFilteredGifts.contains(reference) {
+-                    continue
+-                }
+-                var gift = gift
+-                if gift.reference == reference {
+-                    gift = gift.withPinnedToTop(pinnedToTop)
++                    result.append(gift)
+                 }
+-                updatedFilteredGifts.append(gift)
+-            }
+-            updatedFilteredGifts.sort { lhs, rhs in
+-                lhs.date > rhs.date
+             }
+-            updatedFilteredGifts.insert(contentsOf: filteredPinnedGifts, at: 0)
+-            self.filteredGifts = updatedFilteredGifts
+-            
+-            effectiveReferences = filteredPinnedGifts.compactMap { $0.reference }
++            if unpinned && sortByDate { result.sort { $0.date > $1.date } }
++            return result
+         }
++        return (references, save, pinned + remaining(gifts, sortByDate: true), filteredPins + remaining(filteredGifts, sortByDate: dateOrder))
++    }
+ 
+-        self.pushState()
+-        
+-        var signal = _internal_updateStarGiftsPinnedToTop(account: self.account, peerId: self.peerId, references: effectiveReferences)
+-        if saveToProfile {
+-            signal = _internal_updateStarGiftAddedToProfile(account: self.account, reference: reference, added: true)
+-            |> then(signal)
+-        }
+-        self.actionDisposable.set(
+-            (signal |> deliverOn(self.queue)).startStrict(completed: { [weak self] in
+-                self?.reload()
+-            })
+-        )
++    func updateStarGiftPinnedToTop(reference: StarGiftReference, pinnedToTop: Bool) {
++        self.applyGiftPins(.toggle(reference, pinnedToTop))
+     }
+-    
++
+     public func updatePinnedToTopStarGifts(references: [StarGiftReference]) {
+-        let existingGifts = Set(references)
+-        var saveSignals: [Signal<Never, NoError>] = []
+-        let currentPinnedGifts = self.gifts.filter { gift in
+-            if let reference = gift.reference {
+-                return existingGifts.contains(reference)
+-            } else {
+-                return false
+-            }
+-        }.map { gift in
+-            if !gift.savedToProfile, let reference = gift.reference {
+-                saveSignals.append(_internal_updateStarGiftAddedToProfile(account: self.account, reference: reference, added: true))
+-            }
+-            return gift.withPinnedToTop(true).withSavedToProfile(true)
+-        }
+-        
+-        var updatedGifts: [ProfileGiftsContext.State.StarGift] = []
+-        for gift in self.gifts {
+-            if let reference = gift.reference, existingGifts.contains(reference) {
+-                continue
+-            }
+-            updatedGifts.append(gift.withPinnedToTop(false))
++        self.applyGiftPins(.replace(references))
++    }
++
++    private func applyGiftPins(_ change: GiftPinChange, saved: Bool = false) {
++        guard let plan = Self.giftPinPlan(
++            gifts: self.gifts, filteredGifts: self.filteredGifts, change: change,
++            hiddenOnly: self.filter.contains(.hidden) && !self.filter.contains(.displayed),
++            dateOrder: self.sorting == .date && self.collectionId == nil
++        ) else {
++            self.reload()
++            return
+         }
+-        updatedGifts.sort { lhs, rhs in
+-            lhs.date > rhs.date
++        if !saved && !plan.save.isEmpty {
++            // A failed reveal must not replace the old pin, even locally.
++            // Recompute from the current pages after waiting for the server.
++            let references = plan.references
++            let saves = plan.save.map { requestStarGiftAddedToProfile(account: self.account, reference: $0, added: true) }
++            self.actionDisposable.set((combineLatest(saves)
++            |> deliverOn(self.queue)).startStrict(next: { [weak self] results in
++                guard let self else { return }
++                guard results.allSatisfy({ $0 }) else {
++                    self.reload()
++                    return
++                }
++                self.applyGiftPins(.replace(references), saved: true)
++            }))
++            return
+         }
+-        
+-        var pinnedGifts: [ProfileGiftsContext.State.StarGift] = []
+-        for reference in references {
+-            if let gift = currentPinnedGifts.first(where: { $0.reference == reference }) {
+-                pinnedGifts.append(gift)
+-            }
++        let removed = self.filteredGifts.count - plan.filteredGifts.count
++        self.gifts = plan.gifts
++        self.filteredGifts = plan.filteredGifts
++        if removed > 0 {
++            self.filteredCount = self.filteredCount.map { max(Int32(self.filteredGifts.count), $0 - Int32(removed)) }
+         }
+-        updatedGifts.insert(contentsOf: pinnedGifts, at: 0)
+-        self.gifts = updatedGifts
+-        
+         self.pushState()
+-        
+-        var signal = _internal_updateStarGiftsPinnedToTop(account: self.account, peerId: self.peerId, references: pinnedGifts.compactMap { $0.reference })
+-        if !saveSignals.isEmpty {
+-            signal = combineLatest(saveSignals)
+-            |> ignoreValues
+-            |> then(signal)
+-        }
++
++        let signal = _internal_updateStarGiftsPinnedToTop(account: self.account, peerId: self.peerId, references: plan.references)
+         self.actionDisposable.set(
+             (signal |> deliverOn(self.queue)).startStrict(completed: { [weak self] in
+                 self?.reload()
+@@ -3040,35 +3159,47 @@ private final class ProfileGiftsContextImpl {
+     }
+     
+     func updateFilter(_ filter: ProfileGiftsContext.Filters) {
+-        guard self.filter != filter else {
+-            return
+-        }
+-        self.filter = filter
+-        self.filteredDataState = .ready(canLoadMore: true, nextOffset: nil)
+-        self.pushState()
+-        
+-        self.loadMore()
++        guard self.filter != filter else { return }
++        self.changeGiftQuery(filter: filter, sorting: self.sorting)
+     }
+-    
++
+     func updateSorting(_ sorting: ProfileGiftsContext.Sorting) {
+-        guard self.sorting != sorting else {
+-            return
++        guard self.sorting != sorting else { return }
++        self.changeGiftQuery(filter: self.filter, sorting: sorting)
++    }
++
++    private func changeGiftQuery(filter: ProfileGiftsContext.Filters, sorting: ProfileGiftsContext.Sorting) {
++        // The destination may already be fully loaded. Retire the old request
++        // even when loadMore() won't start a replacement.
++        self.loadGeneration &+= 1
++        self.disposable.set(nil)
++        self.giftFilterPageBeforeLoad = nil
 +        self.giftPageFailed = false
++        if let previous = self.unfilteredDataStateBeforeLoad {
++            self.dataState = previous
++            self.unfilteredDataStateBeforeLoad = nil
+         }
++        self.filter = filter
          self.sorting = sorting
++        self.filteredGifts = []
++        self.filteredCount = nil
          self.filteredDataState = .ready(canLoadMore: true, nextOffset: nil)
          self.pushState()
-@@ -3061,14 +3190,18 @@ private final class ProfileGiftsContextImpl {
+-        
          self.loadMore()
      }
-         
+-        
 -    private func pushState() {
+-        let useMainData = (self.filter == .All && self.sorting == .date) || self.filteredCount == nil
++
 +    private func pushState(appendedCount: Int? = nil) {
-         let useMainData = (self.filter == .All && self.sorting == .date) || self.filteredCount == nil
++        let useMainData = self.filter == .All && self.sorting == .date
          
          let effectiveGifts = useMainData ? self.gifts : self.filteredGifts
          let effectiveCount = useMainData ? self.count : self.filteredCount
@@ -27382,7 +27765,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
              filter: self.filter,
              sorting: self.sorting,
              gifts: self.gifts,
-@@ -3077,6 +3210,8 @@ private final class ProfileGiftsContextImpl {
+@@ -3077,6 +3208,8 @@ private final class ProfileGiftsContextImpl {
              dataState: effectiveDataState,
              notificationsEnabled: self.notificationsEnabled
          )
@@ -27391,7 +27774,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
          self._state = state
          self.stateValue.set(.single(state))
      }
-@@ -3433,6 +3568,10 @@ public final class ProfileGiftsContext {
+@@ -3433,6 +3566,10 @@ public final class ProfileGiftsContext {
          public var sorting: Sorting
          public var gifts: [ProfileGiftsContext.State.StarGift]
          public var filteredGifts: [ProfileGiftsContext.State.StarGift]
@@ -27402,7 +27785,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
          public var count: Int32?
          public var dataState: ProfileGiftsContext.State.DataState
          public var notificationsEnabled: Bool?
-@@ -3480,6 +3619,18 @@ public final class ProfileGiftsContext {
+@@ -3480,6 +3617,18 @@ public final class ProfileGiftsContext {
              impl.loadMore()
          }
      }
@@ -27421,7 +27804,7 @@ index 1a515ef41386939f69fafb402421ef4ca581a44b..cb1a435e3b3fb77603dbb03647e92cdb
      
      public func reload() {
          self.impl.with { impl in
-@@ -3487,6 +3638,20 @@ public final class ProfileGiftsContext {
+@@ -3487,6 +3636,20 @@ public final class ProfileGiftsContext {
          }
      }
      
@@ -32426,7 +32809,7 @@ index 0000000000000000000000000000000000000000..da657593b688370288eca432aee11b24
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift
-index 31b6b81cf3b38d872701af5615833103bfb24715..7df9ff31f750e79386f7b774a64cf656bdc6e937 100644
+index 31b6b81cf3b38d872701af5615833103bfb24715..7d373b6ce764aa23c46dcb5897400f73c596704e 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/PeerInfoData.swift
 @@ -1929,6 +1929,10 @@ public func peerInfoScreenData(
@@ -32449,6 +32832,15 @@ index 31b6b81cf3b38d872701af5615833103bfb24715..7df9ff31f750e79386f7b774a64cf656
                  hasSavedMessages,
                  hasSavedMessagesChats,
                  hasSavedMessageTags,
+@@ -1984,7 +1988,7 @@ public func peerInfoScreenData(
+                     }
+                     
+                     if availablePanes != nil, let cachedData = peerView.cachedData as? CachedChannelData {
+-                        if (cachedData.starGiftsCount ?? 0) > 0 || (profileGiftsState.count ?? 0) > 0 || forceHasGifts {
++                        if (cachedData.starGiftsCount ?? 0) > 0 || (profileGiftsState.count ?? 0) > 0 || !profileGiftsState.gifts.isEmpty || forceHasGifts {
+                             availablePanes?.insert(.gifts, at: hasStories ? 1 : 0)
+                         }
+                     }
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoData/Sources/XGramProfileMetadata.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..520f206345af417191164fc5c79fbdb3b33ac627
@@ -37705,6 +38097,19 @@ index b196611a9a991ed3afb49ffb105f5f1c774b6009..3183b228eedf2ec45b4925a4f0a62cd5
          self.peerSelectionNode.beginSelection()
      }
      
+diff --git a/submodules/TelegramUI/Components/Settings/PeerNameColorScreen/Sources/UserApperanceScreen.swift b/submodules/TelegramUI/Components/Settings/PeerNameColorScreen/Sources/UserApperanceScreen.swift
+index 606b876625040a9673834f0e65d671dcb79864ca..c3a64df4accf38a901074f0c229f19fc4f60c5f2 100644
+--- a/submodules/TelegramUI/Components/Settings/PeerNameColorScreen/Sources/UserApperanceScreen.swift
++++ b/submodules/TelegramUI/Components/Settings/PeerNameColorScreen/Sources/UserApperanceScreen.swift
+@@ -1117,7 +1117,7 @@ final class UserAppearanceScreenComponent: Component {
+                         return
+                     }
+                     var uniqueGifts: [StarGift.UniqueGift] = []
+-                    for gift in state.gifts {
++                    for gift in state.filteredGifts {
+                         if case let .unique(uniqueGift) = gift.gift {
+                             uniqueGifts.append(uniqueGift)
+                         }
 diff --git a/submodules/TelegramUI/Components/Settings/SettingsModel/Sources/SettingsRows.swift b/submodules/TelegramUI/Components/Settings/SettingsModel/Sources/SettingsRows.swift
 index a1e5ad4eed7cca40c994408c1788b436a4c4cafa..a7da2a8720b1dfe44e8da47399d53f27cf3ae4bb 100644
 --- a/submodules/TelegramUI/Components/Settings/SettingsModel/Sources/SettingsRows.swift
