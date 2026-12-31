@@ -7255,10 +7255,10 @@ index 0000000000000000000000000000000000000000..b771c689010160007922eb3131d4914b
 +}
 diff --git a/build-system/xgram/GiftSimulator.swift b/build-system/xgram/GiftSimulator.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..03610532d86b2301c649f8c156dbe94dc4943c86
+index 0000000000000000000000000000000000000000..09776f8b44e447734d6d27f410f3e547fc0fa0f3
 --- /dev/null
 +++ b/build-system/xgram/GiftSimulator.swift
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,241 @@
 +import UIKit
 +import Darwin
 +import TelegramPresentationData
@@ -7291,6 +7291,7 @@ index 0000000000000000000000000000000000000000..03610532d86b2301c649f8c156dbe94d
 +    private var cycle = 0
 +    private var applied: Set<String>?
 +    private var loads = 0
++    private var commits = 0
 +    private var closes = 0
 +    private weak var activePanel: XGramGiftChoices?
 +    private var timings: [Double] = []
@@ -7331,10 +7332,14 @@ index 0000000000000000000000000000000000000000..03610532d86b2301c649f8c156dbe94d
 +        self.applied = nil
 +        self.loads = 0
 +        self.closes = 0
++        self.commits = 0
 +        self.start = CACurrentMediaTime()
 +        let panel = XGramGiftChoices(anchor: self.anchor, title: title, selected: [], theme: PresentationTheme(dark: dark), ru: !dark, reduceMotion: self.cycle >= 2)
 +        self.activePanel = panel
-+        panel.apply = { [weak self] value in self?.applied = value }
++        panel.apply = { [weak self] value in
++            self?.commits += 1
++            self?.applied = value
++        }
 +        panel.load = { [weak self] in self?.loads += 1 }
 +        panel.closed = { [weak self] in self?.closes += 1 }
 +        panel.show()
@@ -7447,11 +7452,35 @@ index 0000000000000000000000000000000000000000..03610532d86b2301c649f8c156dbe94d
 +        } else {
 +            done.sendActions(for: .touchUpInside)
 +        }
-+        guard self.closes == 1, panel.window == nil, (cancel ? self.applied == nil : self.applied == Set([self.names[1]])) else {
++        // A second activation during a close must not commit, even after Escape.
++        done.sendActions(for: .touchUpInside)
++        guard self.closes == 1, self.commits == (cancel ? 0 : 1), !panel.isUserInteractionEnabled,
++              (self.cycle < 2 || panel.window == nil),
++              (cancel ? self.applied == nil : self.applied == Set([self.names[1]])) else {
 +            self.report("FAIL apply or escape cycle=\(self.cycle)")
 +            return
 +        }
 +        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { self.waitForRelease(0) }
++    }
++
++    private func awaitRecording() {
++        guard FileManager.default.fileExists(atPath: self.docs.appendingPathComponent("record").path) else {
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.awaitRecording() }
++            return
++        }
++        self.view.window?.overrideUserInterfaceStyle = .light
++        self.anchor.setTitle("Модель", for: .normal)
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
++            let panel = XGramGiftChoices(anchor: self.anchor, title: "Модель", selected: [], theme: PresentationTheme(dark: false), ru: true, reduceMotion: false)
++            panel.show()
++            panel.refresh(self.names, revision: 1, more: true, paused: false, error: false)
++            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
++                _ = panel.accessibilityPerformEscape()
++                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
++                    self.report("END_RECORDING")
++                }
++            }
++        }
 +    }
 +
 +    private func waitForRelease(_ attempts: Int) {
@@ -7466,7 +7495,8 @@ index 0000000000000000000000000000000000000000..03610532d86b2301c649f8c156dbe94d
 +            self.open()
 +        } else {
 +            let times = self.timings.sorted()
-+            self.report("PASS cycles=20 rows=20000 released=20 hit_tests=UIKit selection=delegate actions=UIControl rss_warm=\(self.warm) rss_end=\(self.memory()) open_to_query_median_ms=\(times[10]) max_ms=\(times[19])")
++            self.awaitRecording()
++            self.report("PASS cycles=20 rows=20000 released=20 repeat_activation=checked hit_tests=UIKit selection=delegate actions=UIControl rss_warm=\(self.warm) rss_end=\(self.memory()) open_to_query_median_ms=\(times[10]) max_ms=\(times[19])")
 +        }
 +    }
 +}
@@ -8636,10 +8666,10 @@ index 0000000000000000000000000000000000000000..edbb974166905f6cef005f5b22cbdda8
 +    main()
 diff --git a/build-system/xgram/check_gift_simulator.py b/build-system/xgram/check_gift_simulator.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b09be99856282af987c015a2046fecaa5ad16d1f
+index 0000000000000000000000000000000000000000..365954e7fc05050604b2d099773ec0431e94b399
 --- /dev/null
 +++ b/build-system/xgram/check_gift_simulator.py
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,265 @@
 +"""Run the production gift sheet against public UIKit APIs and synthetic data.
 +
 +Before capture the expected 180 ms entry is an 8 pt downward translation
@@ -8648,6 +8678,7 @@ index 0000000000000000000000000000000000000000..b09be99856282af987c015a2046fecaa
 +are not physical gestures, animation measurements, or a full client test.
 +"""
 +import hashlib
++import signal
 +import json
 +import os
 +from pathlib import Path
@@ -8665,7 +8696,7 @@ index 0000000000000000000000000000000000000000..b09be99856282af987c015a2046fecaa
 +PANE = HERE.parents[1] / "submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources"
 +BUNDLE = "local.xgram.GiftSimulator"
 +# Keep time for cleanup even when CoreSimulator stalls on the 7 GB runner.
-+RUN_SECONDS = 19 * 60 + 30
++RUN_SECONDS = 45 * 60
 +CLEANUP_SECONDS = 180
 +PREFERRED_RUNTIME = "com.apple.CoreSimulator.SimRuntime.iOS-27-1"
 +THEME = """
@@ -8770,8 +8801,8 @@ index 0000000000000000000000000000000000000000..b09be99856282af987c015a2046fecaa
 +        except subprocess.TimeoutExpired as error:
 +            log("boot timeout", device["name"], (error.stdout or b"")[-300:])
 +            raise
-+        command("install", udid, app, timeout=240)
-+        command("launch", udid, BUNDLE, timeout=90)
++        command("install", udid, app, timeout=360)
++        command("launch", udid, BUNDLE, timeout=300)
 +        docs = Path(command("get_app_container", udid, BUNDLE, "data")) / "Documents"
 +        report_until = min(time.monotonic() + 150, deadline - CLEANUP_SECONDS)
 +        previous = ""
@@ -8790,6 +8821,32 @@ index 0000000000000000000000000000000000000000..b09be99856282af987c015a2046fecaa
 +                        raise RuntimeError("empty simulator screenshot")
 +                    (docs / f"next-{number}").touch()
 +                elif line.startswith("PASS "):
++                    # Additional presentation after all timing samples and release checks.
++                    destination = output / f"motion-{device['identifier'].split('.')[-1]}.mp4"
++                    with subprocess.Popen(["xcrun", "simctl", "io", udid, "recordVideo", "--codec=h264", str(destination)]) as recorder:
++                        try:
++                            time.sleep(4)
++                            if recorder.poll() is not None:
++                                raise RuntimeError("video capture was not started")
++                            (docs / "record").touch()
++                            until = time.monotonic() + 25
++                            while time.monotonic() < until:
++                                if status.read_text(encoding="utf-8") == "END_RECORDING":
++                                    log("recorded an extra presentation and close")
++                                    time.sleep(0.75)
++                                    break
++                                time.sleep(0.1)
++                            else:
++                                raise TimeoutError("no response from the animation probe")
++                        finally:
++                            if recorder.poll() is None:
++                                recorder.send_signal(signal.SIGINT)
++                                try:
++                                    recorder.wait(timeout=45)
++                                except subprocess.TimeoutExpired:
++                                    recorder.kill()
++                    if not destination.is_file() or destination.stat().st_size < 4096:
++                        raise RuntimeError("no usable recording")
 +                    return
 +                elif line.startswith("FAIL "):
 +                    command("io", udid, "screenshot", output / f"gifts-{udid}-failure.png")
@@ -9513,10 +9570,10 @@ index 0000000000000000000000000000000000000000..a7f4277b1a632941188eb3c772b151ce
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
 diff --git a/build-system/xgram/test_gift_scroll.py b/build-system/xgram/test_gift_scroll.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..90765a1f71c3ec05b86e4d19100f0964cd14e906
+index 0000000000000000000000000000000000000000..69735b6a0024918d7c15dcbdd418f7209a1ee204
 --- /dev/null
 +++ b/build-system/xgram/test_gift_scroll.py
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,129 @@
 +from pathlib import Path
 +import shutil
 +import subprocess
@@ -9558,6 +9615,17 @@ index 0000000000000000000000000000000000000000..90765a1f71c3ec05b86e4d19100f0964
 +                subprocess.run(["swiftc", "-swift-version", "5", "-O", *flags, model, folder / "GiftIndexChecks.swift",
 +                                "-o", binary], check=True, timeout=120)
 +                subprocess.run([binary], check=True, timeout=240)
++
++    def test_picker_dismissal_is_interruptible_and_commits_once(self):
++        src = (SOURCES / "XGramGiftChoices.swift").read_text(encoding="utf-8")
++        dismiss = src.split("func dismiss(", 1)[1].split("func refresh(", 1)[0]
++        self.assertLess(dismiss.index("guard !self.dismissing"), dismiss.index("self.dismissing = true"))
++        self.assertLess(dismiss.index("self.dismissing = true"), dismiss.index("self.apply?("))
++        self.assertLess(dismiss.index("self.requests.advance()"), dismiss.index("UIView.animate("))
++        self.assertIn("!UIAccessibility.isReduceMotionEnabled", dismiss)
++        self.assertIn("!self.reduceMotion", dismiss)
++        self.assertIn(".beginFromCurrentState", dismiss)
++        self.assertEqual(src.count("commit: true"), 1)
 +
 +    def test_filter_sheet_stages_choices_and_retries_current_page(self):
 +        bar = (SOURCES / "XGramGiftFilterBar.swift").read_text(encoding="utf-8")
@@ -34948,10 +35016,10 @@ index affd21ed1440f415da05739694bcb20186456cd2..259f348d5cca65813d6c501669007a23
          self.itemGridBinding.onTagTapImpl = { [weak self] in
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftChoices.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftChoices.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6584d6310922400cc5087d11dceea2c0e30dfab1
+index 0000000000000000000000000000000000000000..96b739f2d25fa8a5c23020aa5c60e8ed8f07fdac
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftChoices.swift
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,295 @@
 +import UIKit
 +import TelegramPresentationData
 +
@@ -34969,6 +35037,7 @@ index 0000000000000000000000000000000000000000..6584d6310922400cc5087d11dceea2c0
 +    private let status = UILabel()
 +    private let requests = XGramGiftSearch()
 +    private let searchQueue = DispatchQueue(label: "XGram.GiftOptions", qos: .userInitiated)
++    private var dismissing = false
 +    private var keyboardTop: CGFloat?
 +    private var displayedQuery: String?
 +    private var isLoading = false
@@ -34996,7 +35065,7 @@ index 0000000000000000000000000000000000000000..6584d6310922400cc5087d11dceea2c0
 +        close.frame = self.bounds
 +        close.autoresizingMask = [.flexibleWidth, .flexibleHeight]
 +        close.backgroundColor = UIColor.black.withAlphaComponent(0.18)
-+        close.addAction(UIAction { [weak self] _ in self?.dismiss() }, for: .touchUpInside)
++        close.addAction(UIAction { [weak self] _ in self?.dismiss(animated: true) }, for: .touchUpInside)
 +        self.addSubview(close)
 +        self.addSubview(self.card)
 +        self.card.clipsToBounds = true
@@ -35038,9 +35107,7 @@ index 0000000000000000000000000000000000000000..6584d6310922400cc5087d11dceea2c0
 +        let done = UIButton(type: .system)
 +        done.setTitle(ru ? "Применить" : "Apply", for: .normal)
 +        done.addAction(UIAction { [weak self] _ in
-+            guard let self else { return }
-+            self.apply?(self.selected)
-+            self.dismiss()
++            self?.dismiss(animated: true, commit: true)
 +        }, for: .touchUpInside)
 +        self.pause.addAction(UIAction { [weak self] _ in self?.load?() }, for: .touchUpInside)
 +        for button in [reset, self.pause, done] {
@@ -35071,7 +35138,7 @@ index 0000000000000000000000000000000000000000..6584d6310922400cc5087d11dceea2c0
 +    }
 +
 +    override func accessibilityPerformEscape() -> Bool {
-+        self.dismiss()
++        self.dismiss(animated: true)
 +        return true
 +    }
 +
@@ -35079,6 +35146,7 @@ index 0000000000000000000000000000000000000000..6584d6310922400cc5087d11dceea2c0
 +
 +    override func layoutSubviews() {
 +        super.layoutSubviews()
++        guard !self.dismissing else { return }
 +        guard let anchor, anchor.window != nil else { self.dismiss(); return }
 +        let rect = self.convert(anchor.bounds, from: anchor)
 +        let top = self.safeAreaInsets.top + 6
@@ -35108,19 +35176,40 @@ index 0000000000000000000000000000000000000000..6584d6310922400cc5087d11dceea2c0
 +        }
 +    }
 +
-+    func dismiss() {
++    func dismiss(animated: Bool = false, commit: Bool = false) {
++        guard !self.dismissing else { return }
++        self.dismissing = true
++        // End the selection once, before a filter update can dismiss us again.
++        self.isUserInteractionEnabled = false
++        self.accessibilityElementsHidden = true
++        self.accessibilityViewIsModal = false
++        NotificationCenter.default.removeObserver(self)
 +        self.endEditing(true)
 +        self.requests.advance()
 +        self.pendingRows = nil
++        if commit { self.apply?(self.selected) }
++        self.apply = nil
++        self.load = nil
 +        self.closed?()
 +        self.closed = nil
-+        self.removeFromSuperview()
 +        if let anchor, anchor.window != nil {
 +            UIAccessibility.post(notification: .layoutChanged, argument: anchor)
 +        }
++        guard animated, !self.reduceMotion, !UIAccessibility.isReduceMotionEnabled,
++              UIView.areAnimationsEnabled, self.window != nil, self.anchor?.window != nil else {
++            self.removeFromSuperview()
++            return
++        }
++        UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState, .curveEaseIn], animations: {
++            self.alpha = 0
++            self.card.transform = CGAffineTransform(translationX: 0, y: -8)
++        }, completion: { [weak self] _ in
++            self?.removeFromSuperview()
++        })
 +    }
 +
 +    func refresh(_ names: [String], revision: Int, more: Bool, paused: Bool, error: Bool) {
++        guard !self.dismissing else { return }
 +        self.isLoading = more
 +        self.failed = error
 +        self.paused = paused
@@ -35135,6 +35224,7 @@ index 0000000000000000000000000000000000000000..6584d6310922400cc5087d11dceea2c0
 +
 +    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) { searchBar.resignFirstResponder() }
 +    func searchBar(_ searchBar: UISearchBar, textDidChange value: String) {
++        guard !self.dismissing else { return }
 +        let token = self.requests.advance()
 +        let names = self.names
 +        let requests = self.requests
