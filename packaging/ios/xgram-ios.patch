@@ -10286,10 +10286,10 @@ index 0000000000000000000000000000000000000000..61627d34b252126b98a31bc4babe5c58
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
 diff --git a/build-system/xgram/test_collection_commit.py b/build-system/xgram/test_collection_commit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f0b5733bed9db34480aaa491ef241533317dfa47
+index 0000000000000000000000000000000000000000..f6fa36a55b24f67fac0d359fc5334423f83b2fff
 --- /dev/null
 +++ b/build-system/xgram/test_collection_commit.py
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,64 @@
 +"""Only an acknowledged membership edit can change the grid and show a success overlay."""
 +from pathlib import Path
 +import unittest
@@ -10304,6 +10304,16 @@ index 0000000000000000000000000000000000000000..f0b5733bed9db34480aaa491ef241533
 +
 +
 +class CollectionCommit(unittest.TestCase):
++    def test_equal_looking_tiles_resolve_the_live_gift_in_both_handlers(self):
++        grid = (PANE_PATH / "GiftsListView.swift").read_text(encoding="utf-8")
++        self.assertNotIn("firstIndex(where: { $0 == product }) ?? 0", grid)
++        self.assertEqual(grid.count("self.currentGift(original, position: position)"), 2)
++        self.assertIn("items.indices.contains(position)", grid)
++        self.assertIn("items.firstIndex(where: matches)", grid)
++        self.assertIn("let index = current.index", grid)
++        self.assertIn("self.contextAction?(current.gift, view, gesture)", grid)
++        self.assertIn("guard let selectionId = self.selectionId(product)", grid)
++
 +    def test_writes_for_one_collection_are_serial_and_do_not_block_other_collections(self):
 +        body = CORE.split("public func updateCollection(", 1)[1].split("public func addGifts(", 1)[0]
 +        self.assertIn("self.lastUpdate[id]?.get()", body)
@@ -41223,7 +41233,7 @@ index 0000000000000000000000000000000000000000..b2f68b56d619ddec9032420c5677a0fd
 +    }
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
-index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a97c0727c1 100644
+index 08011565e1907ea542ed2db9f764b53ac20220a1..2e788ec54a76a2a17e0401d134eaff3ff8d6ca20 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/GiftsListView.swift
 @@ -28,6 +28,32 @@ import ButtonComponent
@@ -41301,7 +41311,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
      private var starsItems: [AnyHashable: (StarGiftReference?, ComponentView<Empty>)] = [:]
      
      private var deletedReferences = Set<StarGiftReference>()
-@@ -85,32 +118,272 @@ final class GiftsListView: UIView {
+@@ -85,32 +118,290 @@ final class GiftsListView: UIView {
      private var filteredResultsAreEmpty = false
      
      var onContentUpdated: () -> Void = { }
@@ -41498,6 +41508,25 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
 +        return gifts
 +    }
 +
++    // ComponentView can retain the previous closures when only collection
++    // membership or the order changed. Resolve the visible record on demand.
++    private func currentGift(_ original: ProfileGiftsContext.State.StarGift, position: Int) -> (index: Int, gift: ProfileGiftsContext.State.StarGift)? {
++        guard let items = self.starsProducts else { return nil }
++        func matches(_ item: ProfileGiftsContext.State.StarGift) -> Bool {
++            if case let .unique(a) = original.gift, case let .unique(b) = item.gift {
++                return a.id == b.id
+             }
++            if let reference = original.reference { return item.reference == reference }
++            return item == original
+         }
+-        return gifts
++        if items.indices.contains(position), matches(items[position]) {
++            return (position, items[position])
++        }
++        guard let index = items.firstIndex(where: matches) else { return nil }
++        return (index, items[index])
++    }
++
 +    private func selectionId(_ gift: ProfileGiftsContext.State.StarGift) -> AnyHashable? {
 +        if self.linksOnly && gift.publicGiftLink == nil {
 +            return nil
@@ -41548,9 +41577,8 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
 +            for position in self.selectionIndex(for: products).positions(of: ids) {
 +                let gift = products[position]
 +                if let id = self.selectionId(gift) { self.selectedItemsMap[id] = gift }
-             }
-         }
--        return gifts
++            }
++        }
 +        self.updateScrolling(transition: UIAccessibility.isReduceMotionEnabled ? .immediate : .easeInOut(duration: 0.2))
 +        self.selectionUpdated()
 +    }
@@ -41589,7 +41617,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
      }
      
      private(set) var pinnedReferences: [StarGiftReference] = []
-@@ -123,15 +396,10 @@ final class GiftsListView: UIView {
+@@ -123,15 +414,10 @@ final class GiftsListView: UIView {
      }
      private var reorderedReferencesPromise = ValuePromise<[StarGiftReference]?>(nil)
      
@@ -41608,7 +41636,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
      let maxPinnedCount: Int
      
      var contextAction: ((ProfileGiftsContext.State.StarGift, UIView, ContextGesture) -> Void)?
-@@ -144,72 +412,99 @@ final class GiftsListView: UIView {
+@@ -144,72 +430,99 @@ final class GiftsListView: UIView {
          self.giftsCollections = giftsCollections
          self.canSelect = canSelect
          self.ignoreCollection = ignoreCollection
@@ -41746,7 +41774,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
              
              if !self.deletedReferences.isEmpty {
                  self.deletedReferences = self.deletedReferences.filter { reference in
-@@ -217,14 +512,19 @@ final class GiftsListView: UIView {
+@@ -217,14 +530,19 @@ final class GiftsListView: UIView {
                  }
              }
              
@@ -41768,7 +41796,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
          
          let reorderRecognizer = ReorderGestureRecognizer(
              shouldBegin: { [weak self] point in
-@@ -335,34 +635,49 @@ final class GiftsListView: UIView {
+@@ -335,34 +653,49 @@ final class GiftsListView: UIView {
      func updateIsReordering(isReordering: Bool, animated: Bool) {
          if self.isReordering != isReordering {
              self.isReordering = isReordering
@@ -41834,7 +41862,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
              self.updateScrolling(transition: animated ? .spring(duration: 0.4) : .immediate)
          }
      }
-@@ -399,8 +714,8 @@ final class GiftsListView: UIView {
+@@ -399,8 +732,8 @@ final class GiftsListView: UIView {
                          continue
                      }
                      if let view = visibleItem.1.view, view.frame.contains(targetPosition), let reorderItemReference = self.starsItems[id]?.0 {
@@ -41845,7 +41873,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
                          }
                          break
                      }
-@@ -413,45 +728,21 @@ final class GiftsListView: UIView {
+@@ -413,45 +746,21 @@ final class GiftsListView: UIView {
          return self.profileGifts.collectionId != nil
      }
      
@@ -41904,7 +41932,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
      }
      
      private func playDustEffect(itemView: UIView) {
-@@ -501,6 +792,11 @@ final class GiftsListView: UIView {
+@@ -501,6 +810,11 @@ final class GiftsListView: UIView {
          return super.point(inside: point, with: event)
      }
          
@@ -41916,7 +41944,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
      func updateScrolling(interactive: Bool = false, topInset: CGFloat, visibleBounds: CGRect, transition: ComponentTransition) -> CGFloat {
          self.topInset = topInset
          self.visibleBounds = visibleBounds
-@@ -519,17 +815,25 @@ final class GiftsListView: UIView {
+@@ -519,17 +833,25 @@ final class GiftsListView: UIView {
          
          let starsOptionSize = CGSize(width: optionWidth, height: defaultOptionWidth)
                      
@@ -41952,7 +41980,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
                  let info: String
                  switch product.gift {
                  case let .generic(gift):
-@@ -540,7 +844,10 @@ final class GiftsListView: UIView {
+@@ -540,7 +862,10 @@ final class GiftsListView: UIView {
                  let stableId = product.reference?.stringValue ?? "\(index)"
                  let id = "\(stableId)_\(info)"
                  let itemId = AnyHashable(id)
@@ -41964,7 +41992,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
                  
                  var itemTransition = transition
                  let visibleItem: ComponentView<Empty>
-@@ -596,12 +903,10 @@ final class GiftsListView: UIView {
+@@ -596,12 +921,10 @@ final class GiftsListView: UIView {
                      }
                  }
                  
@@ -41980,7 +42008,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
                  
                  var itemAlpha: CGFloat = 1.0
                  if isAdded {
-@@ -622,7 +927,7 @@ final class GiftsListView: UIView {
+@@ -622,7 +945,7 @@ final class GiftsListView: UIView {
                              resellPrice: resellAmount?.amount.value,
                              resellPriceCurrency: resellAmount?.currency ?? .stars,
                              isHidden: !product.savedToProfile,
@@ -41989,9 +42017,18 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
                              isPinned: !self.canSelect && product.pinnedToTop,
                              isEditing: self.isReordering && !self.isCollection,
                              mode: self.canSelect && !isAdded ? .select : .profile,
-@@ -636,16 +941,14 @@ final class GiftsListView: UIView {
+@@ -631,21 +954,21 @@ final class GiftsListView: UIView {
+                             // v2 (its look switch is on only there): glass tiles, as iOS 27's coloured glass buttons (the user,
+                             // 2026-11-16).
+                             glassBackground: self.tintsColors,
+-                            action: { [weak self] in
+-                                guard let self, !isAdded, let presentationData = self.currentParams?.presentationData else {
++                            action: { [weak self, original = product, position = index] in
++                                guard let self, let current = self.currentGift(original, position: position),
++                                      let presentationData = self.currentParams?.presentationData else {
                                      return
                                  }
++                                let product = current.gift
                                  if self.canSelect {
 -                                    if self.selectedItemIds.contains(itemReferenceId) {
 -                                        self.selectedItemIds.remove(itemReferenceId)
@@ -42000,7 +42037,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
 -                                            self.selectedItemIds.insert(itemReferenceId)
 -                                            self.selectedItemsMap[itemReferenceId] = product
 -                                        }
-+                                    guard let selectionId else { return }
++                                    guard let selectionId = self.selectionId(product) else { return }
 +                                    var ids = self.selectedItemIds
 +                                    if ids.contains(selectionId) {
 +                                        ids.remove(selectionId)
@@ -42013,7 +42050,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
                                  } else if self.isReordering {
                                      if case .unique = product.gift, !product.pinnedToTop, let reference = product.reference, let items = self.starsProducts {
                                          if self.pinnedReferences.count >= self.maxPinnedCount {
-@@ -653,27 +956,10 @@ final class GiftsListView: UIView {
+@@ -653,31 +976,14 @@ final class GiftsListView: UIView {
                                              return
                                          }
                                          
@@ -42045,7 +42082,12 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
                                      }
                                  } else {
                                      let allSubjects: [GiftViewScreen.Subject] = (self.starsProducts ?? []).map { .profileGift(self.peerId, $0) }
-@@ -686,11 +972,19 @@ final class GiftsListView: UIView {
+-                                    let index = self.starsProducts?.firstIndex(where: { $0 == product }) ?? 0
++                                    let index = current.index
+                                     
+                                     var dismissImpl: (() -> Void)?
+                                     let controller = GiftViewScreen(
+@@ -686,11 +992,19 @@ final class GiftsListView: UIView {
                                          allSubjects: allSubjects,
                                          index: index,
                                          allSubjectsUpdates: self.profileGifts.state
@@ -42069,7 +42111,23 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
                                          },
                                          profileGiftsContext: self.profileGifts,
                                          updateSavedToProfile: { [weak self] reference, added in
-@@ -835,12 +1129,6 @@ final class GiftsListView: UIView {
+@@ -787,11 +1101,12 @@ final class GiftsListView: UIView {
+                                     self.parentController?.push(controller)
+                                 }
+                             },
+-                            contextAction: self.isReordering || self.canSelect ? nil : { [weak self] view, gesture in
+-                                guard let self else {
++                            contextAction: self.isReordering || self.canSelect ? nil : { [weak self, original = product, position = index] view, gesture in
++                                guard let self, !self.isReordering, !self.canSelect, let current = self.currentGift(original, position: position) else {
++                                    gesture.cancel()
+                                     return
+                                 }
+-                                self.contextAction?(product, view, gesture)
++                                self.contextAction?(current.gift, view, gesture)
+                             }
+                         )
+                     ),
+@@ -835,12 +1150,6 @@ final class GiftsListView: UIView {
                      }
                  }
              }
@@ -42082,7 +42140,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
          }
          
          var removeIds: [AnyHashable] = []
-@@ -865,6 +1153,9 @@ final class GiftsListView: UIView {
+@@ -865,6 +1174,9 @@ final class GiftsListView: UIView {
          for id in removeIds {
              self.starsItems.removeValue(forKey: id)
          }
@@ -42092,7 +42150,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
          
          var contentHeight = ceil(CGFloat(starsProducts.count) / CGFloat(defaultItemsInRow)) * (starsOptionSize.height + optionSpacing) - optionSpacing + topInset + 16.0
          
-@@ -1020,6 +1311,7 @@ final class GiftsListView: UIView {
+@@ -1020,6 +1332,7 @@ final class GiftsListView: UIView {
                              guard let self else {
                                  return
                              }
@@ -42100,7 +42158,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
                              self.profileGifts.updateFilter(.All)
                          },
                          animateScale: false
-@@ -1104,7 +1396,33 @@ final class GiftsListView: UIView {
+@@ -1104,7 +1417,33 @@ final class GiftsListView: UIView {
          
          fadeTransition.setAlpha(view: self.emptyResultsClippingView, alpha: emptyResultsAreVisible ? 1.0 : 0.0)
          
@@ -42135,7 +42193,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
              let footerText: ComponentView<Empty>
              if let current = self.footerText {
                  footerText = current
-@@ -1141,6 +1459,7 @@ final class GiftsListView: UIView {
+@@ -1141,6 +1480,7 @@ final class GiftsListView: UIView {
              }
          }
                          
@@ -42143,7 +42201,7 @@ index 08011565e1907ea542ed2db9f764b53ac20220a1..b2fa85a2b4bd4ab850bf0f8e81ce13a9
          return contentHeight
      }
          
-@@ -1156,7 +1475,7 @@ private extension StarGiftReference {
+@@ -1156,7 +1496,7 @@ private extension StarGiftReference {
      var stringValue: String {
          switch self {
          case let .message(messageId):
