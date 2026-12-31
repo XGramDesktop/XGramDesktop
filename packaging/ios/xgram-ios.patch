@@ -12889,10 +12889,10 @@ index 0000000000000000000000000000000000000000..d006e4370556ae396f897dcd81293c10
 +        self.assertIn("marker.hasEffect(incoming: incoming", selection)
 diff --git a/build-system/xgram/test_xgram_people.py b/build-system/xgram/test_xgram_people.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..5ec1a51fffbcd0428cd794ab0aa71ddb2373b45b
+index 0000000000000000000000000000000000000000..89474d3ced7c08571e7e68cf900ee47b6e3248cc
 --- /dev/null
 +++ b/build-system/xgram/test_xgram_people.py
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,121 @@
 +"""Cross-module wiring checks for account, Hub and contacts actions."""
 +from pathlib import Path
 +import unittest
@@ -12910,6 +12910,61 @@ index 0000000000000000000000000000000000000000..5ec1a51fffbcd0428cd794ab0aa71ddb
 +
 +
 +class XGramPeopleTests(unittest.TestCase):
++    def test_hidden_hub_coalesces_updates_and_replays_after_return(self):
++        source = read(CHAT / "XGramAccountHub.swift")
++        before_merge = source.split("private func updatePages(", 1)[1].split("var merged:", 1)[0]
++        self.assertIn("self.hubCovered", before_merge)
++        self.assertIn("!self.accountUsage.foreground", before_merge)
++        self.assertIn("self.pendingPages = (pages, count)", before_merge)
++        self.assertIn("self.hubCovered = true", source.split("override func viewDidDisappear", 1)[1])
++        self.assertIn("self.flushPendingPages()", source.split("override func viewWillAppear", 1)[1].split("override func viewDidAppear", 1)[0])
++        self.assertIn("self.flushPendingPages()", source.split("self.foregroundDisposable =", 1)[1].split("let pages =", 1)[0])
++
++    def test_hub_rejects_late_pages_after_account_change(self):
++        source = read(CHAT / "XGramAccountHub.swift")
++        pages = source.split("let pages = combineLatest", 1)[1].split("override func containerLayoutUpdated", 1)[0]
++        self.assertIn("self.pageGeneration &+= 1", pages)
++        self.assertLess(pages.index("self.pageGeneration == generation"), pages.index("self.updatePages("))
++        self.assertIn("count == self.requestedCount", pages)
++        accounts = source.split("private func updateAccounts(", 1)[1].split("private func updatePages(", 1)[0]
++        self.assertIn("next[id] !== owner", accounts)
++        self.assertIn("self.drag = nil", accounts)
++        self.assertIn("self.pendingPages = nil", accounts)
++
++    def test_hub_checks_the_original_selection_and_visible_chat_on_confirmation(self):
++        source = read(CHAT / "XGramAccountHub.swift")
++        single = source.split("func confirmRemoval(", 1)[1].split("func searchBarSearchButtonClicked", 1)[0]
++        action = single.split("func destructive(", 1)[1].split("perform(account)", 1)[0]
++        self.assertIn("account === owner", action)
++        self.assertIn("self.visibleKeys.contains(key)", action)
++        batch = source.split("func confirmDeleteSelected()", 1)[1].split("style: .destructive", 1)[1]
++        self.assertIn("self.selectionVersion == version", batch)
++        self.assertIn("self.selection == confirmed", batch)
++        read_groups = source.split("func xgramReadHubGroups", 1)[1].split("func archiveSelected", 1)[0]
++        self.assertIn("self.selectionVersion == version", read_groups)
++
++    def test_preview_revalidates_the_login_and_resolves_unread_chats_on_tap(self):
++        source = read(ACCOUNTS / "XGramAccountPreview.swift")
++        self.assertIn("guard current === owner", source)
++        self.assertIn("scope: .lists(", source)
++        self.assertNotIn("scope: .chats(unread)", source)
++        self.assertIn("checked(activate)", source)
++        self.assertIn("checked(logout)", source)
++        self.assertIn("checked(select)", source)
++
++    def test_account_pages_validate_before_stopping_updates_and_before_sign_out(self):
++        source = read(ACCOUNTS / "XGramAccountPreview.swift")
++        self.assertIn("guard primary === context", source)
++        for page in ("PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift",
++                     "ProfileScreen/Sources/Settings/SettingsRowActions.swift"):
++            code = read(SETTINGS / page)
++            switch = code.split("func switchToAccount(id:", 1)[1].split("func ", 1)[0]
++            self.assertLess(switch.index("XGramAccountPreview.currentAccount("), switch.index(".set(.never())"))
++            logout = code.split("func logoutAccount(id:", 1)[1].split("logoutFromAccount(", 1)[0]
++            self.assertEqual(logout.count("XGramAccountPreview.currentAccount("), 2)
++            self.assertIn("guard current === original", logout)
++            self.assertLess(logout.index("logoutConfirmationText("), logout.index("take(1)"))
++
 +    def test_drag_accepts_hub_backing_account_without_changing_primary(self):
 +        # The Hub displays *all* signed-in accounts, including the primary.
 +        accounts = read(MODULES / "AccountUtils/Sources/AccountUtils.swift")
@@ -14451,10 +14506,10 @@ index 5c7f1190b2dabfd3981a25c262510f1645f46448..44ed0da34b8e147cb72acd669f5a95f6
      public let theme: PresentationTheme
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc04872d64738
+index 0000000000000000000000000000000000000000..5ec34b53acd9f0e35b77bfd08069b1ce16a93676
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1370 @@
+@@ -0,0 +1,1446 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -14536,6 +14591,14 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +    case unread
 +    case archive
 +
++    func uses(root: Bool, archive: Bool, searching: Bool) -> Bool {
++        switch self {
++        case .chats: return root || (searching && archive)
++        case .unread: return root
++        case .archive: return archive
++        }
++    }
++
 +    func includes(archived: Bool, unread: Bool, searching: Bool) -> Bool {
 +        switch self {
 +        case .chats:
@@ -14548,11 +14611,39 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +    }
 +}
 +
++struct XGramHubSearch {
++    let terms: [String]
++    let ids: Set<EnginePeer.Id>
++    private let usernames: [String]
++
++    init(_ raw: String) {
++        let terms = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
++        self.terms = terms
++        self.ids = Set(terms.flatMap { XGramNumericSearch.ids($0) })
++        self.usernames = terms.map { $0.hasPrefix("@") ? String($0.dropFirst()) : $0 }.filter { !$0.isEmpty }
++    }
++
++    func matches(title: String, username: String?) -> Bool {
++        return terms.contains { title.localizedCaseInsensitiveContains($0) } || matches(username: username)
++    }
++
++    func matches(username: String?) -> Bool {
++        guard let username else { return false }
++        return usernames.contains { username.localizedCaseInsensitiveContains($0) }
++    }
++
++    func matches(preview: String) -> Bool {
++        return terms.contains { preview.localizedStandardContains($0) }
++    }
++}
++
 +private struct XGramHubAccount: Equatable {
 +    let id: AccountRecordId
 +    let name: String
 +    let moreChats: Bool
 +    let moreArchived: Bool
++    let loadingChats: Bool
++    let loadingArchived: Bool
 +}
 +
 +private struct XGramAccountHubRow {
@@ -14706,18 +14797,22 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +    private var accountOptions: [XGramHubAccount] = []
 +    private var filteredAccount: AccountRecordId?
 +    private var folder: XGramHubFolder = .chats
++    private var searching = false
++    private var searchMessages = false
++    private var pageGeneration: UInt64 = 0
++    private var selectionVersion: UInt64 = 0
 +    private var canLoadMore: Bool {
-+        let searching = !(self.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 +        return self.accountOptions.contains { account in
 +            guard self.filteredAccount == nil || self.filteredAccount == account.id else { return false }
-+            switch self.folder {
-+            case .chats: return account.moreChats || (searching && account.moreArchived)
-+            case .unread: return account.moreChats
-+            case .archive: return account.moreArchived
-+            }
++            return self.folder.uses(root: account.moreChats, archive: account.moreArchived, searching: self.searching)
 +        }
 +    }
-+    private var isLoading = true
++    private var isLoading: Bool {
++        return self.displayedCount == 0 || self.accountOptions.contains { account in
++            guard self.filteredAccount == nil || self.filteredAccount == account.id else { return false }
++            return self.folder.uses(root: account.loadingChats, archive: account.loadingArchived, searching: self.searching)
++        }
++    }
 +    private var pagesDisposable: Disposable?
 +    private var themeDisposable: Disposable?
 +    private var foregroundDisposable: Disposable?
@@ -14726,6 +14821,7 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +    private var interactions: [AccountRecordId: ChatListNodeInteraction] = [:]
 +    private var visibleKeys: [XGramAccountHubChatKey] = []
 +    private var drag: ItemRangeSelection<XGramAccountHubChatKey>?
++    private var hubCovered = false
 +    private var pendingPages: (pages: [XGramAccountHubPage], count: Int)?
 +    private var quoteObserver: NSObjectProtocol?
 +    private var quoteView: ComponentView<Empty>?
@@ -14762,6 +14858,7 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +        }
 +        let manager = context.sharedContext.accountManager
 +        let totals = context.sharedContext.activeAccountContexts
++        |> deliverOnMainQueue
 +        |> mapToSignal { state -> Signal<Int32, NoError> in
 +            if state.accounts.isEmpty { return .single(0) }
 +            return combineLatest(state.accounts.map { _, owner, _ in
@@ -14769,6 +14866,8 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +                |> map { count, _ in Int64(count) }
 +            })
 +            |> map { counts in Int32(clamping: counts.reduce(0, +)) }
++            // Cancel queued totals along with the subscriptions of a retired login.
++            |> deliverOnMainQueue
 +        }
 +        self.badgeDisposable = (combineLatest(totals, context.sharedContext.presentationData)
 +        |> deliverOnMainQueue).start(next: { [weak self] count, presentation in
@@ -14792,9 +14891,18 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +        }
 +    }
 +
++    override func viewWillAppear(_ animated: Bool) {
++        super.viewWillAppear(animated)
++        self.hubCovered = false
++        self.flushPendingPages()
++    }
++
 +    override func viewDidAppear(_ animated: Bool) {
 +        super.viewDidAppear(animated)
 +        self.accountUsage.showHub()
++        if self.searching, self.searchMessages != UserDefaults.standard.bool(forKey: "XGram.hubSearchMessages") {
++            self.updateSnapshot()
++        }
 +        if self.quoteObserver == nil {
 +            self.quoteObserver = NotificationCenter.default.addObserver(forName: XGramCryptoQuotes.didChange, object: nil, queue: .main) { [weak self] _ in
 +                guard let self else { return }
@@ -14810,6 +14918,8 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +
 +    override func viewDidDisappear(_ animated: Bool) {
 +        super.viewDidDisappear(animated)
++        self.hubCovered = true
++        self.drag = nil
 +        self.accountUsage.hideHub()
 +        if let quoteObserver {
 +            NotificationCenter.default.removeObserver(quoteObserver)
@@ -14900,15 +15010,20 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +        self.foregroundDisposable = (self.accountContext.sharedContext.applicationBindings.applicationInForeground
 +        |> distinctUntilChanged
 +        |> deliverOnMainQueue).start(next: { [weak self] foreground in
-+            self?.accountUsage.foreground = foreground
++            guard let self else { return }
++            self.accountUsage.foreground = foreground
++            if foreground { self.flushPendingPages() }
 +        })
 +        let pages = combineLatest(self.accountContext.sharedContext.activeAccountContexts, self.pageSize.get())
 +        |> deliverOnMainQueue
-+        |> mapToSignal { [weak self] state, count -> Signal<(Int, [XGramAccountHubPage]), NoError> in
++        |> mapToSignal { [weak self] state, count -> Signal<(UInt64, Int, [XGramAccountHubPage]), NoError> in
++            guard let self else { return .complete() }
++            self.pageGeneration &+= 1
++            let generation = self.pageGeneration
 +            let accounts = state.accounts.sorted { $0.2 < $1.2 }
-+            self?.updateAccounts(accounts)
++            self.updateAccounts(accounts)
 +            if accounts.isEmpty {
-+                return .single((count, []))
++                return .single((generation, count, []))
 +            }
 +            return combineLatest(accounts.map { accountId, context, _ -> Signal<XGramAccountHubPage, NoError> in
 +                let root = chatListViewForLocation(chatListLocation: .chatList(groupId: .root), location: .initial(count: count, filter: nil), account: context.account, shouldLoadCanMessagePeer: false)
@@ -14919,10 +15034,12 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +                    return XGramAccountHubPage(accountId: accountId, accountPeer: accountPeer, root: root.list, archive: archive.list)
 +                }
 +            })
-+            |> map { (count, $0) }
++            |> map { (generation, count, $0) }
 +        }
-+        self.pagesDisposable = (pages |> deliverOnMainQueue).start(next: { [weak self] count, pages in
-+            self?.updatePages(pages, count: count)
++        self.pagesDisposable = (pages |> deliverOnMainQueue).start(next: { [weak self] generation, count, pages in
++            // mapToSignal cannot retract a previous delivery already queued on main.
++            guard let self, self.pageGeneration == generation, count == self.requestedCount else { return }
++            self.updatePages(pages, count: count)
 +        })
 +    }
 +
@@ -14993,30 +15110,41 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +    }
 +
 +    private func updateAccounts(_ active: [(AccountRecordId, AccountContext, Int32)]) {
-+        let previous = Set(self.accounts.keys)
-+        self.interactions.removeAll()
 +        self.pendingPages = nil
-+        self.accounts = Dictionary(uniqueKeysWithValues: active.map { ($0.0, $0.1) })
++        let next = Dictionary(uniqueKeysWithValues: active.map { ($0.0, $0.1) })
++        let retired = Set(self.accounts.compactMap { id, owner -> AccountRecordId? in next[id] !== owner ? id : nil })
++        self.accounts = next
++        if !retired.isEmpty { self.accountUsage.accounts.subtract(retired) }
 +        self.accountUsage.accounts = Set(self.accounts.keys)
-+        if !previous.isSubset(of: self.accounts.keys) {
-+            self.accountOptions.removeAll { self.accounts[$0.id] == nil }
-+            if let filteredAccount = self.filteredAccount, self.accounts[filteredAccount] == nil {
++        if !retired.isEmpty {
++            self.drag = nil
++            self.interactions = self.interactions.filter { !retired.contains($0.key) }
++            self.accountOptions.removeAll { retired.contains($0.id) }
++            if let filteredAccount = self.filteredAccount, retired.contains(filteredAccount) {
 +                self.filteredAccount = nil
 +            }
 +            self.updateAccountMenu()
-+            self.rows = self.rows.filter { self.accounts[$0.key.accountId] != nil }
-+            self.orderedKeys.removeAll(where: { self.accounts[$0.accountId] == nil })
-+            self.selection = self.selection.filter { self.accounts[$0.accountId] != nil }
++            self.rows = self.rows.filter { !retired.contains($0.key.accountId) }
++            self.orderedKeys.removeAll(where: { retired.contains($0.accountId) })
++            self.selection = self.selection.filter { !retired.contains($0.accountId) }
 +            self.updateSnapshot()
 +        }
 +    }
 +
++    private func flushPendingPages() {
++        guard !self.hubCovered, self.accountUsage.foreground, self.drag == nil,
++              let pending = self.pendingPages, pending.count == self.requestedCount else { return }
++        self.updatePages(pending.pages, count: pending.count)
++    }
++
 +    private func updatePages(_ pages: [XGramAccountHubPage], count: Int) {
-+        // Avoid moving a chat across the user's finger when a message arrives.
-+        if self.drag != nil {
++        // Keep only the newest complete snapshot while covered, in the
++        // background or during a range gesture. Account removals remain live.
++        if self.hubCovered || !self.accountUsage.foreground || self.drag != nil {
 +            self.pendingPages = (pages, count)
 +            return
 +        }
++        self.pendingPages = nil
 +        var merged: [XGramAccountHubChatKey: XGramAccountHubRow] = [:]
 +        for (position, page) in pages.enumerated() {
 +            for (list, archived) in [(page.root, false), (page.archive, true)] {
@@ -15055,13 +15183,13 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +        let presentation = self.currentPresentationData
 +        let options = pages.map { page -> XGramHubAccount in
 +            let name = page.accountPeer?.displayTitle(strings: presentation.strings, displayOrder: presentation.nameDisplayOrder) ?? ""
-+            return XGramHubAccount(id: page.accountId, name: name, moreChats: page.root.hasEarlier, moreArchived: page.archive.hasEarlier)
++            return XGramHubAccount(id: page.accountId, name: name, moreChats: page.root.hasEarlier, moreArchived: page.archive.hasEarlier,
++                                   loadingChats: page.root.isLoading, loadingArchived: page.archive.isLoading)
 +        }
 +        if options != self.accountOptions {
 +            self.accountOptions = options
 +            self.updateAccountMenu()
 +        }
-+        self.isLoading = pages.contains { $0.root.isLoading || $0.archive.isLoading }
 +        self.updateSnapshot(previousRows: previousAccountCount == options.count ? previousRows : nil)
 +    }
 +
@@ -15073,22 +15201,21 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +        let first = tableView.indexPathsForVisibleRows?.min(by: { $0.row < $1.row })
 +        let anchor = first.flatMap { dataSource.itemIdentifier(for: $0) }
 +        let anchorOffset = first.map { tableView.contentOffset.y - tableView.rectForRow(at: $0).minY } ?? 0.0
-+        let query = self.searchBar.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-+        let username = query.hasPrefix("@") ? String(query.dropFirst()) : query
-+        let searchMessages = !query.isEmpty && UserDefaults.standard.bool(forKey: "XGram.hubSearchMessages")
-+        let exactIds = XGramNumericSearch.ids(query)
-+        let terms = query.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
++        let query = XGramHubSearch(self.searchBar.text ?? "")
++        self.searching = !query.terms.isEmpty
++        self.searchMessages = self.searching && UserDefaults.standard.bool(forKey: "XGram.hubSearchMessages")
 +        let keys = self.orderedKeys.filter { key in
 +            guard self.filteredAccount == nil || self.filteredAccount == key.accountId,
 +                  let row = self.rows[key],
-+                  self.folder.includes(archived: row.archived, unread: row.item.readCounters?.isUnread == true, searching: !query.isEmpty) else { return false }
-+            guard !query.isEmpty, !exactIds.contains(key.peerId) else { return true }
-+            let peer = row.item.renderedPeer.chatMainPeer
-+            if searchMessages, let owner = self.accounts[key.accountId] {
-+                let preview = self.messagePreview(for: row, owner: owner, presentation: self.currentPresentationData)
-+                if terms.contains(where: { !$0.isEmpty && preview.localizedStandardContains($0) }) { return true }
-+            }
-+            return self.title(for: row).localizedCaseInsensitiveContains(query) || (!username.isEmpty && peer?.addressName?.localizedCaseInsensitiveContains(username) == true)
++                  self.folder.includes(archived: row.archived, unread: row.item.readCounters?.isUnread == true, searching: self.searching) else { return false }
++            guard self.searching, !query.ids.contains(key.peerId) else { return true }
++            let peer = row.item.renderedPeer.chatOrMonoforumMainPeer ?? row.item.renderedPeer.peer
++            if query.matches(title: self.title(for: row), username: peer?.addressName) { return true }
++            if peer?.usernames.contains(where: { $0.flags.contains(.isActive) && query.matches(username: $0.username) }) == true { return true }
++            // Formatting rich previews is the expensive path. Only run it when
++            // requested and no id, title or active handle has matched this row.
++            guard self.searchMessages, let owner = self.accounts[key.accountId] else { return false }
++            return query.matches(preview: self.messagePreview(for: row, owner: owner, presentation: self.currentPresentationData))
 +        }
 +        if self.isSelecting {
 +            self.selection.formIntersection(keys)
@@ -15130,7 +15257,7 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +
 +        self.loadMoreButton.isEnabled = self.requestedCount == self.displayedCount
 +        self.tableView.tableFooterView = self.canLoadMore ? self.loadMoreButton : nil
-+        if !query.isEmpty {
++        if self.searching {
 +            self.emptyLabel.text = self.text("No matching chats", "Подходящих чатов нет")
 +        } else {
 +            switch self.folder {
@@ -15474,10 +15601,7 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +                self.updateSelection(drag.initial.intersection(self.visibleKeys))
 +            }
 +            self.drag = nil
-+            if let pending = self.pendingPages {
-+                self.pendingPages = nil
-+                self.updatePages(pending.pages, count: pending.count)
-+            }
++            self.flushPendingPages()
 +        })
 +        view.addGestureRecognizer(gesture)
 +        self.tableView.panGestureRecognizer.require(toFail: gesture)
@@ -15497,6 +15621,9 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +    }
 +
 +    private func setSelectionMode(_ enabled: Bool, initial: XGramAccountHubChatKey?) {
++        self.selectionVersion &+= 1
++        self.drag = nil
++        self.flushPendingPages()
 +        self.isSelecting = enabled
 +        self.selection.removeAll()
 +        if let initial { self.selection.insert(initial) }
@@ -15578,10 +15705,11 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +        self.searchBar.resignFirstResponder()
 +        let navigation = self.navigationController as? NavigationController
 +        let actions = XGramHubMenuActions(canArchive: row.archived || self.canArchive(key), select: { [weak self] in
-+            guard let self, !self.isSelecting, self.dataSource?.indexPath(for: key) != nil else { return }
++            guard let self, !self.isSelecting, self.accounts[key.accountId] === owner, self.dataSource?.indexPath(for: key) != nil else { return }
 +            self.setSelectionMode(true, initial: key)
 +        }, remove: { [weak self] in
-+            self?.confirmRemoval(key)
++            guard let self, self.accounts[key.accountId] === owner, self.visibleKeys.contains(key) else { return }
++            self.confirmRemoval(key)
 +        })
 +        let joined = row.item.messages.first?.media.contains(where: { media in
 +            if let action = media as? TelegramMediaAction, action.action == .peerJoined { return true }
@@ -15633,7 +15761,8 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +        var choices: [TextAlertAction] = []
 +        func destructive(_ title: String, _ perform: @escaping (AccountContext) -> Void) {
 +            choices.append(TextAlertAction(type: .destructiveAction, title: title, action: { [weak self] in
-+                guard let self, let account = self.accounts[key.accountId], !account.isFrozen, self.rows[key] != nil else { return }
++                guard let self, let account = self.accounts[key.accountId], account === owner,
++                      !self.isSelecting, !account.isFrozen, self.visibleKeys.contains(key), self.rows[key] != nil else { return }
 +                perform(account)
 +            }))
 +        }
@@ -15732,11 +15861,11 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +        let groups = XGramAccountHubChatKey.groupedPeerIds(self.selection)
 +            .map { ($0.key, $0.value.sorted()) }
 +            .sorted { $0.0 < $1.0 }
-+        self.xgramReadHubGroups(groups)
++        self.xgramReadHubGroups(groups, version: self.selectionVersion)
 +    }
 +
-+    private func xgramReadHubGroups(_ groups: [(AccountRecordId, [EnginePeer.Id])], from index: Int = 0) {
-+        guard self.isSelecting else { return }
++    private func xgramReadHubGroups(_ groups: [(AccountRecordId, [EnginePeer.Id])], version: UInt64, from index: Int = 0) {
++        guard self.isSelecting, self.selectionVersion == version else { return }
 +        // While another account's confirmation is open, a logout or a filter
 +        // update can remove entire groups or individual chats from selection.
 +        for i in groups.indices.dropFirst(index) {
@@ -15745,7 +15874,7 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +            let current = peers.filter { self.selection.contains(XGramAccountHubChatKey(accountId: accountId, peerId: $0)) }
 +            guard !current.isEmpty else { continue }
 +            xgramReadAllChoice(context: owner, scope: .chats(current), completed: { [weak self] in
-+                self?.xgramReadHubGroups(groups, from: i + 1)
++                self?.xgramReadHubGroups(groups, version: version, from: i + 1)
 +            })
 +            return
 +        }
@@ -15763,6 +15892,8 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +    }
 +
 +    @objc private func confirmDeleteSelected() {
++        let version = self.selectionVersion
++        let confirmed = self.selection
 +        var bots = Set<XGramAccountHubChatKey>()
 +        var chats = Set<XGramAccountHubChatKey>()
 +        for key in self.selection {
@@ -15811,7 +15942,7 @@ index 0000000000000000000000000000000000000000..5b676ad7c8343c4e62c7f991549bc048
 +        let alert = UIAlertController(title: strings.ChatList_DeleteChat, message: message, preferredStyle: .alert)
 +        alert.addAction(UIAlertAction(title: strings.Common_Cancel, style: .cancel))
 +        alert.addAction(UIAlertAction(title: action, style: .destructive, handler: { [weak self] _ in
-+            guard let self, self.isSelecting else { return }
++            guard let self, self.isSelecting, self.selectionVersion == version, self.selection == confirmed else { return }
 +            for (keys, mode) in [(bots, DeletionMode.blockBot), (chats, DeletionMode.both)] {
 +                let current = keys.filter { self.selection.contains($0) && self.deletionMode($0) == mode }
 +                for (accountId, peerIds) in XGramAccountHubChatKey.groupedPeerIds(current) {
@@ -16844,15 +16975,32 @@ index 0000000000000000000000000000000000000000..b874bfa3a52ab97b90ff8a78c0a12c29
 +}
 diff --git a/submodules/ChatListUI/Tests/XGramAccountHubTests.swift b/submodules/ChatListUI/Tests/XGramAccountHubTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6cf057af3a41b537918c2724147a10c88b2b8a62
+index 0000000000000000000000000000000000000000..b42ea1311d6c753289fb2c5f1892a0ae5508c133
 --- /dev/null
 +++ b/submodules/ChatListUI/Tests/XGramAccountHubTests.swift
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,53 @@
 +import TelegramCore
 +import XCTest
 +@testable import ChatListUI
 +
 +final class XGramAccountHubTests: XCTestCase {
++    func testOnlyRelevantListsCanBlockLoading() {
++        XCTAssertFalse(XGramHubFolder.chats.uses(root: false, archive: true, searching: false))
++        XCTAssertTrue(XGramHubFolder.chats.uses(root: false, archive: true, searching: true))
++        XCTAssertFalse(XGramHubFolder.unread.uses(root: false, archive: true, searching: true))
++        XCTAssertFalse(XGramHubFolder.archive.uses(root: true, archive: false, searching: true))
++    }
++
++    func testCombinedSearchSeparatesNamesHandlesIdsAndPreviews() {
++        let query = XGramHubSearch(" Команда, @TeSt, id: 987,  , Обсуждение ")
++        XCTAssertTrue(query.matches(title: "Наша команда", username: nil))
++        XCTAssertTrue(query.matches(title: "", username: "test_user"))
++        XCTAssertFalse(query.matches(title: "Test", username: nil))
++        XCTAssertTrue(query.matches(preview: "Новое обсуждение"))
++        XCTAssertFalse(query.matches(preview: "Другая запись"))
++        XCTAssertTrue(query.ids.contains(EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(987))))
++    }
++
 +    func testFolderMembershipAndSearch() {
 +        for unread in [false, true] {
 +            for archived in [false, true] {
@@ -33843,10 +33991,10 @@ index 0000000000000000000000000000000000000000..07231b6eac6f64df788e8b9dd45939a0
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..94fa2c84caac6dd3622441a732df5adb468c0d5d
+index 0000000000000000000000000000000000000000..5a881709d907c810ae03bfffdf67c3f6a3e1038b
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem/Sources/XGramAccountPreview.swift
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,133 @@
 +import UIKit
 +import Display
 +import SwiftSignalKit
@@ -33890,8 +34038,23 @@ index 0000000000000000000000000000000000000000..94fa2c84caac6dd3622441a732df5adb
 +}
 +
 +public enum XGramAccountPreview {
++    /// Settings menus can outlive either the host login or the target login.
++    /// Resolve them again before switching away or committing a sign-out.
++    public static func currentAccount(context: AccountContext, id: AccountRecordId) -> Signal<AccountContext, NoError> {
++        return context.sharedContext.activeAccountContexts
++        |> take(1)
++        |> deliverOnMainQueue
++        |> mapToSignal { primary, accounts, _ -> Signal<AccountContext, NoError> in
++            guard primary === context else { return .complete() }
++            if context.account.id == id { return .single(context) }
++            guard let target = accounts.first(where: { $0.0 == id })?.1 else { return .complete() }
++            return .single(target)
++        }
++    }
++
 +    public static func make(
 +        accounts: [(AccountContext, EnginePeer, Int32)],
++        context: AccountContext,
 +        id: AccountRecordId,
 +        sourceView: UIView,
 +        gesture: ContextGesture?,
@@ -33904,6 +34067,19 @@ index 0000000000000000000000000000000000000000..94fa2c84caac6dd3622441a732df5adb
 +            return nil
 +        }
 +        let shared = owner.sharedContext
++        // A preview can stay open through a logout. A replacement context with
++        // the same record id must never receive the old preview's commands.
++        func checked(_ action: @escaping () -> Void) -> () -> Void {
++            return {
++                let _ = XGramAccountPreview.currentAccount(context: context, id: id).startStandalone(next: { current in
++                    guard current === owner else { return }
++                    action()
++                })
++            }
++        }
++        let activate = checked(activate)
++        let select = checked(select)
++        let logout = checked(logout)
 +        let presentation = shared.currentPresentationData.with { $0 }
 +        let list = shared.makeChatListController(
 +            context: owner, location: .chatList(groupId: .root), controlsHistoryPreload: false,
@@ -33928,7 +34104,9 @@ index 0000000000000000000000000000000000000000..94fa2c84caac6dd3622441a732df5adb
 +                actions.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAllAsRead, icon: { theme in
 +                    generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor)
 +                }, action: { menu, _ in
-+                    menu?.dismiss(completion: { xgramReadAllChoice(context: owner, scope: .chats(unread)) })
++                    menu?.dismiss(completion: checked {
++                        xgramReadAllChoice(context: owner, scope: .lists([(groupId: .root, filterPredicate: nil)]))
++                    })
 +                })))
 +            }
 +            actions.append(.separator)
@@ -33942,13 +34120,8 @@ index 0000000000000000000000000000000000000000..94fa2c84caac6dd3622441a732df5adb
 +        let menu = makeContextController(presentationData: presentation, source: .controller(source), items: items, gesture: gesture)
 +        list.interceptPeerSelection = { [weak menu] peerId, _, messageId in
 +            // Consume the tap even while dismissing. The preview has no navigation stack.
-+            menu?.dismiss(completion: {
-+                let _ = (shared.activeAccountContexts
-+                |> take(1)
-+                |> deliverOnMainQueue).startStandalone(next: { primary, accounts, _ in
-+                    guard primary?.account.id == id || accounts.contains(where: { $0.0 == id }) else { return }
-+                    shared.navigateToChat(accountId: id, peerId: peerId, messageId: messageId)
-+                })
++            menu?.dismiss(completion: checked {
++                shared.navigateToChat(accountId: id, peerId: peerId, messageId: messageId)
 +            })
 +            return true
 +        }
@@ -35513,10 +35686,10 @@ index db6637da5cc38c958d886184f704d3809394be06..88e0a536aea9a1afaf2d8d1d4894713c
      items[.logout]!.append(PeerInfoScreenActionItem(id: ItemLogout, text: presentationData.strings.Settings_Logout, color: .destructive, alignment: .center, action: {
          interaction.openSettings(.logout)
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
-index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..1d540be29ab0a6f39dcb69a01e3c895cb5895c02 100644
+index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..cc4b67184598fc1b996f4a4e07570c4de87a0d8d 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsTabActions.swift
-@@ -13,58 +13,63 @@ import ComponentFlow
+@@ -13,78 +13,80 @@ import ComponentFlow
  import ComponentDisplayAdapters
  import EmojiStatusComponent
  import SettingsUI
@@ -35600,7 +35773,7 @@ index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..1d540be29ab0a6f39dcb69a01e3c895c
              gesture?.cancel()
 +            return
 +        }
-+        if let menu = XGramAccountPreview.make(accounts: accounts, id: id, sourceView: node.view, gesture: gesture, activate: { [weak self] in
++        if let menu = XGramAccountPreview.make(accounts: accounts, context: self.context, id: id, sourceView: node.view, gesture: gesture, activate: { [weak self] in
 +            guard let self, self.data?.globalSettings?.accountsAndPeers.contains(where: { $0.0.account.id == id }) == true else { return }
 +            self.switchToAccount(id: id)
 +        }, select: { [weak self] in
@@ -35613,15 +35786,60 @@ index 28adc6bc2229f9256ee7e705b457383e76f9b4ea..1d540be29ab0a6f39dcb69a01e3c895c
      }
  
      func switchToAccount(id: AccountRecordId) {
+-        self.accountsAndPeers.set(.never())
+-        self.context.sharedContext.switchToAccount(id: id, fromSettingsController: nil, withChatListController: nil)
 +        if id == self.context.account.id {
 +            if xgramHubIsSelected(context: self.context) {
 +                xgramSelectHub(context: self.context, active: false)
 +            }
 +            return
 +        }
-         self.accountsAndPeers.set(.never())
-         self.context.sharedContext.switchToAccount(id: id, fromSettingsController: nil, withChatListController: nil)
++        let _ = XGramAccountPreview.currentAccount(context: self.context, id: id).startStandalone(next: { [weak self] _ in
++            guard let self else { return }
++            self.accountsAndPeers.set(.never())
++            self.context.sharedContext.switchToAccount(id: id, fromSettingsController: nil, withChatListController: nil)
++        })
      }
+     
+     func logoutAccount(id: AccountRecordId) {
+         let presentationData = self.presentationData
+         self.logoutConfirmationDisposable.set(nil)
+-        self.logoutConfirmationDisposable.set((self.context.sharedContext.activeAccountContexts
+-        |> take(1)
+-        |> mapToSignal { primary, accounts, _ -> Signal<String, NoError> in
+-            let accountContext: AccountContext?
+-            if let primary, primary.account.id == id {
+-                accountContext = primary
+-            } else {
+-                accountContext = accounts.first(where: { $0.0 == id })?.1
+-            }
+-            guard let accountContext else { return .complete() }
++        self.logoutConfirmationDisposable.set((XGramAccountPreview.currentAccount(context: self.context, id: id)
++        |> mapToSignal { accountContext -> Signal<(AccountContext, String), NoError> in
+             return logoutConfirmationText(context: accountContext, presentationData: presentationData)
++            |> take(1)
++            |> map { (accountContext, $0) }
+         }
+-        |> deliverOnMainQueue).start(next: { [weak self] text in
++        |> deliverOnMainQueue).start(next: { [weak self] original, text in
+             guard let self else { return }
+             let controller = textAlertController(
+                 context: self.context,
+@@ -95,9 +97,11 @@ extension PeerInfoScreenNode {
+                     TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {
+                     }),
+                     TextAlertAction(type: .defaultDestructiveAction, title: presentationData.strings.Settings_Logout, action: { [weak self] in
+-                        if let strongSelf = self {
+-                            let _ = logoutFromAccount(id: id, accountManager: strongSelf.context.sharedContext.accountManager, alreadyLoggedOutRemotely: false).startStandalone()
+-                        }
++                        guard let self else { return }
++                        let _ = XGramAccountPreview.currentAccount(context: self.context, id: id).startStandalone(next: { current in
++                            guard current === original else { return }
++                            let _ = logoutFromAccount(id: id, accountManager: current.sharedContext.accountManager, alreadyLoggedOutRemotely: false).startStandalone()
++                        })
+                     })
+                 ],
+                 parseMarkdown: true
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/XGramPeerProfileMetadata.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..7124bd73f9a787d8d07faf3937de9c1fc4142235
@@ -38932,7 +39150,7 @@ index c1d9806f7e04a458c033bb919111b10b3ec3c66c..a8cd8fe6e8037ea75d0280018f0808d1
                  guard let self else {
                      return
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
-index 83cf8fda967fea2e64dee609393222f0de26c953..04ba127cf6c40452c7c76a7179da445409209e65 100644
+index 83cf8fda967fea2e64dee609393222f0de26c953..673950780d0eeb7120067d972d011d2ddd3433af 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowActions.swift
 @@ -6,6 +6,8 @@ import TelegramCore
@@ -38961,18 +39179,23 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..04ba127cf6c40452c7c76a7179da4454
          case let .switchAccount(id):
              #if DEBUG
              if settingsV2DebugFakeRows && id == self.context.account.id {
-@@ -42,33 +54,32 @@ extension SettingsScreen {
+@@ -42,33 +54,35 @@ extension SettingsScreen {
  
      /// Today's: stops the accounts' updates (the tab is about to be rebuilt for the other account) and switches.
      func switchToAccount(id: AccountRecordId) {
+-        self.accountsAndPeers.set(.never())
+-        self.context.sharedContext.switchToAccount(id: id, fromSettingsController: nil, withChatListController: nil)
 +        if id == self.context.account.id {
 +            if xgramHubIsSelected(context: self.context) {
 +                xgramSelectHub(context: self.context, active: false)
 +            }
 +            return
 +        }
-         self.accountsAndPeers.set(.never())
-         self.context.sharedContext.switchToAccount(id: id, fromSettingsController: nil, withChatListController: nil)
++        let _ = XGramAccountPreview.currentAccount(context: self.context, id: id).startStandalone(next: { [weak self] _ in
++            guard let self else { return }
++            self.accountsAndPeers.set(.never())
++            self.context.sharedContext.switchToAccount(id: id, fromSettingsController: nil, withChatListController: nil)
++        })
      }
  
 -    /// Today's account menu: that account's chat list as the preview; Mark All As Read while it has unread chats, Log Out.
@@ -38996,7 +39219,7 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..04ba127cf6c40452c7c76a7179da4454
 -        let accountContext = self.context.sharedContext.makeTempAccountContext(account: selectedAccount)
 -        let chatListController = accountContext.sharedContext.makeChatListController(context: accountContext, location: .chatList(groupId: EngineChatList.Group(.root)), controlsHistoryPreload: false, hideNetworkActivityStatus: true, previewing: true, enableDebugActions: false, isSideList: false)
 -        let items = settingsAccountMenuItems(context: accountContext, logout: { [weak self] in
-+        if let menu = XGramAccountPreview.make(accounts: accounts, id: id, sourceView: sourceView, gesture: gesture, activate: { [weak self] in
++        if let menu = XGramAccountPreview.make(accounts: accounts, context: self.context, id: id, sourceView: sourceView, gesture: gesture, activate: { [weak self] in
 +            guard let self, self.pageView?.component?.data?.globalSettings?.accountsAndPeers.contains(where: { $0.0.account.id == id }) == true else { return }
 +            self.switchToAccount(id: id)
 +        }, select: { [weak self] in
@@ -39012,7 +39235,50 @@ index 83cf8fda967fea2e64dee609393222f0de26c953..04ba127cf6c40452c7c76a7179da4454
      }
  
      /// Today's confirmation (its text from `logoutConfirmationText`), then the log out.
-@@ -226,28 +237,6 @@ extension SettingsScreen {
+@@ -80,21 +94,13 @@ extension SettingsScreen {
+         }
+         #endif
+         let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
+-        self.logoutConfirmationDisposable.set((self.context.sharedContext.activeAccountContexts
+-        |> take(1)
+-        |> mapToSignal { primary, accounts, _ -> Signal<String, NoError> in
+-            let accountContext: AccountContext?
+-            if let primary, primary.account.id == id {
+-                accountContext = primary
+-            } else {
+-                accountContext = accounts.first(where: { $0.0 == id })?.1
+-            }
+-            guard let accountContext else {
+-                return .complete()
+-            }
++        self.logoutConfirmationDisposable.set((XGramAccountPreview.currentAccount(context: self.context, id: id)
++        |> mapToSignal { accountContext -> Signal<(AccountContext, String), NoError> in
+             return logoutConfirmationText(context: accountContext, presentationData: presentationData)
++            |> take(1)
++            |> map { (accountContext, $0) }
+         }
+-        |> deliverOnMainQueue).startStrict(next: { [weak self] text in
++        |> deliverOnMainQueue).startStrict(next: { [weak self] original, text in
+             guard let self else {
+                 return
+             }
+@@ -107,10 +113,11 @@ extension SettingsScreen {
+                     TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {
+                     }),
+                     TextAlertAction(type: .defaultDestructiveAction, title: presentationData.strings.Settings_Logout, action: { [weak self] in
+-                        guard let self else {
+-                            return
+-                        }
+-                        let _ = logoutFromAccount(id: id, accountManager: self.context.sharedContext.accountManager, alreadyLoggedOutRemotely: false).startStandalone()
++                        guard let self else { return }
++                        let _ = XGramAccountPreview.currentAccount(context: self.context, id: id).startStandalone(next: { current in
++                            guard current === original else { return }
++                            let _ = logoutFromAccount(id: id, accountManager: current.sharedContext.accountManager, alreadyLoggedOutRemotely: false).startStandalone()
++                        })
+                     })
+                 ],
+                 parseMarkdown: true
+@@ -226,28 +233,6 @@ extension SettingsScreen {
      }
  }
  
