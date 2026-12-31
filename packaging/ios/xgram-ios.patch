@@ -9902,9 +9902,108 @@ index 0000000000000000000000000000000000000000..61627d34b252126b98a31bc4babe5c58
 +                ROOT / "build-system/xgram/ChatToolChecks.swift", "-o", exe
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
+diff --git a/build-system/xgram/test_contact_confirmation.py b/build-system/xgram/test_contact_confirmation.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..72d83a67bb9e439603ebc3d14e3d2cf8d4ec93e4
+--- /dev/null
++++ b/build-system/xgram/test_contact_confirmation.py
+@@ -0,0 +1,93 @@
++"""Static regression checks for Telegram-only reset, profile and Stories contact deletion."""
++from pathlib import Path
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++ENGINE = MODULES / "TelegramCore/Sources/TelegramEngine/Contacts/ContactManagement.swift"
++COMPONENTS = MODULES / "TelegramUI/Components"
++PROFILES = (
++    "PeerInfo/ProfileScreen/Sources/Actions/ProfileContactEditHandler.swift",
++    "PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift",
++)
++
++
++def body(path, start, end=None):
++    text = path.read_text(encoding="utf-8").split(start, 1)[1]
++    return text.split(end, 1)[0] if end else text
++
++
++class ContactConfirmationTests(unittest.TestCase):
++    def test_unrelated_pending_ids_do_not_invalidate_an_open_dialog(self):
++        did_set = body(MODULES / "ContactListUI/Sources/ContactListNode.swift",
++                       "var pendingRemovalPeerIds = ", "private var interaction")
++        self.assertNotIn("contactSelectionRevision &+=", did_set)
++
++    def test_legacy_single_delete_uses_confirmed_contact_path(self):
++        single = body(ENGINE, "func _internal_deleteContactPeerInteractively(", "func _internal_deleteContacts(")
++        self.assertIn("_internal_deleteContactsConfirmed(account: account, peerIds: [peerId])", single)
++        self.assertNotIn("replaceContactPeerIds", single)
++
++    def test_profiles_only_change_device_and_report_deletion_on_confirmed_success(self):
++        for path in PROFILES:
++            with self.subTest(path=path):
++                profile = body(COMPONENTS / path, "private func requestDeleteContact()", "func openAddContact()")
++                self.assertIn("deleteContactsConfirmed(peerIds: [peer.id])", profile)
++                self.assertIn("!self.deletingContact", profile)
++                self.assertIn("== peer.id", profile)
++                self.assertIn("Login_UnknownError", profile)
++                guard = profile.index("guard success else")
++                for effect in ("deleteContactWithAppSpecificReference(", "deleteSendMessageIntents(",
++                               "Conversation_DeletedFromContacts("):
++                    self.assertLess(guard, profile.index(effect))
++
++    def test_profiles_capture_the_device_record_before_alert(self):
++        for path in PROFILES:
++            with self.subTest(path=path):
++                profile = body(COMPONENTS / path, "private func requestDeleteContact()", "func openAddContact()")
++                self.assertLess(profile.index("appSpecificReferenceSnapshot(peerIds: [peer.id])"),
++                                profile.index("textAlertController("))
++                self.assertIn("expectedStableId: stableId", profile)
++                self.assertIn("if deviceSuccess", profile)
++                self.assertIn("self.contactDeletionRevision == revision", profile)
++
++    def test_story_undo_does_not_race_a_delete_and_synthetic_readd(self):
++        story = body(COMPONENTS / "Stories/StoryContainerScreen/Sources/StoryItemSetContainerComponent.swift",
++                     "component.strings.Story_ContextDeleteContact", "if isBlocked {")
++        self.assertNotIn("addContactInteractively(", story)
++        self.assertNotIn("Story_ToastDeletedContact(", story)
++        self.assertNotIn("deleteContactWithAppSpecificReference(", story)
++        self.assertIn("!resolved", story)
++        self.assertLess(story.index("action == .undo"), story.index("deleteContactsConfirmed("))
++        self.assertIn("Login_UnknownError", story)
++
++    def test_reset_requires_explicit_server_success_and_preserves_new_contacts(self):
++        reset = body(ENGINE, "func _internal_deleteAllContacts(", "func _internal_resetSavedContacts(")
++        self.assertNotIn("replaceContactPeerIds(Set())", reset)
++        self.assertIn("expectedPeerIds", reset)
++        self.assertIn("_internal_deleteContactsConfirmed(", reset)
++        self.assertLess(reset.index("guard deleted else"), reset.index("contacts.resetSaved("))
++        self.assertIn("case .boolTrue", reset)
++        self.assertIn("alternate: .single(false)", reset)
++        success = reset.index("guard reset else")
++        for effect in ("clearDeviceContactImportInfoIdentifiers()", "settings.synchronizeContacts = false",
++                       "restartContactManagement()"):
++            self.assertLess(success, reset.index(effect))
++        self.assertNotIn("deleteContactWithAppSpecificReference(", reset)
++
++    def test_do_not_reimport_stale_phone_book_when_disabling_sync(self):
++        reset = body(ENGINE, "func _internal_deleteAllContactsConfirmed(", "func _internal_resetSavedContacts(")
++        before_reset, after_reset = reset.split("contacts.resetSaved(")
++        # A new phone book entry may arrive while either RPC is in flight.
++        self.assertIn("getContactPeerIds().subtracting([account.peerId]).isEmpty", before_reset)
++        self.assertIn("getContactPeerIds().subtracting([account.peerId]).isEmpty", after_reset)
++        self.assertIn("if success && !disableSynchronization", after_reset)
++
++    def test_privacy_reports_partial_failure_and_does_not_turn_sync_off_up_front(self):
++        reset = body(MODULES / "SettingsUI/Sources/Privacy and Security/DataPrivacySettingsController.swift",
++                     "}, deleteContacts: {", "}, updateSyncContacts: {")
++        self.assertNotIn("updateIsContactSynchronizationEnabled(", reset)
++        self.assertNotIn("deleteContactWithAppSpecificReference(", reset)
++        self.assertIn("deleteAllContactsConfirmed(", reset)
++        self.assertIn("guard success else", reset)
++        self.assertLess(reset.index("guard success else"), reset.index("Privacy_ContactsReset_ContactsDeleted"))
 diff --git a/build-system/xgram/test_contact_deletion.py b/build-system/xgram/test_contact_deletion.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..08278655af4a041139f3cee27efe43d8dbf55d2d
+index 0000000000000000000000000000000000000000..67da60b0ba78b044ecd8f0d89fd644456104576d
 --- /dev/null
 +++ b/build-system/xgram/test_contact_deletion.py
 @@ -0,0 +1,94 @@
@@ -9953,7 +10052,7 @@ index 0000000000000000000000000000000000000000..08278655af4a041139f3cee27efe43d8
 +        self.assertIn("deleteContactsConfirmed(peerIds:", self.delete)
 +        self.assertNotIn("|> then(", self.delete)
 +        confirmed = self.delete.index("guard success else")
-+        for action in ("deleteContactWithAppSpecificReference(", "deleteSendMessageIntents("):
++        for action in ("deleteContactsWithAppSpecificReferences(", "deleteSendMessageIntents("):
 +            self.assertLess(confirmed, self.delete.index(action))
 +        self.assertIn("presentContactDeletionError()", self.delete)
 +        self.assertNotIn("ContactList_DeletedContacts", self.delete)
@@ -10044,6 +10143,69 @@ index 0000000000000000000000000000000000000000..7a263321ce179d7b7d7528e272385809
 +        self.assertIn("self.titleLabel.intrinsicContentSize.width * self.titleLabel.minimumScaleFactor", view)
 +        self.assertIn("self.titleLabel.text = ticker", view)
 +        self.assertIn("self.button.accessibilityLabel = component.accessibilityLabel", view)
+diff --git a/build-system/xgram/test_device_contact_binding.py b/build-system/xgram/test_device_contact_binding.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2bcf86b99fee109dc87c2a6979952ce8c4a0e99f
+--- /dev/null
++++ b/build-system/xgram/test_device_contact_binding.py
+@@ -0,0 +1,57 @@
++"""Offline source guards for delayed iPhone contact deletion. No Contacts access."""
++from pathlib import Path
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++API = (MODULES / "AccountContext/Sources/DeviceContactDataManager.swift").read_text(encoding="utf-8")
++MANAGER = (MODULES / "TelegramUI/Sources/DeviceContactDataManager.swift").read_text(encoding="utf-8")
++LIST = (MODULES / "ContactListUI/Sources/ContactsController.swift").read_text(encoding="utf-8")
++
++
++class ContactBindingTests(unittest.TestCase):
++    def test_confirm_the_snapshot_before_waiting_for_undo_or_rpc(self):
++        body = LIST.split("public func requestDeleteContacts(", 1)[1].split("@objc func addPressed", 1)[0]
++        self.assertIn("appSpecificReferenceSnapshot(peerIds: ids)", body)
++        self.assertLess(body.index("appSpecificReferenceSnapshot("), body.index("let commit:"))
++        self.assertLess(body.index("guard success else"), body.index("deleteContactsWithAppSpecificReferences("))
++        self.assertIn("expectedStableIds: expectedStableIds", body)
++        self.assertIn("presentDeviceContactWarning()", body)
++        self.assertIn("contactDeletionSnapshotDisposable.set(nil)", LIST)
++
++    def test_single_and_bulk_deletion_require_an_explicit_snapshot(self):
++        self.assertNotIn("deleteContactWithAppSpecificReference(peerId: EnginePeer.Id)", API)
++        self.assertIn("expectedStableId: DeviceContactStableId?", API)
++        self.assertIn("expectedStableIds: [EnginePeer.Id: DeviceContactStableId]", API)
++        self.assertIn("timeout(", API)
++        self.assertIn("take(1)", API)
++        self.assertIn("impl.deleteContactsWithAppSpecificReferences(", MANAGER)
++
++    def test_returning_to_the_tab_displays_a_pending_warning(self):
++        self.assertIn("self.pendingDeviceContactWarning = true", LIST)
++        appearance = LIST.split("override public func viewDidAppear(", 1)[1].split("override public func viewDidDisappear", 1)[0]
++        self.assertIn("if self.pendingDeviceContactWarning", appearance)
++        self.assertIn("self.presentDeviceContactWarning()", appearance)
++        self.assertIn("self.pendingDeviceContactWarning = false", LIST)
++
++    def test_changed_new_unlinked_or_merged_card_cannot_be_deleted(self):
++        body = MANAGER.split("private final class DeviceContactDataModernContext", 1)[1]
++        body = body.split("func deleteContactWithAppSpecificReference(", 1)[1].split("\n}", 1)[0]
++        write = body.index("saveRequest.delete(")
++        for check in ("currentAppSpecificReferences[peerId]?.stableId == expectedStableId",
++                      "guard let expectedStableId", "unifiedContact(withIdentifier: expectedStableId",
++                      "CNContactUrlAddressesKey", "current.identifier == expectedStableId",
++                      "parseAppSpecificContactReference(", "linkedPeerIds == Set([peerId])"):
++            self.assertIn(check, body[:write])
++        self.assertNotIn("try? self.store.execute", body)
++        self.assertNotIn("as!", body)
++        self.assertIn("return false", body[write:])
++
++    def test_changed_contact_drops_stale_bindings_without_unlinking_its_replacement(self):
++        diff = MANAGER.split("let changeRequest = CNChangeHistoryFetchRequest()", 1)[1].split(
++            "let resultState = ContactsEnumerateChangeRequest(", 1)[0]
++        self.assertIn("where telegramReferences[peerId] == contactId", diff)
++        self.assertIn("removeReferences(for: contact.identifier)", diff)
++        self.assertIn("onUpdate: indexContact", diff)
++        self.assertIn("onDelete: removeContact", diff)
++        self.assertIn("removeReferences(for: contactId)", diff)
 diff --git a/build-system/xgram/test_forum_bulk_read.py b/build-system/xgram/test_forum_bulk_read.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..0f46d2917ee451d00e58d7b2ffbb477b2a1d82a1
@@ -13827,6 +13989,38 @@ index 4079854fe96f1e29be9ce272696c16ccc2983440..cd344f9cd10aabef4a685b6e6333e882
          
          public init(quote: Quote? = nil, subject: EngineMessageReplyInnerSubject? = nil) {
              self.quote = quote
+diff --git a/submodules/AccountContext/Sources/DeviceContactDataManager.swift b/submodules/AccountContext/Sources/DeviceContactDataManager.swift
+index 18effedcbd267e648e110f19ad6e57c8e8fae096..ab8b7304e772c861221206d297bed670dc5eb37f 100644
+--- a/submodules/AccountContext/Sources/DeviceContactDataManager.swift
++++ b/submodules/AccountContext/Sources/DeviceContactDataManager.swift
+@@ -18,5 +18,26 @@ public protocol DeviceContactDataManager: AnyObject {
+     func appendContactData(_ contactData: DeviceContactExtendedData, to stableId: DeviceContactStableId) -> Signal<DeviceContactExtendedData?, NoError>
+     func appendPhoneNumber(_ phoneNumber: DeviceContactPhoneNumberData, to stableId: DeviceContactStableId) -> Signal<DeviceContactExtendedData?, NoError>
+     func createContactWithData(_ contactData: DeviceContactExtendedData) -> Signal<(DeviceContactStableId, DeviceContactExtendedData)?, NoError>
+-    func deleteContactWithAppSpecificReference(peerId: EnginePeer.Id) -> Signal<Never, NoError>
++    func deleteContactsWithAppSpecificReferences(peerIds: Set<EnginePeer.Id>, expectedStableIds: [EnginePeer.Id: DeviceContactStableId]) -> Signal<Bool, NoError>
++}
++
++public extension DeviceContactDataManager {
++    // Keep only identifiers for this confirmation. An uninitialized Contacts
++    // permission must not indefinitely block deleting a Telegram contact.
++    func appSpecificReferenceSnapshot(peerIds: Set<EnginePeer.Id>) -> Signal<[EnginePeer.Id: DeviceContactStableId], NoError> {
++        return self.appSpecificReferences()
++        |> map { references -> [EnginePeer.Id: DeviceContactStableId] in
++            var snapshot: [EnginePeer.Id: DeviceContactStableId] = [:]
++            for id in peerIds {
++                snapshot[id] = references[id]?.stableId
++            }
++            return snapshot
++        }
++        |> timeout(1.0, queue: Queue.concurrentDefaultQueue(), alternate: .single([:]))
++        |> take(1)
++    }
++
++    func deleteContactWithAppSpecificReference(peerId: EnginePeer.Id, expectedStableId: DeviceContactStableId?) -> Signal<Bool, NoError> {
++        return self.deleteContactsWithAppSpecificReferences(peerIds: [peerId], expectedStableIds: expectedStableId.map { [peerId: $0] } ?? [:])
++    }
+ }
 diff --git a/submodules/AccountContext/Sources/PeerSelectionController.swift b/submodules/AccountContext/Sources/PeerSelectionController.swift
 index 06c1ea9e984aad61fdb6587002a23d0d4ed33687..ac9083eb55304292b4a2e23877a700c143ebb47c 100644
 --- a/submodules/AccountContext/Sources/PeerSelectionController.swift
@@ -17972,7 +18166,7 @@ index 00879c09e3311d0a4c1d5c5b2ca7be41872d5f8f..0a2083f211fff49c8b712b4dd5b27c4c
                  }
                  
 diff --git a/submodules/ContactListUI/Sources/ContactListNode.swift b/submodules/ContactListUI/Sources/ContactListNode.swift
-index 65047bf5075ee18565d81b7e258b9475bfaccbb2..9e34d3a6f87772e1f1feba130cc633e41799df82 100644
+index 65047bf5075ee18565d81b7e258b9475bfaccbb2..fcc9ae154d90aebf7d0483e6805b654308127d02 100644
 --- a/submodules/ContactListUI/Sources/ContactListNode.swift
 +++ b/submodules/ContactListUI/Sources/ContactListNode.swift
 @@ -54,6 +54,7 @@ private enum ContactListNodeEntryId: Hashable {
@@ -18073,18 +18267,16 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..9e34d3a6f87772e1f1feba130cc633e4
              self.selectionStatePromise.set(.single(self.selectionStateValue))
              self.selectionStateUpdated?(self.selectionStateValue)
          }
-@@ -1080,8 +1114,9 @@ public final class ContactListNode: ASDisplayNode {
+@@ -1080,7 +1114,7 @@ public final class ContactListNode: ASDisplayNode {
      }
      
      private let pendingRemovalPeerIdsPromise = ValuePromise<Set<EnginePeer.Id>>(Set())
 -    private var pendingRemovalPeerIds = Set<EnginePeer.Id>() {
 +    private(set) var pendingRemovalPeerIds = Set<EnginePeer.Id>() {
          didSet {
-+            self.contactSelectionRevision &+= 1
              self.pendingRemovalPeerIdsPromise.set(self.pendingRemovalPeerIds)
          }
-     }
-@@ -1228,6 +1263,7 @@ public final class ContactListNode: ASDisplayNode {
+@@ -1228,6 +1262,7 @@ public final class ContactListNode: ASDisplayNode {
          selectionState: ContactListNodeGroupSelectionState? = nil,
          displayPermissionPlaceholder: Bool = true,
          displaySortOptions: Bool = false,
@@ -18092,7 +18284,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..9e34d3a6f87772e1f1feba130cc633e4
          displayCallIcons: Bool = false,
          contextAction: ((EnginePeer, ASDisplayNode, ContextGesture?, CGPoint?, Bool) -> Void)? = nil,
          isSearch: Bool = false,
-@@ -1313,11 +1349,11 @@ public final class ContactListNode: ASDisplayNode {
+@@ -1313,11 +1348,11 @@ public final class ContactListNode: ASDisplayNode {
          })
          
          let processingQueue = Queue()
@@ -18106,7 +18298,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..9e34d3a6f87772e1f1feba130cc633e4
              self?.activateSearch?()
          }, authorize: {
              authorizeImpl?()
-@@ -2164,9 +2200,80 @@ public final class ContactListNode: ASDisplayNode {
+@@ -2164,9 +2199,80 @@ public final class ContactListNode: ASDisplayNode {
              self?.openPrivacyPolicy?()
          }
          
@@ -18187,7 +18379,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..9e34d3a6f87772e1f1feba130cc633e4
      public func updateSelectedChatLocation(_ chatLocation: ChatLocation?, progress: CGFloat, transition: ContainedViewLayoutTransition) {
          self.interaction?.itemHighlighting.update(chatLocation: chatLocation, progress: progress)
          
-@@ -2189,6 +2296,31 @@ public final class ContactListNode: ASDisplayNode {
+@@ -2189,6 +2295,31 @@ public final class ContactListNode: ASDisplayNode {
          }
      }
      
@@ -18219,7 +18411,7 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..9e34d3a6f87772e1f1feba130cc633e4
      public func updatePendingRemovalPeerIds(_ f: (Set<EnginePeer.Id>) -> Set<EnginePeer.Id>) {
          let updatedPendingRemovalPeerIds = f(self.pendingRemovalPeerIds)
          if updatedPendingRemovalPeerIds != self.pendingRemovalPeerIds {
-@@ -2324,8 +2456,11 @@ public final class ContactListNode: ASDisplayNode {
+@@ -2324,8 +2455,11 @@ public final class ContactListNode: ASDisplayNode {
                      self.hasContactsUpdated?(isFirstContents)
                  }
                  
@@ -18233,28 +18425,31 @@ index 65047bf5075ee18565d81b7e258b9475bfaccbb2..9e34d3a6f87772e1f1feba130cc633e4
                              strongSelf.didSetReady = true
                              strongSelf._ready.set(true)
 diff --git a/submodules/ContactListUI/Sources/ContactsController.swift b/submodules/ContactListUI/Sources/ContactsController.swift
-index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..dcc325f37e7030f290596e99d582577092c42fa5 100644
+index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..15f38ab4ec326faba64652d2e70dabe9baa9e176 100644
 --- a/submodules/ContactListUI/Sources/ContactsController.swift
 +++ b/submodules/ContactListUI/Sources/ContactsController.swift
-@@ -72,7 +72,7 @@ public class ContactsController: ViewController {
+@@ -72,7 +72,9 @@ public class ContactsController: ViewController {
      private var presentationData: PresentationData
      private var presentationDataDisposable: Disposable?
      private var authorizationDisposable: Disposable?
 -    private var selectionDisposable: Disposable?
 +    private let selectAllDisposable = MetaDisposable()
++    private let contactDeletionSnapshotDisposable = MetaDisposable()
++    private var pendingDeviceContactWarning = false
      private var actionDisposable = MetaDisposable()
      private let sortOrderPromise = Promise<ContactsSortOrder>()
      private let isInVoiceOver = ValuePromise<Bool>(false)
-@@ -190,7 +190,7 @@ public class ContactsController: ViewController {
+@@ -190,7 +192,8 @@ public class ContactsController: ViewController {
          self.presentationDataDisposable?.dispose()
          self.authorizationDisposable?.dispose()
          self.actionDisposable.dispose()
 -        self.selectionDisposable?.dispose()
 +        self.selectAllDisposable.dispose()
++        self.contactDeletionSnapshotDisposable.dispose()
      }
      
      private func updateThemeAndStrings() {
-@@ -301,14 +301,12 @@ public class ContactsController: ViewController {
+@@ -301,14 +304,12 @@ public class ContactsController: ViewController {
              guard let self else {
                  return
              }
@@ -18275,7 +18470,7 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..dcc325f37e7030f290596e99d5825770
              } else {
                  openPeer(peer, false)
              }
-@@ -405,40 +403,16 @@ public class ContactsController: ViewController {
+@@ -405,40 +406,16 @@ public class ContactsController: ViewController {
              self?.presentSortMenu(sourceView: sourceNode.view, gesture: gesture)
          }
          
@@ -18319,15 +18514,26 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..dcc325f37e7030f290596e99d5825770
                  peerIds.append(peerId)
              }
          }
-@@ -455,6 +429,7 @@ public class ContactsController: ViewController {
+@@ -452,9 +429,18 @@ public class ContactsController: ViewController {
+         self.contactsNode.contactListNode.enableUpdates = true
+     }
+     
++    override public func viewDidAppear(_ animated: Bool) {
++        super.viewDidAppear(animated)
++        if self.pendingDeviceContactWarning {
++            self.presentDeviceContactWarning()
++        }
++    }
++
      override public func viewDidDisappear(_ animated: Bool) {
          super.viewDidDisappear(animated)
          
 +        self.selectAllDisposable.set(nil)
++        self.contactDeletionSnapshotDisposable.set(nil)
          self.contactsNode.contactListNode.enableUpdates = false
      }
      
-@@ -525,99 +500,152 @@ public class ContactsController: ViewController {
+@@ -525,99 +511,187 @@ public class ContactsController: ViewController {
              sourceView = value
          }
          
@@ -18404,6 +18610,17 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..dcc325f37e7030f290596e99d5825770
 +        self.selectAllDisposable.set(nil)
 +        let revision = list.contactSelectionRevision
 +        let contactDataManager = self.context.sharedContext.contactDataManager
++        let snapshot = contactDataManager?.appSpecificReferenceSnapshot(peerIds: ids) ?? .single([:])
++        self.contactDeletionSnapshotDisposable.set((snapshot
++        |> deliverOnMainQueue).start(next: { [weak self] expectedStableIds in
++            guard let self, self.contactsNode.contactListNode.contactSelectionRevision == revision,
++                  self.contactsNode.contactListNode.pendingRemovalPeerIds.isDisjoint(with: ids) else { return }
++            self.presentContactDeletionConfirmation(peerIds: peerIds, revision: revision, contactDataManager: contactDataManager, expectedStableIds: expectedStableIds)
++        }))
++    }
++
++    private func presentContactDeletionConfirmation(peerIds: [EnginePeer.Id], revision: Int, contactDataManager: DeviceContactDataManager?, expectedStableIds: [EnginePeer.Id: DeviceContactStableId]) {
++        let ids = Set(peerIds)
 +        let ru = self.presentationData.strings.baseLanguageCode.hasPrefix("ru")
 +        var confirmed = false
          let commit: () -> Void = { [weak self] in
@@ -18456,13 +18673,6 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..dcc325f37e7030f290596e99d5825770
 -                        |> ignoreValues
 -                    } else {
 -                        deleteContactsFromDevice = .complete()
--                    }
--                    
--                    let deleteSignal = self.context.engine.contacts.deleteContacts(peerIds: peerIds)
--                    |> then(deleteContactsFromDevice)
--                    
--                    for peerId in peerIds {
--                        deleteSendMessageIntents(peerId: peerId)
 +
 +                // Keep the reservation until the server result arrives. The confirmed
 +                // request can finish after the tab closes without retaining its UI.
@@ -18475,14 +18685,23 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..dcc325f37e7030f290596e99d5825770
 +                        return
                      }
 -                    
--                    self.contactsNode.contactListNode.updatePendingRemovalPeerIds { state in
--                        var state = state
--                        for peerId in peerIds {
--                            state.remove(peerId)
--                        }
--                        return state
+-                    let deleteSignal = self.context.engine.contacts.deleteContacts(peerIds: peerIds)
+-                    |> then(deleteContactsFromDevice)
+-                    
+-                    for peerId in peerIds {
+-                        deleteSendMessageIntents(peerId: peerId)
 +                    if let list = self?.contactsNode.contactListNode {
 +                        list.confirmContactRemoval(ids)
+                     }
+-                    
+-                    self.contactsNode.contactListNode.updatePendingRemovalPeerIds { state in
+-                        var state = state
++                    Queue.concurrentDefaultQueue().async {
+                         for peerId in peerIds {
+-                            state.remove(peerId)
++                            deleteSendMessageIntents(peerId: peerId)
+                         }
+-                        return state
                      }
 -                    
 -                    let _ = deleteSignal.start()
@@ -18491,13 +18710,17 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..dcc325f37e7030f290596e99d5825770
 -                } else if value == .undo {
 -                    self.contactsNode.contactListNode.updatePendingRemovalPeerIds { state in
 -                        var state = state
-+                    Queue.concurrentDefaultQueue().async {
-                         for peerId in peerIds {
+-                        for peerId in peerIds {
 -                            state.remove(peerId)
-+                            deleteSendMessageIntents(peerId: peerId)
-+                            let _ = contactDataManager?.deleteContactWithAppSpecificReference(peerId: peerId).startStandalone()
-                         }
+-                        }
 -                        return state
++                    if let contactDataManager {
++                        let _ = (contactDataManager.deleteContactsWithAppSpecificReferences(peerIds: ids, expectedStableIds: expectedStableIds)
++                        |> deliverOnMainQueue).startStandalone(next: { [weak self] deleted in
++                            if !deleted {
++                                self?.presentDeviceContactWarning()
++                            }
++                        })
                      }
 -                    return true
 -                }
@@ -18509,8 +18732,9 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..dcc325f37e7030f290596e99d5825770
 -        
 +
 +        var message = self.presentationData.strings.ContactList_DeleteAlert_Text(Int32(ids.count))
-+        if contactDataManager != nil {
-+            message += ru ? "\n\nСвязанные записи также будут удалены из контактов iPhone." : "\n\nLinked entries will also be deleted from your iPhone contacts."
++        let linkedCount = Set(expectedStableIds.values).count
++        if linkedCount != 0 {
++            message += ru ? "\n\nИз контактов iPhone также будут удалены связанные записи (\(linkedCount))." : "\n\nLinked iPhone contacts will also be deleted (\(linkedCount))."
 +        }
          let alertScreen = AlertScreen(
              context: self.context,
@@ -18538,6 +18762,22 @@ index 73f7d43be9ee7310d00307640e149a2d9e07e8a4..dcc325f37e7030f290596e99d5825770
 +            context: self.context,
 +            title: ru ? "Удаление не подтверждено" : "Deletion not confirmed",
 +            text: ru ? "Проверьте список контактов перед повторной попыткой." : "Check your contact list before trying again.",
++            actions: [AlertScreen.Action(title: strings.Common_OK)]
++        ), in: .window(.root))
++    }
++
++    private func presentDeviceContactWarning() {
++        guard self.isNodeLoaded, self.view.window != nil else {
++            self.pendingDeviceContactWarning = true
++            return
++        }
++        self.pendingDeviceContactWarning = false
++        let strings = self.presentationData.strings
++        let ru = strings.baseLanguageCode.hasPrefix("ru")
++        self.present(AlertScreen(
++            context: self.context,
++            title: ru ? "Контакты iPhone" : "iPhone contacts",
++            text: ru ? "Удаление в Telegram завершено. Некоторые карточки iPhone не удалось удалить. Проверьте привязку контактов и доступ к телефонной книге." : "Removed from Telegram. Some iPhone contacts could not be deleted. Check linked contacts and Contacts access.",
 +            actions: [AlertScreen.Action(title: strings.Common_OK)]
 +        ), in: .window(.root))
 +    }
@@ -21278,6 +21518,137 @@ index a884524f243a44e44a8cb59f2e521d01fa9f4241..8983cccf6aa5250a2c5b0a71e0241f42
      }, setPasscode: {
          let _ = passcodeOptionsAccessController(context: context, replaceController: { controller in
              replaceTopControllerImpl?(controller)
+diff --git a/submodules/SettingsUI/Sources/Privacy and Security/DataPrivacySettingsController.swift b/submodules/SettingsUI/Sources/Privacy and Security/DataPrivacySettingsController.swift
+index 9fd4913d03e893d10e25657b4844684d4b5aab0b..5c8c8f5c330a8215ded56ab03a19963653ac41ef 100644
+--- a/submodules/SettingsUI/Sources/Privacy and Security/DataPrivacySettingsController.swift	
++++ b/submodules/SettingsUI/Sources/Privacy and Security/DataPrivacySettingsController.swift	
+@@ -67,7 +67,7 @@ public enum DataPrivacyEntryTag: ItemListItemTag, Equatable {
+ private enum DataPrivacyEntry: ItemListNodeEntry {
+     case contactsHeader(PresentationTheme, String)
+     case deleteContacts(PresentationTheme, String, Bool)
+-    case syncContacts(PresentationTheme, String, Bool)
++    case syncContacts(PresentationTheme, String, Bool, Bool)
+     case syncContactsInfo(PresentationTheme, String)
+     
+     case frequentContacts(PresentationTheme, String, Bool)
+@@ -157,8 +157,8 @@ private enum DataPrivacyEntry: ItemListNodeEntry {
+             } else {
+                 return false
+             }
+-        case let .syncContacts(lhsTheme, lhsText, lhsEnabled):
+-            if case let .syncContacts(rhsTheme, rhsText, rhsEnabled) = rhs, lhsTheme === rhsTheme, lhsText == rhsText, lhsEnabled == rhsEnabled {
++        case let .syncContacts(lhsTheme, lhsText, lhsValue, lhsEnabled):
++            if case let .syncContacts(rhsTheme, rhsText, rhsValue, rhsEnabled) = rhs, lhsTheme === rhsTheme, lhsText == rhsText, lhsValue == rhsValue, lhsEnabled == rhsEnabled {
+                 return true
+             } else {
+                 return false
+@@ -251,8 +251,8 @@ private enum DataPrivacyEntry: ItemListNodeEntry {
+             return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: text, kind: value ? .generic : .disabled, alignment: .natural, sectionId: self.section, style: .blocks, action: {
+                 arguments.deleteContacts()
+             }, tag: DataPrivacyEntryTag.deleteSynced)
+-        case let .syncContacts(_, text, value):
+-            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: text, value: value, sectionId: self.section, style: .blocks, updated: { updatedValue in
++        case let .syncContacts(_, text, value, enabled):
++            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: text, value: value, enabled: enabled, sectionId: self.section, style: .blocks, updated: { updatedValue in
+                 arguments.updateSyncContacts(updatedValue)
+             }, tag: DataPrivacyEntryTag.syncContacts)
+         case let .syncContactsInfo(_, text):
+@@ -313,7 +313,7 @@ private func dataPrivacyControllerEntries(presentationData: PresentationData, st
+     
+     entries.append(.contactsHeader(presentationData.theme, presentationData.strings.Privacy_ContactsTitle))
+     entries.append(.deleteContacts(presentationData.theme, presentationData.strings.Privacy_ContactsReset, !state.deletingContacts))
+-    entries.append(.syncContacts(presentationData.theme, presentationData.strings.Privacy_ContactsSync, synchronizeDeviceContacts))
++    entries.append(.syncContacts(presentationData.theme, presentationData.strings.Privacy_ContactsSync, synchronizeDeviceContacts, !state.deletingContacts))
+     entries.append(.syncContactsInfo(presentationData.theme, presentationData.strings.Privacy_ContactsSyncHelp))
+     
+     entries.append(.frequentContacts(presentationData.theme, presentationData.strings.Privacy_TopPeers, frequentContacts))
+@@ -441,45 +441,53 @@ public func dataPrivacyController(context: AccountContext, focusOnItemTag: DataP
+     }, updateSecretChatLinkPreviews: { value in
+         let _ = ApplicationSpecificNotice.setSecretChatLinkPreviews(accountManager: context.sharedContext.accountManager, value: value).start()
+     }, deleteContacts: {
+-        var canBegin = false
+-        updateState { state in
+-            if !state.deletingContacts {
+-                canBegin = true
+-            }
+-            return state
+-        }
+-        if canBegin {
++        guard !stateValue.with({ $0.deletingContacts }) else { return }
++        actionsDisposable.add((context.engine.data.get(
++            TelegramEngine.EngineData.Item.Contacts.List(includePresences: false)
++        )
++        |> take(1)
++        |> deliverOnMainQueue).start(next: { contacts in
++            guard !stateValue.with({ $0.deletingContacts }) else { return }
++            let expectedPeerIds = Set(contacts.peers.map { $0.id }).subtracting([context.account.peerId])
+             let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+-            presentControllerImpl?(textAlertController(context: context, title: nil, text: presentationData.strings.Privacy_ContactsResetConfirmation, actions: [TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {}), TextAlertAction(type: .defaultDestructiveAction, title: presentationData.strings.Common_Delete, action: {
+-                var begin = false
+-                updateState { state in
+-                    var state = state
+-                    if !state.deletingContacts {
+-                        state.deletingContacts = true
+-                        begin = true
+-                    }
+-                    return state
+-                }
+-                
+-                if !begin {
+-                    return
+-                }
+-                
+-                let _ = context.engine.contacts.updateIsContactSynchronizationEnabled(isContactSynchronizationEnabled: false).start()
+-                
+-                actionsDisposable.add((context.engine.contacts.deleteAllContacts()
+-                |> deliverOnMainQueue).start(completed: {
++            let strings = presentationData.strings
++            let ru = strings.baseLanguageCode.hasPrefix("ru")
++            let text = ru ? "Удалить контакты из Telegram (\(expectedPeerIds.count)) и отключить синхронизацию? Контакты на iPhone сохранятся." : "Delete contacts from Telegram (\(expectedPeerIds.count)) and turn off syncing? Contacts on your iPhone will be kept."
++            var confirmed = false
++            presentControllerImpl?(textAlertController(context: context, title: nil, text: text, actions: [
++                TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {}),
++                TextAlertAction(type: .defaultDestructiveAction, title: strings.Common_Delete, action: {
++                    guard !confirmed, !stateValue.with({ $0.deletingContacts }) else { return }
++                    confirmed = true
+                     updateState { state in
+                         var state = state
+-                        state.deletingContacts = false
++                        state.deletingContacts = true
+                         return state
+                     }
+-                    let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+-                    presentControllerImpl?(UndoOverlayController(presentationData: presentationData, content: .succeed(text: presentationData.strings.Privacy_ContactsReset_ContactsDeleted, timeout: nil, customUndoText: nil), elevatedLayout: false, action: { _ in return false }))
+-                }))
+-            })]))
+-        }
++                    // Leaving Settings must not cancel the second half of a confirmed reset.
++                    let _ = (context.engine.contacts.deleteAllContactsConfirmed(expectedPeerIds: expectedPeerIds)
++                    |> take(1)
++                    |> deliverOnMainQueue).startStandalone(next: { success in
++                        updateState { state in
++                            var state = state
++                            state.deletingContacts = false
++                            return state
++                        }
++                        let presentationData = context.sharedContext.currentPresentationData.with { $0 }
++                        guard success else {
++                            let error = ru ? "Полный сброс не подтверждён. Часть контактов уже может быть удалена из Telegram. Проверьте список перед повторной попыткой." : "Reset could not be confirmed. Some contacts may already have been deleted from Telegram. Check your contacts before trying again."
++                            presentControllerImpl?(textAlertController(context: context, title: nil, text: error, actions: [
++                                TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})
++                            ]))
++                            return
++                        }
++                        presentControllerImpl?(UndoOverlayController(presentationData: presentationData, content: .succeed(text: presentationData.strings.Privacy_ContactsReset_ContactsDeleted, timeout: nil, customUndoText: nil), elevatedLayout: false, action: { _ in return false }))
++                    })
++                })
++            ]))
++        }))
+     }, updateSyncContacts: { value in
++        guard !stateValue.with({ $0.deletingContacts }) else { return }
+         let _ = context.engine.contacts.updateIsContactSynchronizationEnabled(isContactSynchronizationEnabled: value).start()
+     }, updateSuggestFrequentContacts: { value in
+         let apply: () -> Void = {
 diff --git a/submodules/SettingsUI/Sources/Search/SettingsSearchableItems.swift b/submodules/SettingsUI/Sources/Search/SettingsSearchableItems.swift
 index f79122f89bb2e4c5a153d0fe34636705226a12f9..26f856024742e9c6e5c105e23770ab0f4c705f21 100644
 --- a/submodules/SettingsUI/Sources/Search/SettingsSearchableItems.swift
@@ -29339,10 +29710,44 @@ index 2a769ef0188e7d4a4921d1720012552642b1305e..b891f6af31d07c5abf8449f70810d5ef
  }
  
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/ContactManagement.swift b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/ContactManagement.swift
-index a9caf50f0d4630e3b06aa3a97d6b5ad1be993b8e..dfd5f4de112017ce8e8b4cb3fea618883f4da72e 100644
+index a9caf50f0d4630e3b06aa3a97d6b5ad1be993b8e..fd30e486cfb363d24f4f927ffea16ffb9029dabb 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/ContactManagement.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/ContactManagement.swift
-@@ -129,36 +129,58 @@ func _internal_deleteContactPeerInteractively(account: Account, peerId: PeerId)
+@@ -97,99 +97,127 @@ func syncContactsOnce(network: Network, postbox: Postbox, accountPeerId: PeerId)
+ }
+ 
+ func _internal_deleteContactPeerInteractively(account: Account, peerId: PeerId) -> Signal<Never, NoError> {
+-    return account.postbox.transaction { transaction -> Signal<Never, NoError> in
+-        if let peer = transaction.getPeer(peerId), let inputUser = apiInputUser(peer) {
+-            return account.network.request(Api.functions.contacts.deleteContacts(id: [inputUser]))
+-            |> map(Optional.init)
+-            |> `catch` { _ -> Signal<Api.Updates?, NoError> in
+-                return .single(nil)
+-            }
+-            |> mapToSignal { updates -> Signal<Void, NoError> in
+-                if let updates = updates {
+-                    account.stateManager.addUpdates(updates)
+-                }
+-                return account.postbox.transaction { transaction -> Void in
+-                    if let user = peer as? TelegramUser {
+-                        _internal_updatePeerIsContact(transaction: transaction, user: user, isContact: false)
+-                    }
+-                    
+-                    var peerIds = transaction.getContactPeerIds()
+-                    if peerIds.contains(peerId) {
+-                        peerIds.remove(peerId)
+-                        transaction.replaceContactPeerIds(peerIds)
+-                    }
+-                }
+-            }
+-            |> ignoreValues
+-        } else {
+-            return .complete()
+-        }
+-    }
+-    |> switchToLatest
++    return _internal_deleteContactsConfirmed(account: account, peerIds: [peerId])
++    |> ignoreValues
  }
  
  func _internal_deleteContacts(account: Account, peerIds: [PeerId]) -> Signal<Never, NoError> {
@@ -29425,8 +29830,94 @@ index a9caf50f0d4630e3b06aa3a97d6b5ad1be993b8e..dfd5f4de112017ce8e8b4cb3fea61888
  }
  
  func _internal_deleteAllContacts(account: Account) -> Signal<Never, NoError> {
+-    return account.postbox.transaction { transaction -> [Api.InputUser] in
+-        return transaction.getContactPeerIds().compactMap(transaction.getPeer).compactMap({ apiInputUser($0) }).compactMap({ $0 })
++    return _internal_deleteAllContactsConfirmed(account: account, expectedPeerIds: nil, disableSynchronization: false)
++    |> ignoreValues
++}
++
++func _internal_deleteAllContactsConfirmed(account: Account, expectedPeerIds: Set<PeerId>?, disableSynchronization: Bool) -> Signal<Bool, NoError> {
++    return account.postbox.transaction { transaction -> Set<PeerId> in
++        return transaction.getContactPeerIds().subtracting([account.peerId])
+     }
+-    |> mapToSignal { users -> Signal<Never, NoError> in
+-        let deleteContacts = account.network.request(Api.functions.contacts.deleteContacts(id: users))
+-        |> map(Optional.init)
+-        |> `catch` { _ -> Signal<Api.Updates?, NoError> in
+-            return .single(nil)
++    |> mapToSignal { ids -> Signal<Bool, NoError> in
++        if let expectedPeerIds, expectedPeerIds != ids {
++            return .single(false)
++        }
++        let deletion: Signal<Bool, NoError> = ids.isEmpty ? .single(true) : _internal_deleteContactsConfirmed(account: account, peerIds: Array(ids))
++        return deletion
++        |> mapToSignal { deleted -> Signal<Bool, NoError> in
++            guard deleted else { return .single(false) }
++            return account.postbox.transaction { transaction -> Bool in
++                return transaction.getContactPeerIds().subtracting([account.peerId]).isEmpty
++            }
+         }
+-        let deleteImported = account.network.request(Api.functions.contacts.resetSaved())
+-        |> `catch` { _ -> Signal<Api.Bool, NoError> in
+-            return .single(.boolFalse)
++        |> mapToSignal { unchanged -> Signal<Bool, NoError> in
++            guard unchanged else { return .single(false) }
++            // Deleting Telegram peers and resetting imported phone numbers are
++            // distinct RPCs. The second may fail after the first has succeeded.
++            return account.network.request(Api.functions.contacts.resetSaved(), automaticFloodWait: false, failOnServerErrors: true)
++            |> map { result -> Bool in
++                if case .boolTrue = result { return true }
++                return false
++            }
++            |> `catch` { _ -> Signal<Bool, NoError> in
++                return .single(false)
++            }
++            |> timeout(30.0, queue: Queue.concurrentDefaultQueue(), alternate: .single(false))
++            |> take(1)
+         }
+-        return combineLatest(deleteContacts, deleteImported)
+-        |> mapToSignal { updates, _ -> Signal<Never, NoError> in
+-            return account.postbox.transaction { transaction -> Void in
+-                transaction.replaceContactPeerIds(Set())
+-                transaction.clearDeviceContactImportInfoIdentifiers()
++    }
++    |> mapToSignal { reset -> Signal<Bool, NoError> in
++        guard reset else { return .single(false) }
++        return account.postbox.transaction { transaction -> Bool in
++            // Preserve any contact added during the reset. Never reset the
++            // phone book or report full success for a changed contact list.
++            guard transaction.getContactPeerIds().subtracting([account.peerId]).isEmpty else {
++                return false
++            }
++            if disableSynchronization {
++                transaction.updatePreferencesEntry(key: PreferencesKeys.contactsSettings, { current in
++                    var settings = current?.get(ContactsSettings.self) ?? ContactsSettings.defaultSettings
++                    settings.synchronizeContacts = false
++                    return PreferencesEntry(settings)
++                })
+             }
+-            |> mapToSignal { _ -> Signal<Void, NoError> in
++            transaction.clearDeviceContactImportInfoIdentifiers()
++            return true
++        }
++        |> afterNext { success in
++            // ApplicationContext publishes an empty importableContacts value
++            // when syncing is disabled. Resubscribing before that update can
++            // enqueue the previous phone book for import again.
++            if success && !disableSynchronization {
+                 account.restartContactManagement()
+-                if let updates = updates {
+-                    account.stateManager.addUpdates(updates)
+-                }
+-                
+-                return .complete()
+             }
+-            |> ignoreValues
+         }
+     }
+ }
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
-index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..326be2324c70502e83bb16f01c53c3227657b76c 100644
+index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..3d22aec8b33da4e0c0621036baa1da5bc8d25798 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Contacts/TelegramEngineContacts.swift
 @@ -2,6 +2,25 @@ import Foundation
@@ -29455,7 +29946,7 @@ index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..326be2324c70502e83bb16f01c53c322
  public extension TelegramEngine {
      final class Contacts {
          private let account: Account
-@@ -18,6 +37,10 @@ public extension TelegramEngine {
+@@ -18,10 +37,18 @@ public extension TelegramEngine {
              return _internal_deleteContacts(account: self.account, peerIds: peerIds)
          }
  
@@ -29466,7 +29957,15 @@ index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..326be2324c70502e83bb16f01c53c322
          public func deleteAllContacts() -> Signal<Never, NoError> {
              return _internal_deleteAllContacts(account: self.account)
          }
-@@ -61,6 +84,22 @@ public extension TelegramEngine {
+ 
++        public func deleteAllContactsConfirmed(expectedPeerIds: Set<PeerId>) -> Signal<Bool, NoError> {
++            return _internal_deleteAllContactsConfirmed(account: self.account, expectedPeerIds: expectedPeerIds, disableSynchronization: true)
++        }
++
+         public func resetSavedContacts() -> Signal<Void, NoError> {
+             return _internal_resetSavedContacts(network: self.account.network)
+         }
+@@ -61,6 +88,22 @@ public extension TelegramEngine {
          }
  
          public func searchLocalPeers(query: String, scope: TelegramSearchPeersScope = .everywhere, predicate: ChatListFilterPredicate? = nil) -> Signal<[EngineRenderedPeer], NoError> {
@@ -36899,7 +37398,7 @@ index 7dcf0dc078351fe5d565bbcfeb611a12b2f7aead..ea1276b704a8867a790d3992a5810d6b
          var canAddMembers = false
          if case let .legacyGroup(group) = data.peer {
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
-index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea09936d6d6 100644
+index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..77a2e383b29753005396b5b67c18de5ab25ca992 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoScreen.swift
 @@ -165,6 +165,8 @@ enum PeerInfoContextSubject {
@@ -36977,7 +37476,182 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
          if previousData?.members?.membersContext !== data.members?.membersContext {
              if let peer = data.peer, let _ = data.members {
                  self.groupMembersSearchContext = GroupMembersSearchContext(context: self.context, peerId: peer.id)
-@@ -4589,70 +4615,73 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -3501,79 +3527,104 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+         })
+     }
+     
++    private var deletingContact = false
++    private var contactDeletionRevision = 0
++
+     private func requestDeleteContact() {
+-        let alertController = textAlertController(
+-            context: self.context,
+-            updatedPresentationData: self.controller?.updatedPresentationData,
+-            title: self.presentationData.strings.UserInfo_DeleteContact,
+-            text: "",
+-            actions: [
+-                TextAlertAction(type: .defaultDestructiveAction, title: self.presentationData.strings.UserInfo_DeleteContact, action: { [weak self] in
+-                    guard let strongSelf = self else {
+-                        return
+-                    }
+-                    let _ = (getUserPeer(engine: strongSelf.context.engine, peerId: strongSelf.peerId)
+-                    |> deliverOnMainQueue).startStandalone(next: { peer in
+-                        guard let peer = peer, let strongSelf = self else {
+-                            return
+-                        }
+-                        let deleteContactFromDevice: Signal<Never, NoError>
+-                        if let contactDataManager = strongSelf.context.sharedContext.contactDataManager {
+-                            deleteContactFromDevice = contactDataManager.deleteContactWithAppSpecificReference(peerId: peer.id)
+-                        } else {
+-                            deleteContactFromDevice = .complete()
+-                        }
+-                        
+-                        var deleteSignal = strongSelf.context.engine.contacts.deleteContactPeerInteractively(peerId: peer.id)
+-                        |> then(deleteContactFromDevice)
+-                        
+-                        let progressSignal = Signal<Never, NoError> { subscriber in
+-                            guard let strongSelf = self else {
+-                                return EmptyDisposable
+-                            }
+-                            let presentationData = strongSelf.context.sharedContext.currentPresentationData.with { $0 }
+-                            let statusController = OverlayStatusController(theme: presentationData.theme, type: .loading(cancelled: nil))
+-                            strongSelf.controller?.present(statusController, in: .window(.root))
+-                            return ActionDisposable { [weak statusController] in
+-                                Queue.mainQueue().async() {
+-                                    statusController?.dismiss()
+-                                }
+-                            }
+-                        }
+-                        |> runOn(Queue.mainQueue())
+-                        |> delay(0.15, queue: Queue.mainQueue())
+-                        let progressDisposable = progressSignal.start()
+-                        
+-                        deleteSignal = deleteSignal
+-                        |> afterDisposed {
+-                            Queue.mainQueue().async {
+-                                progressDisposable.dispose()
+-                            }
+-                        }
+-                        
+-                        strongSelf.activeActionDisposable.set((deleteSignal
+-                        |> deliverOnMainQueue).startStrict(completed: { [weak self] in
+-                            if let strongSelf = self, let peer = strongSelf.data?.peer {
+-                                let presentationData = strongSelf.context.sharedContext.currentPresentationData.with { $0 }
+-                                let controller = UndoOverlayController(presentationData: presentationData, content: .info(title: nil, text: presentationData.strings.Conversation_DeletedFromContacts(peer.displayTitle(strings: strongSelf.presentationData.strings, displayOrder: strongSelf.presentationData.nameDisplayOrder)).string, timeout: nil, customUndoText: nil), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false })
+-                                controller.keepOnParentDismissal = true
+-                                strongSelf.controller?.present(controller, in: .window(.root))
+-                                
+-                                strongSelf.controller?.dismiss()
+-                            }
+-                        }))
+-                        
+-                        deleteSendMessageIntents(peerId: strongSelf.peerId)
+-                    })
++        guard !self.deletingContact, let peer = self.data?.peer, case .user = peer else { return }
++        let context = self.context
++        let manager = context.sharedContext.contactDataManager
++        let snapshot: Signal<DeviceContactStableId?, NoError>
++        if let manager {
++            snapshot = manager.appSpecificReferenceSnapshot(peerIds: [peer.id])
++            |> map { $0[peer.id] }
++        } else {
++            snapshot = .single(nil)
++        }
++        self.contactDeletionRevision &+= 1
++        let revision = self.contactDeletionRevision
++        let _ = (snapshot
++        |> take(1)
++        |> deliverOnMainQueue).startStandalone(next: { [weak self] stableId in
++            guard let self, self.contactDeletionRevision == revision, self.data?.peer?.id == peer.id,
++                  self.controller?.view.window != nil else { return }
++            let strings = self.presentationData.strings
++            let ru = strings.baseLanguageCode.hasPrefix("ru")
++            let text: String
++            if stableId != nil {
++                text = ru ? "Связанная карточка также будет удалена из контактов iPhone." : "The linked contact will also be deleted from your iPhone."
++            } else {
++                text = ru ? "Контакт будет удалён только из Telegram." : "The contact will only be deleted from Telegram."
++            }
++            let alertController = textAlertController(context: context, updatedPresentationData: self.controller?.updatedPresentationData, title: strings.UserInfo_DeleteContact, text: text, actions: [
++                TextAlertAction(type: .defaultDestructiveAction, title: strings.UserInfo_DeleteContact, action: { [weak self] in
++                    guard let self, !self.deletingContact, self.contactDeletionRevision == revision,
++                          self.data?.peer?.id == peer.id else { return }
++                    self.contactDeletionRevision &+= 1
++                    self.deletingContact = true
++                    self.deleteConfirmedContact(peer: peer, manager: manager, stableId: stableId)
+                 }),
+-                TextAlertAction(type: .genericAction, title: self.presentationData.strings.Common_Cancel, action: {})
+-            ],
+-            actionLayout: .vertical
+-        )
+-        self.view.endEditing(true)
+-        self.controller?.present(alertController, in: .window(.root))
++                TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {})
++            ], actionLayout: .vertical)
++            self.view.endEditing(true)
++            self.controller?.present(alertController, in: .window(.root))
++        })
+     }
+-    
++
++    private func deleteConfirmedContact(peer: EnginePeer, manager: DeviceContactDataManager?, stableId: DeviceContactStableId?) {
++        let context = self.context
++        let chatPeerId = self.peerId
++        let progressSignal = Signal<Never, NoError> { [weak self] _ in
++            guard let self, self.controller?.view.window != nil else { return EmptyDisposable }
++            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
++            let statusController = OverlayStatusController(theme: presentationData.theme, type: .loading(cancelled: nil))
++            self.controller?.present(statusController, in: .window(.root))
++            return ActionDisposable { [weak statusController] in
++                Queue.mainQueue().async {
++                    statusController?.dismiss()
++                }
++            }
++        }
++        |> runOn(Queue.mainQueue())
++        |> delay(0.15, queue: Queue.mainQueue())
++        let progress = progressSignal.start()
++        let _ = (context.engine.contacts.deleteContactsConfirmed(peerIds: [peer.id])
++        |> take(1)
++        |> mapToSignal { success -> Signal<(Bool, Bool), NoError> in
++            guard success else { return .single((false, false)) }
++            deleteSendMessageIntents(peerId: chatPeerId)
++            guard let manager else { return .single((true, true)) }
++            return manager.deleteContactWithAppSpecificReference(peerId: peer.id, expectedStableId: stableId)
++            |> map { (true, $0) }
++        }
++        |> take(1)
++        |> deliverOnMainQueue).startStandalone(next: { [weak self] success, deviceSuccess in
++            progress.dispose()
++            guard let self else { return }
++            self.deletingContact = false
++            guard self.data?.peer?.id == peer.id, self.controller?.view.window != nil else { return }
++            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
++            let strings = presentationData.strings
++            guard success else {
++                let error = textAlertController(context: context, title: nil, text: strings.Login_UnknownError, actions: [
++                    TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})
++                ])
++                self.controller?.present(error, in: .window(.root))
++                return
++            }
++            let text: String
++            if deviceSuccess {
++                text = strings.Conversation_DeletedFromContacts(peer.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder)).string
++            } else {
++                text = strings.baseLanguageCode.hasPrefix("ru") ? "Контакт удалён из Telegram. Проверьте карточку на iPhone и доступ к контактам." : "Contact removed from Telegram. Check the linked contact on iPhone and Contacts access."
++            }
++            let toast = UndoOverlayController(presentationData: presentationData, content: .info(title: nil, text: text, timeout: nil, customUndoText: nil), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false })
++            toast.keepOnParentDismissal = true
++            self.controller?.present(toast, in: .window(.root))
++            self.controller?.dismiss()
++        })
++    }
++
+     func openAddContact() {
+         let _ = (getUserPeer(engine: self.context.engine, peerId: self.peerId)
+         |> deliverOnMainQueue).startStandalone(next: { [weak self] peer in
+@@ -4589,70 +4640,73 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
                  StoryContainerScreen.openPeerStories(context: self.context, peerId: member.id, parentController: controller, avatarNode: avatarNode)
                  return
              }
@@ -37111,7 +37785,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
          }
      }
      
-@@ -4703,6 +4732,58 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -4703,6 +4757,58 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
      private func requestLayout(animated: Bool = false) {
          self.headerNode.requestUpdateLayout?(animated)
      }
@@ -37170,7 +37844,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
      
      private func openDeletePeer() {
          let _ = (self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: self.peerId))
-@@ -5704,7 +5785,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -5704,7 +5810,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
          self.headerNode.customNavigationContentNode = self.paneContainerNode.currentPane?.node.navigationContentNode
          
          var isScrollEnabled = !self.isMediaOnly && self.headerNode.customNavigationContentNode == nil
@@ -37179,7 +37853,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
              isScrollEnabled = false
          }
          if self.scrollNode.view.isScrollEnabled != isScrollEnabled {
-@@ -5761,7 +5842,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -5761,7 +5867,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              insets.left += sideInsets.sectionLeft
              insets.right += sideInsets.sectionRight
              
@@ -37188,7 +37862,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
              
              contentHeight += headerHeight
              if !((self.isSettings || self.isMyProfile) && self.state.isEditing) {
-@@ -6072,7 +6153,13 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6072,7 +6178,13 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
          if self.isSettings {
              self.scrollNode.view.contentInset = UIEdgeInsets(top: 0.0, left: 0.0, bottom: layout.intrinsicInsets.bottom, right: 0.0)
          }
@@ -37203,7 +37877,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
              self.scrollNode.view.contentOffset = restoreContentOffset
          }
                  
-@@ -6167,7 +6254,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6167,7 +6279,9 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              
              let paneAreaExpansionDistance: CGFloat = 32.0
              let effectiveAreaExpansionFraction: CGFloat
@@ -37214,7 +37888,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
                  effectiveAreaExpansionFraction = 0.0
              } else if self.isSettings {
                  effectiveAreaExpansionFraction = 0.0
-@@ -6189,7 +6278,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6189,7 +6303,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              }
              
              var disableTabSwitching = false
@@ -37223,7 +37897,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
                  disableTabSwitching = true
              }
                          
-@@ -6229,7 +6318,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6229,7 +6343,7 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
              navigationFlags.channelCanPostStories = true
          }
          navigationFlags.paneKey = self.paneContainerNode.currentPaneKey
@@ -37232,7 +37906,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
          navigationFlags.hasSavedMessageTags = self.data?.hasSavedMessageTags ?? false
          if let data = self.data, data.hasBotPreviewItems, case let .user(user) = data.peer, let botInfo = user.botInfo, botInfo.flags.contains(.canEdit) {
              navigationFlags.canEditBotPreviews = true
-@@ -6559,6 +6648,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
+@@ -6559,6 +6673,14 @@ final class PeerInfoScreenNode: ViewControllerTracingNode, PeerInfoScreenNodePro
          self.paneContainerNode.updateSelectedStoryIds(self.state.selectedStoryIds, animated: true)
      }
      
@@ -37247,7 +37921,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
      func togglePaneIsReordering(isReordering: Bool) {
          self.expandTabs(animated: true)
          
-@@ -6616,7 +6713,8 @@ public enum PeerInfoSwitchToGiftsTarget {
+@@ -6616,7 +6738,8 @@ public enum PeerInfoSwitchToGiftsTarget {
      case collection(Int64)
  }
  
@@ -37257,7 +37931,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
      let context: AccountContext
      let updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)?
      public let peerId: EnginePeer.Id
-@@ -6994,14 +7092,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -6994,14 +7117,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
                  return (presentationData.strings.Settings_Title, accountTabBarAvatar?.0 ?? icon, accountTabBarAvatar?.1 ?? icon, hasWarning ? "!" : otherAccountsBadge, hasWarning ? presentationData.strings.VoiceOver_TabBar_AttentionRequired : nil, accountTabBarAvatar != nil, presentationData.reduceMotion)
              }
              
@@ -37279,7 +37953,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
                      strongSelf.tabBarItem.accessibilityValue = badgeAccessibilityValue
                  }
              })
-@@ -7148,7 +7247,11 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7148,7 +7272,11 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
              }
          }
          self.displayNode = PeerInfoScreenNode(controller: self, context: self.context, peerId: self.peerId, avatarInitiallyExpanded: self.avatarInitiallyExpanded, isOpenedFromChat: self.isOpenedFromChat, reactionSourceMessageId: self.reactionSourceMessageId, sourceMessageId: self.sourceMessageId, callMessages: self.callMessages, isSettings: self.isSettings, isMyProfile: self.isMyProfile, hintGroupInCommon: self.hintGroupInCommon, requestsContext: self.requestsContext, profileGiftsContext: self.profileGiftsContext, starsContext: self.starsContext, tonContext: self.tonContext, chatLocation: self.chatLocation, chatLocationContextHolder: self.chatLocationContextHolder, switchToGiftsTarget: self.switchToGiftsTarget, switchToStoryFolder: self.switchToStoryFolder, switchToMediaTarget: self.switchToMediaTarget, initialPaneKey: initialPaneKey, sharedMediaFromForumTopic: self.sharedMediaFromForumTopic)
@@ -37292,7 +37966,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
          self.controllerNode.activeSessionsContextAndCount.set(self.activeSessionsContextAndCount.get())
          self.cachedDataPromise.set(self.controllerNode.cachedDataPromise.get())
          self._readyInternal.set(self.controllerNode.ready.get())
-@@ -7302,8 +7405,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7302,8 +7430,15 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          })
      }
      
@@ -37308,7 +37982,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
          
          DispatchQueue.main.async { [weak self] in
              self?.didAppear = true
-@@ -7389,6 +7499,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7389,6 +7524,7 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          let strings = self.presentationData.strings
          
          var items: [ContextMenuItem] = []
@@ -37316,7 +37990,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
          items.append(.action(ContextMenuActionItem(text: strings.Settings_AddAccount, icon: { theme in
              return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Add"), color: theme.contextMenu.primaryColor)
          }, action: { [weak self] _, f in
-@@ -7402,8 +7513,21 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7402,8 +7538,21 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
          
          //let avatarSize = CGSize(width: 28.0, height: 28.0)
          
@@ -37340,7 +38014,7 @@ index 939eafa529e60afed9fabb4c4fde72e249d8fb0b..54791f3a442eb18b2a305dd8c3a5bea0
          }), true))
          
          /*items.append(.action(ContextMenuActionItem(text: primary.1.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder), icon: { _ in nil }, iconSource: ContextMenuActionItemIconSource(size: avatarSize, signal: peerAvatarCompleteImage(account: primary.0.account, peer: primary.1, size: avatarSize)), action: { _, f in
-@@ -7503,6 +7627,10 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
+@@ -7503,6 +7652,10 @@ public final class PeerInfoScreenImpl: ViewController, PeerInfoScreen, KeyShortc
      public func togglePaneIsReordering(isReordering: Bool) {
          self.controllerNode.togglePaneIsReordering(isReordering: isReordering)
      }
@@ -40606,6 +41280,175 @@ index a45403477ecca00b4f29bbd516aae822cc9e1079..ed765519d616cfff325290cfd557de74
      case copyUsername
      case copyBirthday
      case copyBio
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileContactEditHandler.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileContactEditHandler.swift
+index 75eed83fed8acf9a5268dfec9c7c2c49916be514..6da2218fbe2d882b0de3b89a01f776eb2b513d72 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileContactEditHandler.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileContactEditHandler.swift
+@@ -64,76 +64,101 @@ final class ProfileContactEditHandler: ProfileActionHandler {
+         })
+     }
+ 
+-    /// Today's `requestDeleteContact` (`PeerInfoScreen.swift:3529-3600`): the alert, then the contact deleted from the
+-    /// account and from the device's records, the overlay after 0.15 s, the toast (kept as the page goes), the page
+-    /// popped, the chat's Siri intents deleted.
+-    private func requestDeleteContact() {
+-        let environment = self.environment
+-        let strings = environment.presentationData.strings
+-        let alertController = textAlertController(context: environment.context, updatedPresentationData: environment.updatedPresentationData, title: strings.UserInfo_DeleteContact, text: "", actions: [
+-            TextAlertAction(type: .defaultDestructiveAction, title: strings.UserInfo_DeleteContact, action: { [weak self] in
+-                self?.deleteContact()
+-            }),
+-            TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {})
+-        ], actionLayout: .vertical)
+-        environment.controller?.view.endEditing(true)
+-        environment.present(alertController)
+-    }
++    private var deletingContact = false
++    private var contactDeletionRevision = 0
+ 
+-    private func deleteContact() {
+-        let environment = self.environment
+-        let context = environment.context
+-        let _ = (environment.fetchUserPeer()
+-        |> deliverOnMainQueue).startStandalone(next: { [weak self] peer in
+-            guard let self, let peer else {
+-                return
+-            }
+-            let environment = self.environment
+-            let deleteFromDevice: Signal<Never, NoError>
+-            if let contactDataManager = context.sharedContext.contactDataManager {
+-                deleteFromDevice = contactDataManager.deleteContactWithAppSpecificReference(peerId: peer.id)
++    private func requestDeleteContact() {
++        guard !self.deletingContact, let peer = self.environment.data?.peer, case .user = peer else { return }
++        let context = self.environment.context
++        let manager = context.sharedContext.contactDataManager
++        let snapshot: Signal<DeviceContactStableId?, NoError>
++        if let manager {
++            snapshot = manager.appSpecificReferenceSnapshot(peerIds: [peer.id])
++            |> map { $0[peer.id] }
++        } else {
++            snapshot = .single(nil)
++        }
++        self.contactDeletionRevision &+= 1
++        let revision = self.contactDeletionRevision
++        let _ = (snapshot
++        |> take(1)
++        |> deliverOnMainQueue).startStandalone(next: { [weak self] stableId in
++            guard let self, self.contactDeletionRevision == revision, self.environment.data?.peer?.id == peer.id,
++                  self.environment.controller?.view.window != nil else { return }
++            let strings = self.environment.presentationData.strings
++            let ru = strings.baseLanguageCode.hasPrefix("ru")
++            let text: String
++            if stableId != nil {
++                text = ru ? "Связанная карточка также будет удалена из контактов iPhone." : "The linked contact will also be deleted from your iPhone."
+             } else {
+-                deleteFromDevice = .complete()
++                text = ru ? "Контакт будет удалён только из Telegram." : "The contact will only be deleted from Telegram."
+             }
+-            var deleteSignal = context.engine.contacts.deleteContactPeerInteractively(peerId: peer.id)
+-            |> then(deleteFromDevice)
++            let alertController = textAlertController(context: context, updatedPresentationData: self.environment.updatedPresentationData, title: strings.UserInfo_DeleteContact, text: text, actions: [
++                TextAlertAction(type: .defaultDestructiveAction, title: strings.UserInfo_DeleteContact, action: { [weak self] in
++                    guard let self, !self.deletingContact, self.contactDeletionRevision == revision,
++                          self.environment.data?.peer?.id == peer.id else { return }
++                    self.contactDeletionRevision &+= 1
++                    self.deletingContact = true
++                    self.deleteConfirmedContact(peer: peer, manager: manager, stableId: stableId)
++                }),
++                TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {})
++            ], actionLayout: .vertical)
++            self.environment.controller?.view.endEditing(true)
++            self.environment.present(alertController)
++        })
++    }
+ 
+-            let progressSignal = Signal<Never, NoError> { [weak environment] _ in
+-                guard let environment else {
+-                    return EmptyDisposable
+-                }
+-                let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+-                let statusController = OverlayStatusController(theme: presentationData.theme, type: .loading(cancelled: nil))
+-                environment.present(statusController)
+-                return ActionDisposable { [weak statusController] in
+-                    Queue.mainQueue().async() {
+-                        statusController?.dismiss()
+-                    }
+-                }
+-            }
+-            |> runOn(Queue.mainQueue())
+-            |> delay(0.15, queue: Queue.mainQueue())
+-            let progressDisposable = progressSignal.start()
+-            deleteSignal = deleteSignal
+-            |> afterDisposed {
++    private func deleteConfirmedContact(peer: EnginePeer, manager: DeviceContactDataManager?, stableId: DeviceContactStableId?) {
++        let context = self.environment.context
++        let chatPeerId = self.environment.chatPeerId
++        let progressSignal = Signal<Never, NoError> { [weak self] _ in
++            guard let self, self.environment.controller?.view.window != nil else { return EmptyDisposable }
++            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
++            let statusController = OverlayStatusController(theme: presentationData.theme, type: .loading(cancelled: nil))
++            self.environment.present(statusController)
++            return ActionDisposable { [weak statusController] in
+                 Queue.mainQueue().async {
+-                    progressDisposable.dispose()
++                    statusController?.dismiss()
+                 }
+             }
+-
+-            environment.activeActionDisposable.set((deleteSignal
+-            |> deliverOnMainQueue).startStrict(completed: { [weak environment] in
+-                guard let environment, let peer = environment.data?.peer else {
+-                    return
+-                }
+-                let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+-                let controller = UndoOverlayController(presentationData: presentationData, content: .info(title: nil, text: presentationData.strings.Conversation_DeletedFromContacts(peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)).string, timeout: nil, customUndoText: nil), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false })
+-                controller.keepOnParentDismissal = true
+-                environment.present(controller)
+-                environment.controller?.dismiss()
+-            }))
+-
+-            deleteSendMessageIntents(peerId: environment.chatPeerId)
++        }
++        |> runOn(Queue.mainQueue())
++        |> delay(0.15, queue: Queue.mainQueue())
++        let progress = progressSignal.start()
++        let _ = (context.engine.contacts.deleteContactsConfirmed(peerIds: [peer.id])
++        |> take(1)
++        |> mapToSignal { success -> Signal<(Bool, Bool), NoError> in
++            guard success else { return .single((false, false)) }
++            deleteSendMessageIntents(peerId: chatPeerId)
++            guard let manager else { return .single((true, true)) }
++            return manager.deleteContactWithAppSpecificReference(peerId: peer.id, expectedStableId: stableId)
++            |> map { (true, $0) }
++        }
++        |> take(1)
++        |> deliverOnMainQueue).startStandalone(next: { [weak self] success, deviceSuccess in
++            progress.dispose()
++            guard let self else { return }
++            self.deletingContact = false
++            guard self.environment.data?.peer?.id == peer.id, self.environment.controller?.view.window != nil else { return }
++            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
++            let strings = presentationData.strings
++            guard success else {
++                let error = textAlertController(context: context, title: nil, text: strings.Login_UnknownError, actions: [
++                    TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: {})
++                ])
++                self.environment.present(error)
++                return
++            }
++            let text: String
++            if deviceSuccess {
++                text = strings.Conversation_DeletedFromContacts(peer.displayTitle(strings: strings, displayOrder: presentationData.nameDisplayOrder)).string
++            } else {
++                text = strings.baseLanguageCode.hasPrefix("ru") ? "Контакт удалён из Telegram. Проверьте карточку на iPhone и доступ к контактам." : "Contact removed from Telegram. Check the linked contact on iPhone and Contacts access."
++            }
++            let toast = UndoOverlayController(presentationData: presentationData, content: .info(title: nil, text: text, timeout: nil, customUndoText: nil), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false })
++            toast.keepOnParentDismissal = true
++            self.environment.present(toast)
++            self.environment.controller?.dismiss()
+         })
+     }
+ }
 diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMemberHandler.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMemberHandler.swift
 index 5bbbe4983be75f7c23b43651032e5a7a2929da04..b5060d59e2695cd25425829604ea6627c1143ed1 100644
 --- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Actions/ProfileMemberHandler.swift
@@ -42197,6 +43040,72 @@ index 417b37afab1702a1a20590084151454f8b1c34aa..0909babbae496ab86d3f98c5c679288d
          }
      }
  }
+diff --git a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerComponent.swift b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerComponent.swift
+index 55e255d3260db7a8e69ea9923055291ebb131cf5..41c05024ed46a5800a400453ded7b54e5210993b 100644
+--- a/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerComponent.swift
++++ b/submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/StoryItemSetContainerComponent.swift
+@@ -3883,12 +3883,13 @@ public final class StoryItemSetContainerComponent: Component {
+                                         }, action: { [weak self] _, f in
+                                             f(.default)
+                                             
+-                                            let _ = component.context.engine.contacts.deleteContactPeerInteractively(peerId: peer.id).startStandalone()
+-                                            
+-                                            guard let self else {
++                                            guard let self, self.component?.context.account.id == component.context.account.id else {
+                                                 return
+                                             }
+-                                            let presentationData = component.context.sharedContext.currentPresentationData.with({ $0 }).withUpdated(theme: component.theme)
++                                            let context = component.context
++                                            let presentationData = context.sharedContext.currentPresentationData.with({ $0 }).withUpdated(theme: component.theme)
++                                            let pending = component.strings.baseLanguageCode.hasPrefix("ru") ? "Удаление контакта \(peer.compactDisplayTitle)" : "Deleting contact \(peer.compactDisplayTitle)"
++                                            var resolved = false
+                                             let animationBackgroundColor = presentationData.theme.rootController.tabBar.backgroundColor
+                                             self.component?.presentController(UndoOverlayController(
+                                                 presentationData: presentationData,
+@@ -3900,7 +3901,7 @@ public final class StoryItemSetContainerComponent: Component {
+                                                         "info2.info2.Fill": animationBackgroundColor
+                                                     ],
+                                                     title: nil,
+-                                                    text: component.strings.Story_ToastDeletedContact(peer.compactDisplayTitle).string,
++                                                    text: pending,
+                                                     customUndoText: component.strings.Undo_Undo,
+                                                     timeout: nil
+                                                 ),
+@@ -3909,16 +3910,24 @@ public final class StoryItemSetContainerComponent: Component {
+                                                 animateInAsReplacement: false,
+                                                 appearance: UndoOverlayController.Appearance(isBlurred: true),
+                                                 action: { [weak self] action in
+-                                                    guard let self, let component = self.component else {
+-                                                        return false
+-                                                    }
+-                                                    guard case let .user(user) = peer else {
+-                                                        return false
+-                                                    }
+-                                                    if case .undo = action {
+-                                                        let _ =  component.context.engine.contacts.addContactInteractively(peerId: peer.id, firstName: user.firstName ?? "", lastName: user.lastName ?? "", phoneNumber: user.phone ?? "", noteText: "", noteEntities: [], addToPrivacyExceptions: false).startStandalone()
+-                                                    }
+-                                                    return false
++                                                    guard !resolved, action == .undo || action == .commit else { return false }
++                                                    resolved = true
++                                                    if action == .undo { return true }
++                                                    let _ = (context.engine.contacts.deleteContactsConfirmed(peerIds: [peer.id])
++                                                    |> take(1)
++                                                    |> deliverOnMainQueue).startStandalone(next: { [weak self] success in
++                                                        guard !success, let current = self?.component, current.context.account.id == context.account.id else { return }
++                                                        current.presentController(UndoOverlayController(
++                                                            presentationData: presentationData,
++                                                            content: .info(title: nil, text: current.strings.Login_UnknownError, timeout: nil, customUndoText: nil),
++                                                            elevatedLayout: false,
++                                                            position: .top,
++                                                            animateInAsReplacement: false,
++                                                            appearance: UndoOverlayController.Appearance(isBlurred: true),
++                                                            action: { _ in return false }
++                                                        ), nil)
++                                                    })
++                                                    return true
+                                                 }
+                                             ), nil)
+                                         })))
 diff --git a/submodules/TelegramUI/Components/Stories/StoryPeerListComponent/Sources/StoryPeerListComponent.swift b/submodules/TelegramUI/Components/Stories/StoryPeerListComponent/Sources/StoryPeerListComponent.swift
 index 5a341da7f4344328aa3220ed6eb270e818858d69..70f367d4a2db73347d57684a8532af3e8131f324 100644
 --- a/submodules/TelegramUI/Components/Stories/StoryPeerListComponent/Sources/StoryPeerListComponent.swift
@@ -49299,6 +50208,183 @@ index 697bc72501b1758b17044050e54ae8e8ef79727a..081f884b71dca9f8964d7c88edd18b4d
          
          self.contextContainer.isGestureEnabled = !isReplyThread && !isSkeleton
          
+diff --git a/submodules/TelegramUI/Sources/DeviceContactDataManager.swift b/submodules/TelegramUI/Sources/DeviceContactDataManager.swift
+index 864f8588966fc9e7a4305ddc2ba1200cafe33d7c..5f5849469f1b7bf72c66d1e598b038fd692bea99 100644
+--- a/submodules/TelegramUI/Sources/DeviceContactDataManager.swift
++++ b/submodules/TelegramUI/Sources/DeviceContactDataManager.swift
+@@ -15,7 +15,7 @@ private protocol DeviceContactDataContext {
+     func appendContactData(_ contactData: DeviceContactExtendedData, to stableId: DeviceContactStableId) -> DeviceContactExtendedData?
+     func appendPhoneNumber(_ phoneNumber: DeviceContactPhoneNumberData, to stableId: DeviceContactStableId) -> DeviceContactExtendedData?
+     func createContactWithData(_ contactData: DeviceContactExtendedData) -> (DeviceContactStableId, DeviceContactExtendedData)?
+-    func deleteContactWithAppSpecificReference(peerId: EnginePeer.Id)
++    func deleteContactWithAppSpecificReference(peerId: EnginePeer.Id, expectedStableId: DeviceContactStableId?) -> Bool
+ }
+ 
+ private final class DeviceContactDataModernContext: DeviceContactDataContext {
+@@ -134,48 +134,42 @@ private final class DeviceContactDataModernContext: DeviceContactDataContext {
+                     reverseTelegramReferences[id]?.insert(peerId)
+                 }
+                 
++                func removeReferences(for contactId: String) {
++                    if let peerIds = reverseTelegramReferences.removeValue(forKey: contactId) {
++                        for peerId in peerIds where telegramReferences[peerId] == contactId {
++                            telegramReferences.removeValue(forKey: peerId)
++                        }
++                    }
++                }
++
++                func indexContact(_ contact: CNContact) {
++                    removeReferences(for: contact.identifier)
++                    let (stableId, data) = DeviceContactDataModernContext.parseContact(contact)
++                    contacts[stableId] = data
++                    for address in contact.urlAddresses {
++                        if address.label == "Telegram", let peerId = parseAppSpecificContactReference(address.value as String) {
++                            if let previous = telegramReferences.updateValue(stableId, forKey: peerId) {
++                                reverseTelegramReferences[previous]?.remove(peerId)
++                            }
++                            reverseTelegramReferences[stableId, default: []].insert(peerId)
++                        }
++                    }
++                }
++
++                func removeContact(_ contactId: String) {
++                    contacts.removeValue(forKey: contactId)
++                    removeReferences(for: contactId)
++                }
++
+                 let visitor = ChangeVisitor(
+                     onDropEverything: {
+                         contacts.removeAll()
+                         telegramReferences.removeAll()
+                         reverseTelegramReferences.removeAll()
+                     },
+-                    onAdd: { contact in
+-                        let stableIdAndContact = DeviceContactDataModernContext.parseContact(contact)
+-                        contacts[stableIdAndContact.0] = stableIdAndContact.1
+-                        for address in contact.urlAddresses {
+-                            if address.label == "Telegram", let peerId = parseAppSpecificContactReference(address.value as String) {
+-                                telegramReferences[peerId] = stableIdAndContact.0
+-                                if reverseTelegramReferences[stableIdAndContact.0] == nil {
+-                                    reverseTelegramReferences[stableIdAndContact.0] = Set()
+-                                }
+-                                reverseTelegramReferences[stableIdAndContact.0]?.insert(peerId)
+-                            }
+-                        }
+-                    },
+-                    onUpdate: { contact in
+-                        let stableIdAndContact = DeviceContactDataModernContext.parseContact(contact)
+-                        contacts[stableIdAndContact.0] = stableIdAndContact.1
+-                        for address in contact.urlAddresses {
+-                            if address.label == "Telegram", let peerId = parseAppSpecificContactReference(address.value as String) {
+-                                telegramReferences[peerId] = stableIdAndContact.0
+-                                telegramReferences[peerId] = stableIdAndContact.0
+-                                if reverseTelegramReferences[stableIdAndContact.0] == nil {
+-                                    reverseTelegramReferences[stableIdAndContact.0] = Set()
+-                                }
+-                                reverseTelegramReferences[stableIdAndContact.0]?.insert(peerId)
+-                            }
+-                        }
+-                    },
+-                    onDelete: { contactId in
+-                        contacts.removeValue(forKey: contactId)
+-                        if let peerIds = reverseTelegramReferences[contactId] {
+-                            for peerId in peerIds {
+-                                telegramReferences.removeValue(forKey: peerId)
+-                            }
+-                            reverseTelegramReferences.removeValue(forKey: contactId)
+-                        }
+-                    }
++                    onAdd: indexContact,
++                    onUpdate: indexContact,
++                    onDelete: removeContact
+                 )
+                 
+                 let resultState = ContactsEnumerateChangeRequest(self.store, changeRequest, visitor)
+@@ -454,17 +448,34 @@ private final class DeviceContactDataModernContext: DeviceContactDataContext {
+         return (mutableContact.identifier, contactData)
+     }
+     
+-    func deleteContactWithAppSpecificReference(peerId: EnginePeer.Id) {
+-        guard let reference = self.currentAppSpecificReferences[peerId] else {
+-            return
++    func deleteContactWithAppSpecificReference(peerId: EnginePeer.Id, expectedStableId: DeviceContactStableId?) -> Bool {
++        guard self.currentAppSpecificReferences[peerId]?.stableId == expectedStableId else {
++            return false
+         }
+-        guard let current = try? self.store.unifiedContact(withIdentifier: reference.stableId, keysToFetch: []) else {
+-            return
++        guard let expectedStableId else {
++            return true
++        }
++        // Change notifications may lag behind a Contacts edit. Re-read the
++        // actual linked card on this queue, including its Telegram URLs.
++        guard let current = try? self.store.unifiedContact(withIdentifier: expectedStableId, keysToFetch: [CNContactUrlAddressesKey as CNKeyDescriptor]),
++              current.identifier == expectedStableId else {
++            return false
++        }
++        let linkedPeerIds = Set(current.urlAddresses.compactMap { address -> EnginePeer.Id? in
++            guard address.label == "Telegram" else { return nil }
++            return parseAppSpecificContactReference(address.value as String)
++        })
++        guard linkedPeerIds == Set([peerId]), let mutable = current.mutableCopy() as? CNMutableContact else {
++            return false
+         }
+-        
+         let saveRequest = CNSaveRequest()
+-            saveRequest.delete(current.mutableCopy() as! CNMutableContact)
+-        let _ = try? self.store.execute(saveRequest)
++        saveRequest.delete(mutable)
++        do {
++            try self.store.execute(saveRequest)
++            return true
++        } catch {
++            return false
++        }
+     }
+ }
+ 
+@@ -758,9 +769,18 @@ private final class DeviceContactDataManagerPrivateImpl {
+         completion(result)
+     }
+     
+-    func deleteContactWithAppSpecificReference(peerId: EnginePeer.Id, completion: @escaping () -> Void) {
+-        self.dataContext?.deleteContactWithAppSpecificReference(peerId: peerId)
+-        completion()
++    func deleteContactsWithAppSpecificReferences(peerIds: Set<EnginePeer.Id>, expectedStableIds: [EnginePeer.Id: DeviceContactStableId]) -> Bool {
++        guard let dataContext = self.dataContext else { return expectedStableIds.isEmpty }
++        var success = true
++        for id in peerIds {
++            let deleted = autoreleasepool {
++                dataContext.deleteContactWithAppSpecificReference(peerId: id, expectedStableId: expectedStableIds[id])
++            }
++            if !deleted {
++                success = false
++            }
++        }
++        return success
+     }
+ }
+ 
+@@ -899,15 +919,13 @@ public final class DeviceContactDataManagerImpl: DeviceContactDataManager {
+         }
+     }
+     
+-    public func deleteContactWithAppSpecificReference(peerId: EnginePeer.Id) -> Signal<Never, NoError> {
++    public func deleteContactsWithAppSpecificReferences(peerIds: Set<EnginePeer.Id>, expectedStableIds: [EnginePeer.Id: DeviceContactStableId]) -> Signal<Bool, NoError> {
+         return Signal { subscriber in
+-            let disposable = MetaDisposable()
+             self.impl.with({ impl in
+-                impl.deleteContactWithAppSpecificReference(peerId: peerId, completion: {
+-                    subscriber.putCompletion()
+-                })
++                subscriber.putNext(impl.deleteContactsWithAppSpecificReferences(peerIds: peerIds, expectedStableIds: expectedStableIds))
++                subscriber.putCompletion()
+             })
+-            return disposable
++            return EmptyDisposable
+         }
+     }
+ }
 diff --git a/submodules/TelegramUI/Sources/ManagedAudioRecorder.swift b/submodules/TelegramUI/Sources/ManagedAudioRecorder.swift
 index 848961dda6317529e36e62582c068c1f4f568a78..75b2eff1c5a54e3dbed307bff545eae7677e2b5a 100644
 --- a/submodules/TelegramUI/Sources/ManagedAudioRecorder.swift
