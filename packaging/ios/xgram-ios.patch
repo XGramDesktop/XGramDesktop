@@ -9868,6 +9868,48 @@ index 0000000000000000000000000000000000000000..61627d34b252126b98a31bc4babe5c58
 +                ROOT / "build-system/xgram/ChatToolChecks.swift", "-o", exe
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([exe], cwd=ROOT, check=True, timeout=45)
+diff --git a/build-system/xgram/test_crypto_quotes.py b/build-system/xgram/test_crypto_quotes.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7a263321ce179d7b7d7528e2723858090d56c1f0
+--- /dev/null
++++ b/build-system/xgram/test_crypto_quotes.py
+@@ -0,0 +1,36 @@
++"""Offline wiring checks. The matching XCTest fixture uses a synthetic clock and JSON."""
++from pathlib import Path
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2] / "submodules/ChatListUI/Sources"
++
++
++class QuoteWiringTests(unittest.TestCase):
++    def test_expiry_counts_sleep_and_does_not_restart_the_same_request(self):
++        source = (ROOT / "XGramCryptoQuotes.swift").read_text(encoding="utf-8")
++        model = (ROOT / "XGramCryptoMarket.swift").read_text(encoding="utf-8")
++        self.assertIn("Date.timeIntervalSinceReferenceDate", model)
++        self.assertNotIn("systemUptime", source)
++        refresh = source.split("private func refresh()", 1)[1]
++        self.assertLess(refresh.index("self.pendingCoin == coin"), refresh.index("self.cycle.replace("))
++        self.assertLess(refresh.index("self.quotes.interrupted("), refresh.index("self.pendingRequest?.cancel()"))
++        self.assertIn("self.quotes.delay(for: coin)", refresh)
++        callback = refresh.split("DispatchQueue.main.async", 1)[1]
++        self.assertLess(callback.index("XGramCryptoPreferences.coin == coin"), callback.index("self.quotes[coin] = quote"))
++
++    def test_transport_boundaries_and_server_errors(self):
++        source = (ROOT / "XGramCryptoQuotes.swift").read_text(encoding="utf-8")
++        model = (ROOT / "XGramCryptoMarket.swift").read_text(encoding="utf-8")
++        self.assertIn("configuration.urlCache = nil", source)
++        self.assertIn("configuration.timeoutIntervalForResource", source)
++        self.assertIn("http.url == url", source)
++        self.assertLess(model.index("responseData.count <="), model.index("JSONDecoder().decode"))
++        self.assertIn("response.errors?.isEmpty != false", model)
++
++    def test_narrow_quote_never_shows_a_partial_price(self):
++        view = (ROOT / "XGramCryptoQuotes.swift").read_text(encoding="utf-8")
++        self.assertIn("self.logo.isHidden =", view)
++        self.assertIn("self.titleLabel.intrinsicContentSize.width * self.titleLabel.minimumScaleFactor", view)
++        self.assertIn("self.titleLabel.text = ticker", view)
++        self.assertIn("self.button.accessibilityLabel = component.accessibilityLabel", view)
 diff --git a/build-system/xgram/test_gift_pages.py b/build-system/xgram/test_gift_pages.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..e85de5ab3481aef9b053d590f897b817af87d56d
@@ -16367,10 +16409,10 @@ index 0000000000000000000000000000000000000000..ea63ef3bf32bd9cb7e532e5441e635cd
 +}
 diff --git a/submodules/ChatListUI/Sources/XGramCryptoMarket.swift b/submodules/ChatListUI/Sources/XGramCryptoMarket.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..74af2d65f2b291cd008ad592dec45b4d34d99c67
+index 0000000000000000000000000000000000000000..bf5842adc015c71dce52195a3b58ca633bf454d7
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramCryptoMarket.swift
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,148 @@
 +import Foundation
 +
 +public enum XGramCryptoCoin: String, CaseIterable {
@@ -16416,6 +16458,8 @@ index 0000000000000000000000000000000000000000..74af2d65f2b291cd008ad592dec45b4d
 +        }
 +
 +        let data: Payload
++        let error: String?
++        let errors: [String]?
 +    }
 +
 +    private struct KrakenResponse: Decodable {
@@ -16430,8 +16474,10 @@ index 0000000000000000000000000000000000000000..74af2d65f2b291cd008ad592dec45b4d
 +
 +    let coin: XGramCryptoCoin
 +    let amount: Decimal
++    let formattedAmount: String
 +
 +    init?(coin: XGramCryptoCoin, responseData: Data) {
++        guard !responseData.isEmpty, responseData.count <= 64 * 1024 else { return nil }
 +        let price: String
 +        if coin == .xmr {
 +            guard let response = try? JSONDecoder().decode(KrakenResponse.self, from: responseData),
@@ -16441,41 +16487,86 @@ index 0000000000000000000000000000000000000000..74af2d65f2b291cd008ad592dec45b4d
 +            }
 +            price = lastTrade
 +        } else {
-+            guard let payload = try? JSONDecoder().decode(CoinbaseSpot.self, from: responseData).data,
-+                  payload.base == coin.rawValue, payload.currency == "USD" else {
++            guard let response = try? JSONDecoder().decode(CoinbaseSpot.self, from: responseData),
++                  response.error == nil, response.errors?.isEmpty != false,
++                  response.data.base == coin.rawValue, response.data.currency == "USD" else {
 +                return nil
 +            }
-+            price = payload.amount
++            price = response.data.amount
 +        }
 +        // Decimal(string:) can accept just the numeric prefix of a malformed price.
-+        guard price.range(of: #"\A[0-9]+(?:\.[0-9]+)?\z"#, options: .regularExpression) != nil,
++        guard price.utf8.count <= 64, price.range(of: #"\A[0-9]+(?:\.[0-9]+)?\z"#, options: .regularExpression) != nil,
 +              let amount = Decimal(string: price, locale: Locale(identifier: "en_US_POSIX")),
 +              amount > 0 else {
 +            return nil
 +        }
 +        self.coin = coin
 +        self.amount = amount
-+    }
-+
-+    var formattedAmount: String {
++        // Format once off the UI path, not every time the chat header lays out.
 +        let formatter = NumberFormatter()
 +        formatter.numberStyle = .currency
 +        formatter.currencyCode = "USD"
 +        formatter.minimumFractionDigits = 0
-+        formatter.maximumFractionDigits = self.amount >= 100 ? 0 : (self.amount >= 1 ? 2 : 4)
-+        return formatter.string(from: NSDecimalNumber(decimal: self.amount)) ?? "–"
++        let floor: Decimal = 0.00000001
++        formatter.maximumFractionDigits = amount >= 100 ? 0 : (amount >= 1 ? 2 : (amount >= 0.0001 ? 4 : 8))
++        guard let label = formatter.string(from: NSDecimalNumber(decimal: max(floor, amount))) else { return nil }
++        self.formattedAmount = amount < floor ? "<" + label : label
 +    }
 +
 +    var title: String {
 +        return "\(self.coin.name) (\(self.coin.rawValue)) · \(self.formattedAmount)"
 +    }
 +}
++
++/// Request pacing and display age are independent. Beginning a refresh must not
++/// make the previous result look fresh after the phone has been asleep.
++struct XGramCryptoQuoteCache {
++    static let interval: TimeInterval = 60
++    static let timeout: TimeInterval = 15
++    private let now: () -> TimeInterval
++    private var attempts: [XGramCryptoCoin: (started: TimeInterval, delay: TimeInterval)] = [:]
++    private var samples: [XGramCryptoCoin: (received: TimeInterval, quote: XGramCryptoQuote)] = [:]
++
++    init(now: @escaping () -> TimeInterval = { Date.timeIntervalSinceReferenceDate }) {
++        self.now = now
++    }
++
++    subscript(coin: XGramCryptoCoin) -> XGramCryptoQuote? {
++        get {
++            guard let sample = self.samples[coin] else { return nil }
++            let age = self.now() - sample.received
++            return age >= 0 && age < Self.interval + Self.timeout ? sample.quote : nil
++        }
++        set {
++            if let newValue, newValue.coin == coin {
++                self.samples[coin] = (self.now(), newValue)
++            } else {
++                self.samples[coin] = nil
++            }
++        }
++    }
++
++    mutating func started(_ coin: XGramCryptoCoin) {
++        self.attempts[coin] = (self.now(), Self.interval)
++    }
++
++    mutating func interrupted(_ coin: XGramCryptoCoin) {
++        // Do not wait a full minute after a tab switch, but bound rapid retries.
++        self.attempts[coin]?.delay = 2
++    }
++
++    func delay(for coin: XGramCryptoCoin) -> TimeInterval {
++        guard let attempt = self.attempts[coin] else { return 0 }
++        let elapsed = self.now() - attempt.started
++        return elapsed >= 0 ? max(0, attempt.delay - elapsed) : 0
++    }
++}
 diff --git a/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d76670bf34c2a6f0801d63c539b27bcc8ff8f3a0
+index 0000000000000000000000000000000000000000..6e67e2b7f32cd84b9a4d377354b5332c8d7d00d3
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramCryptoQuotes.swift
-@@ -0,0 +1,373 @@
+@@ -0,0 +1,404 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -16644,17 +16735,27 @@ index 0000000000000000000000000000000000000000..d76670bf34c2a6f0801d63c539b27bcc
 +            self.backgroundLayer.isHidden = compact
 +
 +            let buttonHeight: CGFloat = 44.0
-+            let inset: CGFloat = compact ? 3.0 : 8.0
++            var inset: CGFloat = compact ? 3.0 : 8.0
 +            let logoSize = min(24.0, max(17.0, ceil(component.font.pointSize * 1.4)))
-+            let logoWidth = self.logo.image == nil ? 0.0 : logoSize + 5.0
++            var logoWidth = self.logo.image == nil ? 0.0 : logoSize + 5.0
 +            let maxWidth = max(0.0, availableWidth)
-+            let padding = inset * 2.0 + logoWidth
 +            let ticker = component.coin.rawValue
-+            // Keep the amount legible on a narrow phone, even at large text sizes.
++            // Drop decoration before the amount. An ellipsis in a number can
++            // give it a completely different meaning on a narrow screen.
 +            let showTicker = (component.style == .ticker || self.logo.image == nil) && component.title != ticker
 +            self.titleLabel.text = showTicker ? ticker + "  " + component.title : component.title
-+            if showTicker && self.logo.image != nil && self.titleLabel.intrinsicContentSize.width * 0.85 + padding > maxWidth {
++            if showTicker && self.titleLabel.intrinsicContentSize.width * 0.85 + inset * 2 + logoWidth > maxWidth {
 +                self.titleLabel.text = component.title
++            }
++            let minimumWidth = self.titleLabel.intrinsicContentSize.width * self.titleLabel.minimumScaleFactor
++            if minimumWidth + inset * 2 + logoWidth > maxWidth {
++                logoWidth = 0
++                inset = 2
++            }
++            self.logo.isHidden = logoWidth == 0
++            let padding = inset * 2 + logoWidth
++            if minimumWidth + padding > maxWidth {
++                self.titleLabel.text = ticker
 +            }
 +            let titleWidth = ceil(self.titleLabel.intrinsicContentSize.width)
 +            let buttonWidth = min(maxWidth, max(buttonHeight, titleWidth + padding))
@@ -16696,14 +16797,17 @@ index 0000000000000000000000000000000000000000..d76670bf34c2a6f0801d63c539b27bcc
 +    private var pendingRequest: URLSessionDataTask?
 +    private var pendingCoin: XGramCryptoCoin?
 +    private let cycle = XGramQuoteRefresh()
-+    private var lastRequestAt: [XGramCryptoCoin: TimeInterval] = [:]
-+    private var quotes: [XGramCryptoCoin: XGramCryptoQuote] = [:]
++    private var quotes = XGramCryptoQuoteCache()
 +    private var active = UIApplication.shared.applicationState == .active
 +    private var paused = XGramBackgroundRequests.paused()
 +
 +    private init() {
 +        let configuration = URLSessionConfiguration.ephemeral
 +        configuration.timeoutIntervalForRequest = 10
++        configuration.timeoutIntervalForResource = XGramCryptoQuoteCache.timeout
++        configuration.urlCache = nil
++        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
++        configuration.httpShouldSetCookies = false
 +        configuration.httpCookieStorage = nil
 +        configuration.urlCredentialStorage = nil
 +        self.session = URLSession(configuration: configuration)
@@ -16753,9 +16857,17 @@ index 0000000000000000000000000000000000000000..d76670bf34c2a6f0801d63c539b27bcc
 +        }
 +    }
 +
-+    private var title: String {
++    private func title(russian: Bool) -> String {
 +        let coin = XGramCryptoPreferences.coin
-+        return self.quotes[coin]?.title ?? "\(coin.name) (\(coin.rawValue))"
++        if self.paused { return russian ? "Фоновые запросы XGram отключены." : "XGram background requests are disabled." }
++        if let quote = self.quotes[coin] { return quote.title }
++        let status: String
++        if self.pendingCoin == coin {
++            status = russian ? "Обновляем курс…" : "Updating quote…"
++        } else {
++            status = russian ? "Курс недоступен. Повторим запрос автоматически." : "Quote unavailable. We'll retry automatically."
++        }
++        return "\(coin.name) (\(coin.rawValue))\n\(status)"
 +    }
 +
 +    public func headerRow(context: AccountContext, theme: PresentationTheme, inHub: Bool = false, show: @escaping (ViewController) -> Void) -> AnyComponent<Empty>? {
@@ -16780,7 +16892,7 @@ index 0000000000000000000000000000000000000000..d76670bf34c2a6f0801d63c539b27bcc
 +
 +    private func optionsController(context: AccountContext, inHub: Bool) -> ViewController {
 +        let strings = context.sharedContext.currentPresentationData.with { $0 }.strings
-+        let russian = strings.baseLanguageCode == "ru"
++        let russian = strings.baseLanguageCode.hasPrefix("ru")
 +        let actions = XGramCryptoCoin.allCases.map { coin in
 +            TextAlertAction(type: .genericAction, title: "\(coin.name) (\(coin.rawValue))", action: {
 +                XGramCryptoPreferences.coin = coin
@@ -16798,18 +16910,28 @@ index 0000000000000000000000000000000000000000..d76670bf34c2a6f0801d63c539b27bcc
 +        return textAlertController(
 +            context: context,
 +            title: russian ? "Курс криптовалюты" : "Cryptocurrency quote",
-+            text: self.paused ? (russian ? "Фоновые запросы XGram отключены." : "XGram background requests are disabled.") : self.title,
++            text: self.title(russian: russian),
 +            actions: actions,
 +            actionLayout: .vertical
 +        )
 +    }
 +
 +    private func refresh() {
-+        let current = self.cycle.replace(active: self.active && UIApplication.shared.applicationState == .active, visible: self.needsQuotes, paused: XGramBackgroundRequests.paused())
++        let coin = XGramCryptoPreferences.coin
++        let active = self.active && UIApplication.shared.applicationState == .active
++        let visible = self.needsQuotes
++        self.paused = XGramBackgroundRequests.paused()
++        if active, visible, !self.paused, self.pendingCoin == coin, self.pendingRequest != nil,
++           self.cycle.timer != nil, self.quotes.delay(for: coin) > 0 {
++            // A second header changing visibility does not invalidate this price.
++            NotificationCenter.default.post(name: Self.didChange, object: nil)
++            return
++        }
++        let current = self.cycle.replace(active: active, visible: visible, paused: self.paused)
 +        if let coin = self.pendingCoin {
 +            // A finished task can still have a response queued on the main thread.
 +            // If that response is superseded, allow the next consumer to retry.
-+            self.lastRequestAt[coin] = nil
++            self.quotes.interrupted(coin)
 +        }
 +        self.pendingRequest?.cancel()
 +        self.pendingRequest = nil
@@ -16817,25 +16939,25 @@ index 0000000000000000000000000000000000000000..d76670bf34c2a6f0801d63c539b27bcc
 +        NotificationCenter.default.post(name: Self.didChange, object: nil)
 +        guard let sequence = current, self.cycle.accepts(sequence) else { return }
 +
-+        let coin = XGramCryptoPreferences.coin
-+        let now = ProcessInfo.processInfo.systemUptime
-+        if let last = self.lastRequestAt[coin], now - last < 60 {
-+            self.cycle.schedule(sequence, after: 60 - (now - last)) { [weak self] in self?.refresh() }
++        let delay = self.quotes.delay(for: coin)
++        if delay > 0 {
++            self.cycle.schedule(sequence, after: delay) { [weak self] in self?.refresh() }
 +            return
 +        }
 +        guard let url = coin.quoteURL else {
 +            return
 +        }
-+        self.lastRequestAt[coin] = now
++        self.quotes.started(coin)
 +        let request = self.session.dataTask(with: url) { [weak self] data, response, error in
 +            let quote: XGramCryptoQuote?
-+            if error == nil, (response as? HTTPURLResponse)?.statusCode == 200, let data {
++            if error == nil, let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url, let data {
 +                quote = XGramCryptoQuote(coin: coin, responseData: data)
 +            } else {
 +                quote = nil
 +            }
 +            DispatchQueue.main.async { [weak self] in
-+                guard let self, self.cycle.accepts(sequence), self.active, self.needsQuotes, !XGramBackgroundRequests.paused() else { return }
++                guard let self, self.cycle.accepts(sequence), self.active, self.needsQuotes,
++                      self.pendingCoin == coin, XGramCryptoPreferences.coin == coin, !XGramBackgroundRequests.paused() else { return }
 +                self.pendingRequest = nil
 +                self.pendingCoin = nil
 +                // Clear stale prices on failure and fall back to the coin symbol.
@@ -16845,7 +16967,7 @@ index 0000000000000000000000000000000000000000..d76670bf34c2a6f0801d63c539b27bcc
 +        }
 +        self.pendingRequest = request
 +        self.pendingCoin = coin
-+        self.cycle.schedule(sequence, after: 60) { [weak self] in self?.refresh() }
++        self.cycle.schedule(sequence, after: XGramCryptoQuoteCache.interval) { [weak self] in self?.refresh() }
 +        request.resume()
 +    }
 +}
@@ -17258,16 +17380,55 @@ index 0000000000000000000000000000000000000000..b42ea1311d6c753289fb2c5f1892a0ae
 +}
 diff --git a/submodules/ChatListUI/Tests/XGramCryptoQuoteTests.swift b/submodules/ChatListUI/Tests/XGramCryptoQuoteTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b6bb273123c779997cfc78d895fbd814cf4eb253
+index 0000000000000000000000000000000000000000..941318fcc1a7f9fe9f88cb74d0172ea94c24b2b7
 --- /dev/null
 +++ b/submodules/ChatListUI/Tests/XGramCryptoQuoteTests.swift
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,99 @@
 +import Foundation
 +import UIKit
 +import XCTest
 +@testable import ChatListUI
 +
 +final class XGramCryptoQuoteTests: XCTestCase {
++    func testCacheExpiresAcrossSleepClockChangesAndCancelledRequests() throws {
++        var now: TimeInterval = 100
++        var cache = XGramCryptoQuoteCache(now: { now })
++        let payload = Data(#"{"data":{"base":"BTC","currency":"USD","amount":"2.75"}}"#.utf8)
++        let quote = try XCTUnwrap(XGramCryptoQuote(coin: .btc, responseData: payload))
++        cache.started(.btc)
++        cache[.btc] = quote
++        XCTAssertEqual(cache.delay(for: .btc), 60)
++        XCTAssertEqual(cache.delay(for: .xmr), 0)
++        now += 60
++        XCTAssertEqual(cache.delay(for: .btc), 0)
++        XCTAssertEqual(cache[.btc], quote)
++        cache.started(.btc)
++        cache.interrupted(.btc)
++        XCTAssertGreaterThan(cache.delay(for: .btc), 0)
++        now += 3
++        XCTAssertEqual(cache.delay(for: .btc), 0)
++        now += 3600
++        XCTAssertNil(cache[.btc])
++        cache.started(.btc)
++        XCTAssertNil(cache[.btc])
++        cache[.btc] = quote
++        now -= 10
++        XCTAssertNil(cache[.btc])
++        XCTAssertEqual(cache.delay(for: .btc), 0)
++        cache[.btc] = quote
++        cache[.btc] = nil
++        XCTAssertNil(cache[.btc])
++    }
++
++    func testInvalidMixedResponsesAndTinyPositiveAmounts() throws {
++        let mixed = Data(#"{"data":{"base":"BTC","currency":"USD","amount":"1"},"errors":[{"id":"invalid"}]}"#.utf8)
++        XCTAssertNil(XGramCryptoQuote(coin: .btc, responseData: mixed))
++        let valid = Data(#"{"data":{"base":"BTC","currency":"USD","amount":"0.000001"}}"#.utf8)
++        XCTAssertNil(XGramCryptoQuote(coin: .btc, responseData: valid + Data(repeating: 32, count: 65536)))
++        let tiny = try XCTUnwrap(XGramCryptoQuote(coin: .btc, responseData: valid))
++        XCTAssertTrue(tiny.formattedAmount.contains { $0.wholeNumberValue == 1 })
++    }
++
 +    func testCoinbaseSpotAcceptsPositiveDecimalForTheRequestedCoin() {
 +        let payload = Data(#"{"data":{"base":"TON","currency":"USD","amount":"2.153"}}"#.utf8)
 +
@@ -17306,6 +17467,7 @@ index 0000000000000000000000000000000000000000..b6bb273123c779997cfc78d895fbd814
 +                let button = try XCTUnwrap(view.subviews.first as? UIButton)
 +                let label = try XCTUnwrap(button.subviews.compactMap { $0 as? UILabel }.first(where: { $0.text == title }))
 +                XCTAssertTrue(label.adjustsFontSizeToFitWidth)
++                XCTAssertLessThanOrEqual(label.intrinsicContentSize.width * label.minimumScaleFactor, label.bounds.width + 0.5)
 +                XCTAssertEqual(button.accessibilityLabel, accessibilityLabel)
 +                XCTAssertLessThanOrEqual(size.width, width)
 +                XCTAssertLessThan(size.width, 240.0)
