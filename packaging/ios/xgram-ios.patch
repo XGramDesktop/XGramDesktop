@@ -10784,10 +10784,10 @@ index 0000000000000000000000000000000000000000..4c918870d63103a63fd95ccc347ad5d7
 +            subprocess.run([str(binary)], check=True, timeout=60)
 diff --git a/build-system/xgram/test_lab_a08.py b/build-system/xgram/test_lab_a08.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..db3b742e90fc9e40c67a51e7acfa32bc8a2aaa10
+index 0000000000000000000000000000000000000000..14108b42952fbebed352bf37c99ffcec476a196a
 --- /dev/null
 +++ b/build-system/xgram/test_lab_a08.py
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,117 @@
 +from pathlib import Path
 +import unittest
 +import shutil
@@ -10823,6 +10823,45 @@ index 0000000000000000000000000000000000000000..db3b742e90fc9e40c67a51e7acfa32bc
 +        self.assertIn("avatar.set(nil)", src)
 +        self.assertIn("deinit { avatar.dispose() }", src)
 +        self.assertNotIn("images.add(", src)
++
++    def test_loading_channel_posts_uses_the_right_end_of_each_history(self):
++        src = (ROOT / "submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift").read_text(encoding="utf-8")
++        self.assertNotIn("messageIds[0]", src)
++        self.assertIn("guard !messageIds.isEmpty", src)
++        self.assertIn("requireFresh ? messageIds : availableMessageIdsForLoad", src)
++        self.assertIn("id.id > boundary", src)
++        self.assertIn("if signals.isEmpty", src)
++        self.assertIn("returnedIds.contains(messageId)", src)
++
++    @unittest.skipUnless(shutil.which("swiftc"), "Requires Swift")
++    def test_per_channel_boundaries(self):
++        src = (ROOT / "submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift").read_text(encoding="utf-8")
++        body = src[src.index("func availableMessageIdsForLoad("):src.index("func _internal_getMessagesLoadIfNecessary(")]
++        with tempfile.TemporaryDirectory() as work:
++            runner = Path(work) / "main.swift"
++            runner.write_text("""
++struct PeerId: Hashable { let namespace: Int; let id: Int }
++struct MessageId: Equatable { let peerId: PeerId; let namespace: Int; let id: Int32 }
++enum Namespaces { enum Peer { static let CloudChannel = 2 }; enum Message { static let Cloud = 0 } }
++""" + body + """
++let a = PeerId(namespace: 2, id: 1), b = PeerId(namespace: 2, id: 2), user = PeerId(namespace: 0, id: 1)
++func m(_ peer: PeerId, _ id: Int32, _ namespace: Int = 0) -> MessageId {
++    MessageId(peerId: peer, namespace: namespace, id: id)
++}
++var reads: [PeerId: Int] = [:]
++let ids = [m(a, 9), m(a, 10), m(a, 11), m(b, 5), m(user, 3), m(a, 1, 1), m(b, 4)]
++let kept = availableMessageIdsForLoad(ids) { peer -> MessageId? in
++    reads[peer, default: 0] += 1
++    return m(peer, peer == a ? 10 : 4)
++}
++precondition(kept == [m(a, 11), m(b, 5), m(user, 3), m(a, 1, 1)])
++precondition(reads == [a: 1, b: 1])
++precondition(availableMessageIdsForLoad([]) { _ in nil }.isEmpty)
++precondition(availableMessageIdsForLoad(ids) { _ in nil } == ids)
++""", encoding="utf-8")
++            binary = Path(work) / "boundaries"
++            subprocess.run(["swiftc", str(runner), "-o", str(binary)], check=True, timeout=90)
++            subprocess.run([str(binary)], check=True, timeout=15)
 +
 +    def test_batch_is_queued_exactly_once(self):
 +        src = (ROOT / 'submodules/TelegramUI/Sources/Chat/XGramCrossAccount.swift').read_text(encoding="utf-8")
@@ -27608,14 +27647,20 @@ index 949bad168bd5890c21deea9c4ce37c73a2875965..d2448de1a380e7aafb686891d01f6051
              }
              if !visibleRange.contains(index: index) {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift
-index 6d85a25a3dd3186a4bee0eac14006a995f645747..74dbc301e21c60594f4ead71f32b0fa64a192ad3 100644
+index 6d85a25a3dd3186a4bee0eac14006a995f645747..4e527245d2a3c0afe56694ccb00738bdafab6e14 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/LoadMessagesIfNecessary.swift
-@@ -18,11 +18,24 @@ public enum GetMessagesError {
+@@ -18,16 +18,48 @@ public enum GetMessagesError {
      case privateChannel
  }
  
 -func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Postbox, network: Network, accountPeerId: PeerId, strategy: GetMessagesStrategy = .cloud(skipLocal: false)) -> Signal<GetMessagesResult, GetMessagesError> {
+-    let postboxSignal = postbox.transaction { transaction -> ([Message], Set<MessageId>, SimpleDictionary<PeerId, Peer>) in
+-        var ids = messageIds
+-        
+-        if let cachedData = transaction.getPeerCachedData(peerId: messageIds[0].peerId) as? CachedChannelData {
+-            if let minAvailableMessageId = cachedData.minAvailableMessageId {
+-                ids = ids.filter({$0 < minAvailableMessageId})
 +/// A cached channel post alone never grants another login permission to forward it.
 +public func xgramLiveOriginals(account: Account, ids: [MessageId]) -> Signal<[Message], NoError> {
 +    guard !ids.isEmpty, ids.count <= 100, ids.allSatisfy({ $0.peerId.namespace == Namespaces.Peer.CloudChannel && $0.peerId == ids.first?.peerId && $0.namespace == Namespaces.Message.Cloud }) else { return .single([]) }
@@ -27629,21 +27674,45 @@ index 6d85a25a3dd3186a4bee0eac14006a995f645747..74dbc301e21c60594f4ead71f32b0fa6
 +    |> take(1)
 +}
 +
-+func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Postbox, network: Network, accountPeerId: PeerId, strategy: GetMessagesStrategy = .cloud(skipLocal: false), requireFresh: Bool = false) -> Signal<GetMessagesResult, GetMessagesError> {
-     let postboxSignal = postbox.transaction { transaction -> ([Message], Set<MessageId>, SimpleDictionary<PeerId, Peer>) in
-         var ids = messageIds
-         
--        if let cachedData = transaction.getPeerCachedData(peerId: messageIds[0].peerId) as? CachedChannelData {
-+        if !requireFresh, let cachedData = transaction.getPeerCachedData(peerId: messageIds[0].peerId) as? CachedChannelData {
-             if let minAvailableMessageId = cachedData.minAvailableMessageId {
-                 ids = ids.filter({$0 < minAvailableMessageId})
++// Postbox removes the inclusive range 1...minAvailableMessageId. A batch can
++// include other channels and local namespaces, which have independent histories.
++func availableMessageIdsForLoad(_ ids: [MessageId], unavailableThrough: (PeerId) -> MessageId?) -> [MessageId] {
++    var boundaries: [PeerId: Int32] = [:]
++    return ids.filter { id in
++        guard id.peerId.namespace == Namespaces.Peer.CloudChannel,
++              id.namespace == Namespaces.Message.Cloud, id.id > 0 else { return true }
++        let boundary: Int32
++        if let known = boundaries[id.peerId] {
++            boundary = known
++        } else {
++            if let limit = unavailableThrough(id.peerId), limit.peerId == id.peerId, limit.namespace == id.namespace {
++                boundary = limit.id
++            } else {
++                boundary = 0
              }
-@@ -94,16 +107,19 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
++            boundaries[id.peerId] = boundary
+         }
+-        
++        return id.id > boundary
++    }
++}
++
++func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Postbox, network: Network, accountPeerId: PeerId, strategy: GetMessagesStrategy = .cloud(skipLocal: false), requireFresh: Bool = false) -> Signal<GetMessagesResult, GetMessagesError> {
++    guard !messageIds.isEmpty else { return .single(.result([])) }
++    let postboxSignal = postbox.transaction { transaction -> ([Message], Set<MessageId>, SimpleDictionary<PeerId, Peer>) in
++        let ids = requireFresh ? messageIds : availableMessageIdsForLoad(messageIds) { peerId in
++            (transaction.getPeerCachedData(peerId: peerId) as? CachedChannelData)?.minAvailableMessageId
++        }
++
+         var messages:[Message] = []
+         var missingMessageIds:Set<MessageId> = Set()
+         var supportPeers: SimpleDictionary<PeerId, Peer> = SimpleDictionary()
+@@ -94,16 +126,19 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
                  }
              }
              
 -            return .single(.progress) 
-+            if requireFresh && signals.isEmpty { return .single(.result([])) }
++            if signals.isEmpty { return .single(.result(requireFresh ? [] : existMessages)) }
 +            return .single(.progress)
              |> castError(GetMessagesError.self)
              |> then(combineLatest(signals) |> mapToSignal { results -> Signal<GetMessagesResult, GetMessagesError> in
@@ -27659,7 +27728,7 @@ index 6d85a25a3dd3186a4bee0eac14006a995f645747..74dbc301e21c60594f4ead71f32b0fa6
                                      storeMessages.append(message)
                                  }
                              }
-@@ -114,7 +130,7 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
+@@ -114,7 +149,7 @@ func _internal_getMessagesLoadIfNecessary(_ messageIds: [MessageId], postbox: Po
                          updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
                      }
                      var loadedMessages:[Message] = []
