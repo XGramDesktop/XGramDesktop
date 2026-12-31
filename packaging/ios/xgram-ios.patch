@@ -6966,10 +6966,10 @@ index 0000000000000000000000000000000000000000..c845643e80de2f0696d1afc1d98924e7
 +}
 diff --git a/build-system/xgram/ArchivePolicyChecks.swift b/build-system/xgram/ArchivePolicyChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..91e4476b6ffa69a0d7f7c948a5e50c3b3eeb7757
+index 0000000000000000000000000000000000000000..d6f75634eb2a0f580e4e6068670e9e8568680398
 --- /dev/null
 +++ b/build-system/xgram/ArchivePolicyChecks.swift
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,120 @@
 +import CryptoKit
 +import Foundation
 +
@@ -7050,6 +7050,20 @@ index 0000000000000000000000000000000000000000..91e4476b6ffa69a0d7f7c948a5e50c3b
 +        precondition(pages.current == rows[1])
 +        pages.retain(available: [])
 +        precondition(pages.current == nil)
++        var partial = XGramArchivePages(ids: rows, selected: rows[2])
++        partial.retain(available: [rows[0], rows[3]], partial: true)
++        precondition(partial.ids == rows && partial.current == rows[2])
++        partial.retain(available: Set(rows))
++        precondition(partial.current == rows[2] && partial.index == 2)
++        let pendingRemoval = partial.beginRemoval()
++        precondition(pendingRemoval == rows[2])
++        partial.retain(available: [rows[0], rows[3]], partial: true)
++        precondition(partial.ids == rows && partial.current == rows[2])
++        partial.confirmRemoval(id: rows[2])
++        partial.retain(available: [rows[0], rows[3]], partial: true)
++        precondition(partial.ids == [rows[0], rows[1], rows[3]] && partial.current == rows[3])
++        partial.retain(available: [rows[0], rows[3]])
++        precondition(partial.ids == [rows[0], rows[3]] && partial.current == rows[3])
 +        precondition(XGramArchiveChatKind.all.includes(nil))
 +        precondition(!XGramArchiveChatKind.groups.includes(nil))
 +        precondition(!XGramArchiveChatKind.groups.includes(.channels))
@@ -9632,6 +9646,43 @@ index 0000000000000000000000000000000000000000..dcc4fc1891b338c03bd432999be971fe
 +                "build-system/xgram/ArchiveMediaChecks.swift", "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=60)
+diff --git a/build-system/xgram/test_archive_partial_pages.py b/build-system/xgram/test_archive_partial_pages.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1b731b1206ebb15526a918a2d1b1698ece795703
+--- /dev/null
++++ b/build-system/xgram/test_archive_partial_pages.py
+@@ -0,0 +1,31 @@
++"""Guards for partially readable archives. Model cases in ArchivePolicyChecks.swift."""
++from pathlib import Path
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2] / "submodules"
++SETTINGS = ROOT / "SettingsUI/Sources"
++PAGES = (SETTINGS / "XGramArchivePages.swift").read_text(encoding="utf-8")
++PAGER = (SETTINGS / "XGramArchivePager.swift").read_text(encoding="utf-8")
++CORE = (ROOT / "TelegramCore/Sources/Settings/XGramMessageArchive.swift").read_text(encoding="utf-8")
++
++
++class PartialArchivePages(unittest.TestCase):
++    def test_write_warning_does_not_hide_incomplete_read_status(self):
++        reader = CORE.split("private func xgramReadArchiveView", 1)[1].split("private func removeXGramArchivePart", 1)[0]
++        self.assertIn("let incomplete = issue != nil", reader)
++        self.assertLess(reader.index("let incomplete"), reader.index("view.values[xgramArchiveWriteIssueKey]"))
++        self.assertIn("hasUnreadableEntries: incomplete", reader)
++        self.assertIn("hasUnreadableEntries: archive.hasUnreadableEntries", CORE)
++
++    def test_temporary_absence_preserves_original_uuid_but_does_not_offer_delete(self):
++        self.assertIn("partial: archive.hasUnreadableEntries", PAGER)
++        retain = PAGES.split("mutating func retain(", 1)[1]
++        self.assertIn("if partial", retain)
++        self.assertIn("guard let removing", retain)
++        self.assertIn("self.removalCommitted", retain)
++        self.assertIn("self.pages.confirmRemoval(id: id)", PAGER)
++        self.assertIn("self.ids.removeAll { $0 == removing }", retain)
++        self.assertIn("self.navigationItem.rightBarButtonItem = nil", PAGER.split("private func updateTitle()", 1)[1].split("func collectionView", 1)[0])
++        self.assertIn("cell.configureUnavailable(", PAGER)
++        self.assertIn("let removed = self.pages.ids.count != previousCount", PAGER)
 diff --git a/build-system/xgram/test_archive_regressions.py b/build-system/xgram/test_archive_regressions.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..e66208035889e904c77aa604e4e74837cefa4827
@@ -23529,10 +23580,10 @@ index 0000000000000000000000000000000000000000..bc848234024380d1701fb2b017962cfc
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramArchivePager.swift b/submodules/SettingsUI/Sources/XGramArchivePager.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..45fc6b4481977540b6717a79d57334f578a95e1b
+index 0000000000000000000000000000000000000000..7de0ce91dd0a5f58a37b6b4efc34080e45801d03
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramArchivePager.swift
-@@ -0,0 +1,434 @@
+@@ -0,0 +1,470 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -23582,6 +23633,18 @@ index 0000000000000000000000000000000000000000..45fc6b4481977540b6717a79d57334f5
 +    private func reset() {
 +        for view in self.stack.arrangedSubviews { view.removeFromSuperview() }
 +        self.scroll.setContentOffset(.zero, animated: false)
++    }
++
++    func configureUnavailable(presentation: PresentationData, retry: @escaping () -> Void) {
++        self.reset()
++        let button = UIButton(type: .system)
++        button.titleLabel?.numberOfLines = 0
++        button.titleLabel?.textAlignment = .center
++        button.tintColor = presentation.theme.list.itemAccentColor
++        button.setTitle(xgramArchiveUsesRussian(presentation.strings) ? "Запись недоступна. Повторить" : "Entry unavailable. Retry", for: .normal)
++        button.addAction(UIAction { _ in retry() }, for: .touchUpInside)
++        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
++        self.stack.addArrangedSubview(button)
 +    }
 +
 +    func configure(context: AccountContext, message: XGramArchivedMessage, presentation: PresentationData, show: @escaping () -> Void) {
@@ -23792,6 +23855,7 @@ index 0000000000000000000000000000000000000000..45fc6b4481977540b6717a79d57334f5
 +            self.collection.isHidden = true
 +            self.collection.isScrollEnabled = false
 +            self.didApplyData = false
++            self.navigationItem.title = nil
 +            self.navigationItem.rightBarButtonItem = nil
 +            self.messages.removeAll()
 +            self.collection.reloadData()
@@ -23806,18 +23870,23 @@ index 0000000000000000000000000000000000000000..45fc6b4481977540b6717a79d57334f5
 +        if let message = self.initialScope, let source = message.source {
 +            let scope = archive.matchingEntries(peerId: source.index.id.peerId, threadId: source.threadId, kind: message.kind, query: "")
 +            self.pages = XGramArchivePages(ids: scope.map(\.id), selected: message.id)
++            if !archive.hasUnreadableEntries || scope.contains(where: { $0.id == message.id }) {
++                self.initialScope = nil
++            }
++        } else {
++            self.initialScope = nil
 +        }
-+        self.initialScope = nil
 +        let ids = Set(self.pages.ids)
 +        var byId: [UUID: XGramArchivedMessage] = [:]
 +        byId.reserveCapacity(ids.count)
 +        for entry in entries where ids.contains(entry.id) {
 +            byId[entry.id] = entry
 +        }
-+        let removed = byId.count != ids.count
-+        if removed {
-+            self.pages.retain(available: Set(byId.keys))
++        let previousCount = self.pages.ids.count
++        if byId.count != ids.count {
++            self.pages.retain(available: Set(byId.keys), partial: archive.hasUnreadableEntries)
 +        }
++        let removed = self.pages.ids.count != previousCount
 +        guard let current = self.pages.current else {
 +            self.messages.removeAll()
 +            self.collection.reloadData()
@@ -23873,7 +23942,11 @@ index 0000000000000000000000000000000000000000..45fc6b4481977540b6717a79d57334f5
 +    }
 +
 +    private func updateTitle() {
-+        guard let id = self.pages.current, let message = self.messages[id] else { return }
++        guard let id = self.pages.current, let message = self.messages[id] else {
++            self.navigationItem.title = nil
++            self.navigationItem.rightBarButtonItem = nil
++            return
++        }
 +        let title = xgramArchiveEventName(message, russian: xgramArchiveUsesRussian(self.presentation.strings))
 +        self.navigationItem.title = self.pages.ids.count > 1 ? "\(title)  \(self.pages.index + 1)/\(self.pages.ids.count)" : title
 +        self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: self.presentation.strings.Common_Delete, style: .plain, target: self, action: #selector(self.removeEntry))
@@ -23890,6 +23963,11 @@ index 0000000000000000000000000000000000000000..45fc6b4481977540b6717a79d57334f5
 +        if let message = self.messages[id] {
 +            cell.configure(context: self.context, message: message, presentation: self.presentation, show: { [weak self] in
 +                self?.showInChat(id)
++            })
++        } else if self.didApplyData {
++            cell.configureUnavailable(presentation: self.presentation, retry: { [weak self] in
++                guard let self, self.pages.current == id, !self.pages.isSwiping else { return }
++                self.observeArchive()
 +            })
 +        }
 +        return cell
@@ -23926,7 +24004,16 @@ index 0000000000000000000000000000000000000000..45fc6b4481977540b6717a79d57334f5
 +              let id = self.pages.beginRemoval() else { return }
 +        self.navigationItem.rightBarButtonItem?.isEnabled = false
 +        self.lookup.set(nil)
-+        xgramConfirmArchiveRemoval(context: self.context, owner: self, ids: [id], scope: message.chatTitle, closeDetail: false, cancelled: { [weak self] in
++        xgramConfirmArchiveRemoval(context: self.context, owner: self, ids: [id], scope: message.chatTitle, closeDetail: false, committed: { [weak self] in
++            // A partial snapshot can arrive before the write completion.
++            guard let self, self.pages.confirmRemoval(id: id), self.viewIfLoaded?.window != nil else { return }
++            if self.pages.ids.count == 1 {
++                self.updates.set(nil)
++                self.dismiss()
++            } else if self.messages[id] == nil && !self.pages.isSwiping {
++                self.observeArchive()
++            }
++        }, cancelled: { [weak self] in
 +            guard let self else { return }
 +            self.pages.finishRemoval(id: id)
 +            self.navigationItem.rightBarButtonItem?.isEnabled = self.pages.canRemove
@@ -23969,10 +24056,10 @@ index 0000000000000000000000000000000000000000..45fc6b4481977540b6717a79d57334f5
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramArchivePages.swift b/submodules/SettingsUI/Sources/XGramArchivePages.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c4c3505913cbcacc58e931d28332a7f2aa20e46c
+index 0000000000000000000000000000000000000000..4a04ed594336a92e43c44ff33b2e56c79bd0b9f7
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramArchivePages.swift
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,69 @@
 +import Foundation
 +
 +/// Keep a swipe anchored to the opened results while the live archive changes.
@@ -23981,6 +24068,7 @@ index 0000000000000000000000000000000000000000..c4c3505913cbcacc58e931d28332a7f2
 +    private(set) var index: Int
 +    private(set) var isSwiping = false
 +    private var removing: UUID?
++    private var removalCommitted = false
 +    var current: UUID? { self.ids.isEmpty ? nil : self.ids[self.index] }
 +    var canRemove: Bool { !self.isSwiping && self.removing == nil && self.current != nil }
 +
@@ -24008,12 +24096,31 @@ index 0000000000000000000000000000000000000000..c4c3505913cbcacc58e931d28332a7f2
 +        return id
 +    }
 +
-+    mutating func finishRemoval(id: UUID) {
-+        if self.removing == id { self.removing = nil }
++    @discardableResult
++    mutating func confirmRemoval(id: UUID) -> Bool {
++        guard self.removing == id else { return false }
++        self.removalCommitted = true
++        return true
 +    }
 +
-+    mutating func retain(available: Set<UUID>) {
++    mutating func finishRemoval(id: UUID) {
++        if self.removing == id {
++            self.removing = nil
++            self.removalCommitted = false
++        }
++    }
++
++    mutating func retain(available: Set<UUID>, partial: Bool = false) {
 +        guard let current = self.current else { return }
++        if partial {
++            // A temporarily unreadable neighbour stays in the swipe order.
++            // Only retire a missing id that the user was already removing.
++            guard let removing = self.removing, self.removalCommitted, !available.contains(removing) else { return }
++            self.finishRemoval(id: removing)
++            self.ids.removeAll { $0 == removing }
++            self.index = self.ids.firstIndex(of: current) ?? max(0, min(self.index, self.ids.count - 1))
++            return
++        }
 +        if let removing = self.removing, !available.contains(removing) {
 +            self.finishRemoval(id: removing)
 +        }
@@ -24932,10 +25039,10 @@ index 0000000000000000000000000000000000000000..c16b229ac4c6af87e961e2b8ffef9d1e
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..973316787d7763e99866a67a2080279af30672f9
+index 0000000000000000000000000000000000000000..30a17ff34e6ecfb150ea5c7543690e6a929a0b07
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
-@@ -0,0 +1,484 @@
+@@ -0,0 +1,485 @@
 +import AccountContext
 +import AlertComponent
 +import AlertUI
@@ -25034,7 +25141,7 @@ index 0000000000000000000000000000000000000000..973316787d7763e99866a67a2080279a
 +}
 +
 +/// Confirms deletion of local copies only, from either a chat or the archive browser.
-+public func xgramConfirmArchiveRemoval(context: AccountContext, owner: ViewController, ids: Set<UUID>, scope: String, closeDetail: Bool, cancelled: (() -> Void)? = nil) {
++public func xgramConfirmArchiveRemoval(context: AccountContext, owner: ViewController, ids: Set<UUID>, scope: String, closeDetail: Bool, committed: (() -> Void)? = nil, cancelled: (() -> Void)? = nil) {
 +    guard !ids.isEmpty, owner.window != nil else { cancelled?(); return }
 +    let strings = context.sharedContext.currentPresentationData.with { $0.strings }
 +    let ru = xgramArchiveUsesRussian(strings)
@@ -25050,6 +25157,7 @@ index 0000000000000000000000000000000000000000..973316787d7763e99866a67a2080279a
 +            let _ = (context.account.removeXGramArchivedMessages(ids: ids)
 +            |> deliverOnMainQueue).startStandalone(next: { [weak owner] success in
 +                if success {
++                    committed?()
 +                    if closeDetail { owner?.dismiss() }
 +                } else {
 +                    cancelled?()
@@ -28795,10 +28903,10 @@ index 0000000000000000000000000000000000000000..bca4db9113d78fa168cfc820b7100af7
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e4985c993e567ecbe80ab97c576aca9cdc23e734
+index 0000000000000000000000000000000000000000..df5d6051e547b5fa578777042acf5aa03026c7d0
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
-@@ -0,0 +1,1195 @@
+@@ -0,0 +1,1200 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -28927,11 +29035,15 @@ index 0000000000000000000000000000000000000000..e4985c993e567ecbe80ab97c576aca9c
 +    public let settings: XGramMessageArchiveSettings
 +    public let entries: [XGramArchivedMessage]?
 +    public let issue: XGramArchiveIssue?
++    // A write warning and a partial read can coexist. Only the latter makes
++    // absence from this snapshot insufficient evidence of deletion.
++    public let hasUnreadableEntries: Bool
 +
-+    init(settings: XGramMessageArchiveSettings, entries: [XGramArchivedMessage]?, issue: XGramArchiveIssue? = nil) {
++    init(settings: XGramMessageArchiveSettings, entries: [XGramArchivedMessage]?, issue: XGramArchiveIssue? = nil, hasUnreadableEntries: Bool = false) {
 +        self.settings = settings
 +        self.entries = entries
 +        self.issue = issue
++        self.hasUnreadableEntries = hasUnreadableEntries
 +    }
 +
 +    public func deletedMessages(peerId: EnginePeer.Id, threadId: Int64?, focusedId: EngineMessage.Id? = nil) -> [XGramArchivedMessage] {
@@ -29704,6 +29816,7 @@ index 0000000000000000000000000000000000000000..e4985c993e567ecbe80ab97c576aca9c
 +    if issue == nil && unreadable > 0 {
 +        issue = .unsupportedEntries(unreadable)
 +    }
++    let incomplete = issue != nil
 +    if let record = view.values[xgramArchiveWriteIssueKey],
 +       let code = Int32(String(decoding: record.data, as: UTF8.self)) {
 +        if code == 0 {
@@ -29712,7 +29825,7 @@ index 0000000000000000000000000000000000000000..e4985c993e567ecbe80ab97c576aca9c
 +            issue = .writeKeychain(code)
 +        }
 +    }
-+    return XGramMessageArchiveView(settings: settings, entries: entries.isEmpty && issue != nil ? nil : entries, issue: issue)
++    return XGramMessageArchiveView(settings: settings, entries: entries.isEmpty && issue != nil ? nil : entries, issue: issue, hasUnreadableEntries: incomplete)
 +}
 +
 +private func removeXGramArchivePart(_ slot: ValueBoxKey, payload: XGramArchivePayload?, mediaPath: String, transaction: Transaction) {
@@ -29906,7 +30019,7 @@ index 0000000000000000000000000000000000000000..e4985c993e567ecbe80ab97c576aca9c
 +                    }
 +                    entries[i].chatKind = kinds[id]
 +                }
-+                return XGramMessageArchiveView(settings: archive.settings, entries: entries, issue: archive.issue)
++                return XGramMessageArchiveView(settings: archive.settings, entries: entries, issue: archive.issue, hasUnreadableEntries: archive.hasUnreadableEntries)
 +            }
 +        }
 +    }
