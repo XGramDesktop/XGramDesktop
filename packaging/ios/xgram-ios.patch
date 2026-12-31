@@ -12128,10 +12128,10 @@ index 0000000000000000000000000000000000000000..9d3080b9691d80c2d8e94223f2fa38c2
 +                self.assertRegex(result.stdout, r"XGRAM_MUSIC_BYTES resident_warm=[1-9]\d+ resident_10=[1-9]\d+ resident_20=[1-9]\d+ peak=[1-9]\d+")
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..c726b55673aeb28981d26cf1b0e744e887633f0c
+index 0000000000000000000000000000000000000000..6441d9a521b234dfc582d89d28ef593846443ab6
 --- /dev/null
 +++ b/build-system/xgram/test_lab_privacy.py
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,424 @@
 +from pathlib import Path
 +import shutil
 +import subprocess
@@ -12346,6 +12346,33 @@ index 0000000000000000000000000000000000000000..c726b55673aeb28981d26cf1b0e744e8
 +        for token in ["applyIncomingReadMaxId", "setNeedsIncomingReadStatePush", "applyInteractiveReadMaxIndex",
 +                      "resetIncomingReadStates", "updateMarkAllMentionsSeen", ".network"]:
 +            self.assertNotIn(token, code)
++
++    def test_read_actions_are_bound_to_the_initial_session_and_selection(self):
++        ui = source(ROOT / "submodules/PresentationDataUtils/Sources/XGramReadAllChoice.swift")
++        self.assertIn("primary === self.primary", ui)
++        self.assertIn("$0.1 === self.owner", ui)
++        self.assertIn("self.isCurrent()", ui)
++        self.assertIn("guard !chosen", ui)
++        self.assertIn("session.perform(action)", ui.split("func choose(")[1].split("let strings")[0])
++        self.assertIn("choose {", ui.split("let local:")[1].split("var actions")[0])
++        confirmed = ui.split("confirmed = true")[1]
++        self.assertLess(confirmed.index("session.perform"), confirmed.index("markForumThreadsAsRead("))
++        self.assertLess(confirmed.index("session.perform"), confirmed.index("togglePeersUnreadMarkInteractively("))
++        for path in [LIST / "ChatListController.swift",
++                     ROOT / "submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenActionFlows.swift"]:
++            check = source(path).split("xgramReadAllChoice(context:")[1].split("completed:")[0]
++            self.assertIn("node.currentState.selectedPeerIds == peerIds", check)
++            self.assertIn("node.currentState.selectedThreadIds == threadIds", check)
++            self.assertIn("node.chatListFilter == filter", check)
++        hub = source(LIST / "XGramAccountHub.swift").split("xgramReadAllChoice(context:")[1].split("completed:")[0]
++        self.assertIn("self.accounts[accountId] === owner", hub)
++        # A previous account can vanish from Unread as its receipts arrive.
++        self.assertIn("self.selection.filter({ $0.accountId == accountId }) == selected", hub)
++
++    def test_local_read_counter_state_is_per_subscription(self):
++        scope = source(LIST / "Node/ChatListNodeLocation.swift").split("public func chatListViewForLocation(")[1].split("private func chatListOriginalViewForLocation")[0]
++        self.assertLess(scope.index("return deferred"), scope.index("var previous:"))
++        self.assertIn("sameWindow ? nil : update.scrollPosition", scope)
 +
 +    def test_confirmed_server_action(self):
 +        ui = source(ROOT / "submodules/PresentationDataUtils/Sources/XGramReadAllChoice.swift")
@@ -13215,10 +13242,10 @@ index 0000000000000000000000000000000000000000..8912e770e87a2e6bc680c833a78aef65
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
 diff --git a/build-system/xgram/test_xgram_journals.py b/build-system/xgram/test_xgram_journals.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d006e4370556ae396f897dcd81293c10fce5fd9b
+index 0000000000000000000000000000000000000000..ef2eee6818f18485fd48f1a4e30912ba805e1b68
 --- /dev/null
 +++ b/build-system/xgram/test_xgram_journals.py
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,65 @@
 +"""Guard the automatic read routes without changing explicit read actions."""
 +from pathlib import Path
 +import unittest
@@ -13263,6 +13290,19 @@ index 0000000000000000000000000000000000000000..d006e4370556ae396f897dcd81293c10
 +        self.assertIn("if case .clear = change", change)
 +        self.assertIn("offset = 0", change)
 +        self.assertIn("window.set(offset)", change)
++
++    def test_forum_marker_uses_the_stored_thread_boundary_and_preserves_the_rendered_one(self):
++        code = (CORE / "Settings/XGramLocalReadCounters.swift").read_text(encoding="utf-8")
++        self.assertIn("threadIncoming = item.threadData?.maxIncomingReadId", code)
++        self.assertIn("self.hasEffect(incoming: threadIncoming ?? incoming", code)
++        self.assertIn("maxIncomingReadId: incoming", code)
++        ui = CORE.parents[1] / "ChatListUI/Sources"
++        self.assertIn("markedUnread: data.isMarkedUnread", (ui / "Node/ChatListNodeLocation.swift").read_text(encoding="utf-8"))
++        self.assertIn("thread.incomingUnreadCount > 0 || thread.isMarkedUnread", (ui / "ChatListSelection.swift").read_text(encoding="utf-8"))
++        self.assertIn("threadData.incomingUnreadCount != 0 || threadData.isMarkedUnread", (ui / "ChatContextMenus.swift").read_text(encoding="utf-8"))
++        engine = (CORE / "TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift").read_text(encoding="utf-8")
++        mark = engine.split("func _internal_markForumThreadAsReadInteractively(")[1].split("func _internal_togglePeerUnreadMarkInteractively(")[0]
++        self.assertIn("data.incomingUnreadCount != 0 || data.isMarkedUnread", mark)
 +
 +    def test_restore_shown_only_for_markers_that_affect_the_current_counts(self):
 +        code = (CORE / "Settings/XGramLocalReadCounters.swift").read_text(encoding="utf-8")
@@ -13963,7 +14003,7 @@ index b6137dadeb18841529ed90f2ab1063e13987eca4..8524e72d1600c57ac7252f4dcdca0ea2
                  }
              }
 diff --git a/submodules/ChatListUI/Sources/ChatContextMenus.swift b/submodules/ChatListUI/Sources/ChatContextMenus.swift
-index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..fe5bd0205527c69ffb6d054d60c7a822a923bd83 100644
+index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..4b73813ec565c95c24e2262472a9a00fedc891a3 100644
 --- a/submodules/ChatListUI/Sources/ChatContextMenus.swift
 +++ b/submodules/ChatListUI/Sources/ChatContextMenus.swift
 @@ -30,11 +30,8 @@ public func archiveContextMenuItems(context: AccountContext, group: EngineChatLi
@@ -14086,8 +14126,20 @@ index 0d32e7476be4e67bc845984ba052c9aa26c04ea5..fe5bd0205527c69ffb6d054d60c7a822
                                      }
                                      f(.default)
                                  })))
+@@ -684,10 +724,7 @@ public func chatForumTopicMenuItems(context: AccountContext, peerId: EnginePeer.
+             }
+         }
+         
+-        var isUnread = false
+-        if threadData.incomingUnreadCount != 0 {
+-            isUnread = true
+-        }
++        let isUnread = threadData.incomingUnreadCount != 0 || threadData.isMarkedUnread
+         
+         if isUnread {
+             items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAsRead, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor) }, action: { _, f in
 diff --git a/submodules/ChatListUI/Sources/ChatListController.swift b/submodules/ChatListUI/Sources/ChatListController.swift
-index 044aa75575c1c99de0ccec2c298fe2c91223b199..beea5c2ae8754f8a1d2fa462440fc91649d2f89d 100644
+index 044aa75575c1c99de0ccec2c298fe2c91223b199..3b1ce872e23c7c03977b26412864d06637cf36e8 100644
 --- a/submodules/ChatListUI/Sources/ChatListController.swift
 +++ b/submodules/ChatListUI/Sources/ChatListController.swift
 @@ -65,6 +65,10 @@ import AlertComponent
@@ -14341,7 +14393,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..beea5c2ae8754f8a1d2fa462440fc916
          if let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View {
              if navigationBarView.storiesUnlocked {
                  self.shouldFixStorySubscriptionOrder = true
-@@ -4942,30 +5019,17 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -4942,30 +5019,25 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
          let peerIds = self.chatListDisplayNode.effectiveContainerNode.currentItemNode.currentState.selectedPeerIds
          let threadIds = self.chatListDisplayNode.effectiveContainerNode.currentItemNode.currentState.selectedThreadIds
          if case .left = action {
@@ -14374,11 +14426,19 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..beea5c2ae8754f8a1d2fa462440fc916
 -                self?.donePressed()
 -                completion?()
 -            })
-+            xgramReadAllChoice(context: self.context, scope: scope, completed: { [weak self] in self?.donePressed() })
++            let node = self.chatListDisplayNode.effectiveContainerNode.currentItemNode
++            let filter = node.chatListFilter
++            let editing = node.currentState.editing
++            xgramReadAllChoice(context: self.context, scope: scope, isCurrent: { [weak self, weak node] in
++                guard let self, let node, self.viewIfLoaded?.window != nil,
++                      self.chatListDisplayNode.effectiveContainerNode.currentItemNode === node else { return false }
++                return node.chatListFilter == filter && node.currentState.editing == editing
++                    && node.currentState.selectedPeerIds == peerIds && node.currentState.selectedThreadIds == threadIds
++            }, completed: { [weak self] in self?.donePressed() })
          } else if case .right = action {
              if !threadIds.isEmpty, case let .forum(peerId) = self.chatListDisplayNode.effectiveContainerNode.location {
                  let alertScreen = AlertScreen(
-@@ -5058,8 +5122,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5058,8 +5130,14 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      var havePrivateChats = false
                      var haveNonPrivateChats = false
@@ -14393,7 +14453,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..beea5c2ae8754f8a1d2fa462440fc916
                              switch peer {
                              case .user, .secretChat:
                                  havePrivateChats = true
-@@ -5217,11 +5287,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5217,11 +5295,18 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                          actions.append(AlertScreen.Action(title: self.presentationData.strings.Common_Cancel))
                      }
                      
@@ -14414,7 +14474,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..beea5c2ae8754f8a1d2fa462440fc916
                          actions: actions
                      )
                      self.present(alertScreen, in: .window(.root))
-@@ -5589,15 +5666,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
+@@ -5589,15 +5674,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController,
                      
                      if canStop {
                          actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.DialogList_DeleteBotConversationConfirmation, type: .destructive, action: {
@@ -14431,7 +14491,7 @@ index 044aa75575c1c99de0ccec2c298fe2c91223b199..beea5c2ae8754f8a1d2fa462440fc916
                          }))
                      }
                      
-@@ -7250,14 +7319,17 @@ private final class ChatListLocationContext {
+@@ -7250,14 +7327,17 @@ private final class ChatListLocationContext {
          let peerStatus: Signal<NetworkStatusTitle.Status?, NoError>
          switch self.location {
          case .chatList(.root):
@@ -14605,6 +14665,19 @@ index 4fb16d5ac4770da3e838a7f633da6e00e9633da8..28b45ce1b01f9ae7979846f1dd082582
                                  return context.engine.peers.searchAdPeers(query: query)
                                  |> map { adPeers in
                                      return (result.0, result.1, adPeers, false)
+diff --git a/submodules/ChatListUI/Sources/ChatListSelection.swift b/submodules/ChatListUI/Sources/ChatListSelection.swift
+index 9d57188ea2e2021536335d3e33d638c7098803ce..7a591ffb27cf567c46f6727bf75b285a33b5d607 100644
+--- a/submodules/ChatListUI/Sources/ChatListSelection.swift
++++ b/submodules/ChatListUI/Sources/ChatListSelection.swift
+@@ -81,7 +81,7 @@ public func forumSelectionOptions(context: AccountContext, peerId: EnginePeer.Id
+             guard let thread = thread else {
+                 continue
+             }
+-            if thread.incomingUnreadCount > 0 {
++            if thread.incomingUnreadCount > 0 || thread.isMarkedUnread {
+                 hasUnread = true
+                 break
+             }
 diff --git a/submodules/ChatListUI/Sources/ChatListShimmerNode.swift b/submodules/ChatListUI/Sources/ChatListShimmerNode.swift
 index 5f8dc87126a9dd905f0f63dd4325875fa573800c..87ca246d31e77ac3b6da5096fee68420ac655fe2 100644
 --- a/submodules/ChatListUI/Sources/ChatListShimmerNode.swift
@@ -14812,7 +14885,7 @@ index ab60a3b2be1443a836aa864ec0ac8539e939a530..d1aa73189ad0662dea40cb76cc139003
          self.updatedFilterDisposable.dispose()
          self.pollFilterUpdatesDisposable?.dispose()
 diff --git a/submodules/ChatListUI/Sources/Node/ChatListNodeLocation.swift b/submodules/ChatListUI/Sources/Node/ChatListNodeLocation.swift
-index d2f664c436e43a28346c1a23363e8ff945e4cf02..bff18e1a8a600ca94232bf2d1157c5df98027319 100644
+index d2f664c436e43a28346c1a23363e8ff945e4cf02..eb05e4f8a2a9ae54eb5737fd6211b4be5ba51c25 100644
 --- a/submodules/ChatListUI/Sources/Node/ChatListNodeLocation.swift
 +++ b/submodules/ChatListUI/Sources/Node/ChatListNodeLocation.swift
 @@ -5,6 +5,7 @@ import SwiftSignalKit
@@ -14823,18 +14896,21 @@ index d2f664c436e43a28346c1a23363e8ff945e4cf02..bff18e1a8a600ca94232bf2d1157c5df
  
  public enum ChatListNodeLocation: Equatable {
      case initial(count: Int, filter: ChatListFilter?)
-@@ -223,6 +224,18 @@ func chatListUnreadOnlyFilterPredicate(base: ChatListFilterPredicate?) -> ChatLi
+@@ -223,6 +224,21 @@ func chatListUnreadOnlyFilterPredicate(base: ChatListFilterPredicate?) -> ChatLi
  }
  
  public func chatListViewForLocation(chatListLocation: ChatListControllerLocation, location: ChatListNodeLocation, account: Account, shouldLoadCanMessagePeer: Bool, unreadOnly: Bool = false, navigationCount: Int = 80) -> Signal<ChatListNodeViewUpdate, NoError> {
-+    let updates = chatListOriginalViewForLocation(chatListLocation: chatListLocation, location: location, account: account, shouldLoadCanMessagePeer: shouldLoadCanMessagePeer, unreadOnly: unreadOnly, navigationCount: navigationCount)
-+    var previous: EngineChatList?
-+    return combineLatest(updates, account.xgramLocalReadCounters)
-+    |> map { update, markers -> ChatListNodeViewUpdate in
-+        let sameWindow = previous === update.list
-+        previous = update.list
-+        let list = markers.applying(to: update.list)
-+        return ChatListNodeViewUpdate(list: list, type: sameWindow ? .Generic : update.type, scrollPosition: sameWindow ? nil : update.scrollPosition)
++    // The initial position belongs to each subscriber, including a resubscription.
++    return deferred {
++        let updates = chatListOriginalViewForLocation(chatListLocation: chatListLocation, location: location, account: account, shouldLoadCanMessagePeer: shouldLoadCanMessagePeer, unreadOnly: unreadOnly, navigationCount: navigationCount)
++        var previous: EngineChatList?
++        return combineLatest(updates, account.xgramLocalReadCounters)
++        |> map { update, markers -> ChatListNodeViewUpdate in
++            let sameWindow = previous === update.list
++            previous = update.list
++            let list = markers.applying(to: update.list)
++            return ChatListNodeViewUpdate(list: list, type: sameWindow ? .Generic : update.type, scrollPosition: sameWindow ? nil : update.scrollPosition)
++        }
 +    }
 +}
 +
@@ -14842,7 +14918,16 @@ index d2f664c436e43a28346c1a23363e8ff945e4cf02..bff18e1a8a600ca94232bf2d1157c5df
      let accountPeerId = account.peerId
  
      switch chatListLocation {
-@@ -511,6 +524,12 @@ public func chatListViewForLocation(chatListLocation: ChatListControllerLocation
+@@ -360,7 +376,7 @@ public func chatListViewForLocation(chatListLocation: ChatListControllerLocation
+                     topicMaxIncomingReadId = max(topicMaxIncomingReadId, maxReadId)
+                 }
+                 
+-                let readCounters = EnginePeerReadCounters(state: CombinedPeerReadState(states: [(Namespaces.Message.Cloud, .idBased(maxIncomingReadId: topicMaxIncomingReadId, maxOutgoingReadId: data.maxOutgoingReadId, maxKnownId: 1, count: data.incomingUnreadCount, markedUnread: false))]), isMuted: false)
++                let readCounters = EnginePeerReadCounters(state: CombinedPeerReadState(states: [(Namespaces.Message.Cloud, .idBased(maxIncomingReadId: topicMaxIncomingReadId, maxOutgoingReadId: data.maxOutgoingReadId, maxKnownId: 1, count: data.incomingUnreadCount, markedUnread: data.isMarkedUnread))]), isMuted: false)
+                 
+                 var draft: EngineChatList.Draft?
+                 if let embeddedState = item.embeddedInterfaceState, let _ = embeddedState.overrideChatTimestamp {
+@@ -511,6 +527,12 @@ public func chatListViewForLocation(chatListLocation: ChatListControllerLocation
  /// Marks every chat of `groupId` (and of the groups the folder also includes) read, within `filter` when given: the
  /// selection toolbar's Read All and a folder's Read All, on both chat list screens.
  public func chatListMarkAllChatsRead(context: AccountContext, groupId: EngineChatList.Group, filter: ChatListFilter?) -> Signal<Never, NoError> {
@@ -14855,7 +14940,7 @@ index d2f664c436e43a28346c1a23363e8ff945e4cf02..bff18e1a8a600ca94232bf2d1157c5df
      let filterPredicate: ChatListFilterPredicate?
      if let filter, case let .filter(_, _, _, data) = filter {
          filterPredicate = chatListFilterPredicate(filter: data, accountPeerId: context.account.peerId)
-@@ -524,7 +543,7 @@ public func chatListMarkAllChatsRead(context: AccountContext, groupId: EngineCha
+@@ -524,7 +546,7 @@ public func chatListMarkAllChatsRead(context: AccountContext, groupId: EngineCha
              markItems.append((EngineChatList.Group(additionalGroupId), filterPredicate))
          }
      }
@@ -14894,10 +14979,10 @@ index 5c7f1190b2dabfd3981a25c262510f1645f46448..44ed0da34b8e147cb72acd669f5a95f6
      public let theme: PresentationTheme
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..f5a256132837845c28dbf7e2918fa5e08828fdf9
+index 0000000000000000000000000000000000000000..d90eff020a3989ce16b3a4c33e9b8563e8a44c32
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1453 @@
+@@ -0,0 +1,1460 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -16268,7 +16353,14 @@ index 0000000000000000000000000000000000000000..f5a256132837845c28dbf7e2918fa5e0
 +            guard let owner = self.accounts[accountId] else { continue }
 +            let current = peers.filter { self.selection.contains(XGramAccountHubChatKey(accountId: accountId, peerId: $0)) }
 +            guard !current.isEmpty else { continue }
-+            xgramReadAllChoice(context: owner, scope: .chats(current), completed: { [weak self] in
++            // A completed group may drop out of Unread while the next
++            // account's confirmation is already on screen.
++            let selected = self.selection.filter { $0.accountId == accountId }
++            xgramReadAllChoice(context: owner, scope: .chats(current), isCurrent: { [weak self, weak owner] in
++                guard let self, let owner, self.isSelecting, self.selectionVersion == version,
++                      self.viewIfLoaded?.window != nil, self.accounts[accountId] === owner else { return false }
++                return self.selection.filter({ $0.accountId == accountId }) == selected
++            }, completed: { [weak self] in
 +                self?.xgramReadHubGroups(groups, version: version, from: i + 1)
 +            })
 +            return
@@ -20029,10 +20121,10 @@ index 63a79a17c7b0bc5fdf52a86d68fc8f77ee5c0e1e..335c90fce044a68eeeb4efa0515c85f3
      func contains(_ key: Key) -> Bool {
 diff --git a/submodules/PresentationDataUtils/Sources/XGramReadAllChoice.swift b/submodules/PresentationDataUtils/Sources/XGramReadAllChoice.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..7d2ce2db6f9349513d70b54dce3dc9a31a56a157
+index 0000000000000000000000000000000000000000..b3aa8e8d579ff6cb1e78ffb0275fb776dc7397a7
 --- /dev/null
 +++ b/submodules/PresentationDataUtils/Sources/XGramReadAllChoice.swift
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,110 @@
 +import AccountContext
 +import AlertUI
 +import Display
@@ -20040,43 +20132,83 @@ index 0000000000000000000000000000000000000000..7d2ce2db6f9349513d70b54dce3dc9a3
 +import TelegramCore
 +import TelegramPresentationData
 +
-+/// Resolve the same list or selection for both actions. A server read always
-+/// takes a second explicit choice, including from account preview and archive.
-+public func xgramReadAllChoice(context: AccountContext, scope: XGramReadScope, completed: @escaping () -> Void = {}) {
-+    let _ = (context.account.xgramReadSelection(scope)
-+    |> deliverOnMainQueue).startStandalone(next: { selection in
-+        let strings = context.sharedContext.currentPresentationData.with { $0.strings }
-+        let ru = strings.baseLanguageCode.hasPrefix("ru")
-+        let title = "\(selection.name) · \(selection.count)"
-+        if selection.count == 0 {
-+            let notice = ru ? "Нет подходящих облачных чатов." : "No eligible cloud chats."
-+            context.sharedContext.mainWindow?.present(textAlertController(context: context, title: title, text: notice, actions: [
-+                TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: completed)
-+            ]), on: .root)
-+            return
++// Hub and account previews can act on a secondary account. A record id
++// alone is not sufficient after a logout followed by a new login.
++private struct XGramReadSession {
++    let owner: AccountContext
++    let primary: AccountContext
++    let isCurrent: () -> Bool
++
++    func perform(_ action: @escaping () -> Void) {
++        let _ = (self.owner.sharedContext.activeAccountContexts
++        |> take(1)
++        |> deliverOnMainQueue).startStandalone(next: { primary, accounts, _ in
++            guard primary === self.primary, accounts.contains(where: { $0.1 === self.owner }), self.isCurrent() else { return }
++            action()
++        })
++    }
++}
++
++/// A server read always takes a second explicit choice. Keep the original
++/// peer and topic ids even if additional unread chats arrive during the alert.
++public func xgramReadAllChoice(context: AccountContext, scope: XGramReadScope, isCurrent: @escaping () -> Bool = { true }, completed: @escaping () -> Void = {}) {
++    let selection = context.sharedContext.activeAccountContexts
++    |> take(1)
++    |> deliverOnMainQueue
++    |> mapToSignal { primary, accounts, _ -> Signal<(XGramReadSession, XGramReadSelection), NoError> in
++        guard let primary, accounts.contains(where: { $0.1 === context }), isCurrent() else { return .complete() }
++        let session = XGramReadSession(owner: context, primary: primary, isCurrent: isCurrent)
++        return context.account.xgramReadSelection(scope) |> map { (session, $0) }
++    }
++    let _ = (selection |> deliverOnMainQueue).startStandalone(next: { session, selection in
++        session.perform {
++            xgramPresentReadChoice(session: session, selection: selection, completed: completed)
 +        }
-+        let local: (Bool) -> Void = { restore in
-+            let _ = (context.account.xgramSetLocalRead(selection, restore: restore)
-+            |> deliverOnMainQueue).startStandalone(completed: completed)
-+        }
-+        var actions = [
-+            TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {}),
-+            TextAlertAction(type: .genericAction, title: ru ? "Прочитать локально" : "Read Locally", action: { local(false) }),
-+            TextAlertAction(type: .genericAction, title: ru ? "Прочитать на сервере…" : "Read on Server…", action: {
-+                xgramConfirmServerRead(context: context, selection: selection, completed: completed)
-+            })
-+        ]
-+        if selection.hasLocalMarks {
-+            actions.append(TextAlertAction(type: .genericAction, title: ru ? "Вернуть счётчики" : "Restore Counters", action: { local(true) }))
-+        }
-+        let notice = ru
-+            ? "Локально сбросятся счётчики в строках чатов на этом устройстве. Общие счётчики и уведомления Telegram сохранятся. Секретные чаты исключены."
-+            : "Local reads clear chat row counters on this device. Telegram totals and notifications stay unchanged. Secret chats are excluded."
-+        context.sharedContext.mainWindow?.present(textAlertController(context: context, title: title, text: notice, actions: actions, actionLayout: .vertical), on: .root)
 +    })
 +}
 +
-+private func xgramConfirmServerRead(context: AccountContext, selection: XGramReadSelection, completed: @escaping () -> Void) {
++private func xgramPresentReadChoice(session: XGramReadSession, selection: XGramReadSelection, completed: @escaping () -> Void) {
++    let context = session.owner
++    var chosen = false
++    func choose(_ action: @escaping () -> Void) {
++        guard !chosen else { return }
++        chosen = true
++        session.perform(action)
++    }
++    let strings = context.sharedContext.currentPresentationData.with { $0.strings }
++    let ru = strings.baseLanguageCode.hasPrefix("ru")
++    let title = "\(selection.name) · \(selection.count)"
++    if selection.count == 0 {
++        let notice = ru ? "Нет подходящих облачных чатов." : "No eligible cloud chats."
++        context.sharedContext.mainWindow?.present(textAlertController(context: context, title: title, text: notice, actions: [
++            TextAlertAction(type: .defaultAction, title: strings.Common_OK, action: { choose(completed) })
++        ]), on: .root)
++        return
++    }
++    let local: (Bool) -> Void = { restore in
++        choose {
++            let _ = (context.account.xgramSetLocalRead(selection, restore: restore)
++            |> deliverOnMainQueue).startStandalone(completed: completed)
++        }
++    }
++    var actions = [
++        TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {}),
++        TextAlertAction(type: .genericAction, title: ru ? "Прочитать локально" : "Read Locally", action: { local(false) }),
++        TextAlertAction(type: .genericAction, title: ru ? "Прочитать на сервере…" : "Read on Server…", action: {
++            choose { xgramConfirmServerRead(session: session, selection: selection, completed: completed) }
++        })
++    ]
++    if selection.hasLocalMarks {
++        actions.append(TextAlertAction(type: .genericAction, title: ru ? "Вернуть счётчики" : "Restore Counters", action: { local(true) }))
++    }
++    let notice = ru
++        ? "Локально сбросятся счётчики в строках чатов на этом устройстве. Общие счётчики и уведомления Telegram сохранятся. Секретные чаты исключены."
++        : "Local reads clear chat row counters on this device. Telegram totals and notifications stay unchanged. Secret chats are excluded."
++    context.sharedContext.mainWindow?.present(textAlertController(context: context, title: title, text: notice, actions: actions, actionLayout: .vertical), on: .root)
++}
++
++private func xgramConfirmServerRead(session: XGramReadSession, selection: XGramReadSelection, completed: @escaping () -> Void) {
++    let context = session.owner
 +    let strings = context.sharedContext.currentPresentationData.with { $0.strings }
 +    let ru = strings.baseLanguageCode.hasPrefix("ru")
 +    let notice = ru
@@ -20087,15 +20219,17 @@ index 0000000000000000000000000000000000000000..7d2ce2db6f9349513d70b54dce3dc9a3
 +    let confirm = TextAlertAction(type: .destructiveAction, title: ru ? "Отправить отметки" : "Send Read Receipts", action: {
 +        guard !confirmed else { return }
 +        confirmed = true
-+        let read: Signal<Never, NoError>
-+        if let peer = selection.topicPeer {
-+            read = context.engine.messages.markForumThreadsAsRead(peerId: peer, threadIds: selection.topics)
-+        } else {
-+            read = context.engine.messages.togglePeersUnreadMarkInteractively(peerIds: selection.peers, setToValue: false)
++        session.perform {
++            let read: Signal<Never, NoError>
++            if let peer = selection.topicPeer {
++                read = context.engine.messages.markForumThreadsAsRead(peerId: peer, threadIds: selection.topics)
++            } else {
++                read = context.engine.messages.togglePeersUnreadMarkInteractively(peerIds: selection.peers, setToValue: false)
++            }
++            let _ = (read
++            |> then(context.account.xgramSetLocalRead(selection, restore: true))
++            |> deliverOnMainQueue).startStandalone(completed: completed)
 +        }
-+        let _ = (read
-+        |> then(context.account.xgramSetLocalRead(selection, restore: true))
-+        |> deliverOnMainQueue).startStandalone(completed: completed)
 +    })
 +    context.sharedContext.mainWindow?.present(textAlertController(context: context, title: title, text: notice, actions: [
 +        TextAlertAction(type: .defaultAction, title: strings.Common_Cancel, action: {}), confirm
@@ -25884,10 +26018,10 @@ index 0000000000000000000000000000000000000000..31373bc69c9407d2865e77139167c6db
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramLocalReadCounters.swift b/submodules/TelegramCore/Sources/Settings/XGramLocalReadCounters.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..4d3c9a49b0da1865c1ed73b733410e8b61b30ebc
+index 0000000000000000000000000000000000000000..526b5d1745e7199c5f141116cca67977b57e9e26
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramLocalReadCounters.swift
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,161 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -25906,12 +26040,12 @@ index 0000000000000000000000000000000000000000..4d3c9a49b0da1865c1ed73b733410e8b
 +            && (self.count > 0 || (self.marked && marked))
 +    }
 +
-+    func display(_ counters: EnginePeerReadCounters) -> EnginePeerReadCounters {
++    func display(_ counters: EnginePeerReadCounters, threadIncoming: Int32? = nil) -> EnginePeerReadCounters {
 +        guard let state = counters._asReadCounters() else { return counters }
 +        let states = state.states.map { namespace, state -> (MessageId.Namespace, PeerReadState) in
 +            guard namespace == Namespaces.Message.Cloud,
 +                  case let .idBased(incoming, outgoing, known, count, marked) = state,
-+                  self.hasEffect(incoming: incoming, count: count, marked: marked) else { return (namespace, state) }
++                  self.hasEffect(incoming: threadIncoming ?? incoming, count: count, marked: marked) else { return (namespace, state) }
 +            return (namespace, .idBased(maxIncomingReadId: incoming, maxOutgoingReadId: outgoing, maxKnownId: known, count: count - self.count, markedUnread: marked && !self.marked))
 +        }
 +        return EnginePeerReadCounters(state: CombinedPeerReadState(states: states), isMuted: counters.isMuted)
@@ -25950,12 +26084,20 @@ index 0000000000000000000000000000000000000000..4d3c9a49b0da1865c1ed73b733410e8b
 +        var changed = false
 +        let items = list.items.map { item -> EngineChatList.Item in
 +            let key: String
++            let threadIncoming: Int32?
 +            switch item.id {
-+            case let .chatList(peer): key = String(peer.toInt64())
-+            case let .forum(thread): key = "\(item.renderedPeer.peerId.toInt64())/\(thread)"
++            case let .chatList(peer):
++                threadIncoming = nil
++                key = String(peer.toInt64())
++            case let .forum(thread):
++                // Telegram may display a fallback parent read id for a new topic.
++                // Match the raw topic id saved by xgramSetLocalRead, preserving
++                // the displayed id for message indicators and read comparisons.
++                threadIncoming = item.threadData?.maxIncomingReadId
++                key = "\(item.renderedPeer.peerId.toInt64())/\(thread)"
 +            }
 +            guard let marker = self.values[key], let counts = item.readCounters, counts.isUnread else { return item }
-+            let display = marker.display(counts)
++            let display = marker.display(counts, threadIncoming: threadIncoming)
 +            guard display != counts else { return item }
 +            changed = true
 +            return item.withUpdatedCommunitySummary(messages: item.messages, readCounters: display)
@@ -28583,7 +28725,7 @@ index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..f63896368f92c07e3f8e6b4f2246cff4
              |> map { peers in
                  switch scope {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
-index 9a03eaba5a64f286c3a8d756485ff153b16c22fd..85917edf96742588094cd6f3b083131c5373bafd 100644
+index 9a03eaba5a64f286c3a8d756485ff153b16c22fd..a1794f9835d88f88bcff2eb4d1310282718a9fe2 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
 @@ -4,12 +4,30 @@ internal import TelegramApi
@@ -28631,6 +28773,15 @@ index 9a03eaba5a64f286c3a8d756485ff153b16c22fd..85917edf96742588094cd6f3b083131c
              return false
          }
          // A channel the account is not a member of has no read state to apply to.
+@@ -273,7 +292,7 @@ func _internal_markForumThreadAsReadInteractively(transaction: Transaction, netw
+     guard let messageIndex = transaction.getMessageHistoryThreadTopMessage(peerId: peerId, threadId: threadId, namespaces: Set([Namespaces.Message.Cloud])) else {
+         return
+     }
+-    if data.incomingUnreadCount != 0 {
++    if data.incomingUnreadCount != 0 || data.isMarkedUnread {
+         data.incomingUnreadCount = 0
+         data.isMarkedUnread = false
+         data.maxIncomingReadId = max(messageIndex.id.id, data.maxIncomingReadId)
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift
 index e32a434f3e6bcbd30fe0d80479c30eb57ae5636a..5d873bc2a1dfb4dcd6ccb8fb1787e10fe0c79826 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift
@@ -30694,10 +30845,10 @@ index 0000000000000000000000000000000000000000..ffb88b8d13298dda63cfaf9fd33516cc
 +}
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramLocalReadCounterTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramLocalReadCounterTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..f4bf118680ef22bae69fecfa4a0083d658dcd231
+index 0000000000000000000000000000000000000000..d71c75482be6d9edfd0013de409ae134254f4de2
 --- /dev/null
 +++ b/submodules/TelegramCore/Tests/StateSync/XGramLocalReadCounterTests.swift
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,45 @@
 +import Postbox
 +import XCTest
 +@testable import TelegramCore
@@ -30711,6 +30862,21 @@ index 0000000000000000000000000000000000000000..f4bf118680ef22bae69fecfa4a0083d6
 +        let flag = XGramLocalReadMarker(incoming: 5, count: 0, marked: true)
 +        XCTAssertTrue(flag.hasEffect(incoming: 5, count: 0, marked: true))
 +        XCTAssertFalse(flag.hasEffect(incoming: 5, count: 1, marked: false))
++    }
++
++    func testNewForumTopicUsesItsOwnBoundaryWithAParentFallback() {
++        let local = XGramLocalReadMarker(incoming: 0, count: 2, marked: false)
++        let rendered = EnginePeerReadCounters(incomingReadId: 77, outgoingReadId: 4, count: 3, markedUnread: false)
++        XCTAssertEqual(local.display(rendered), rendered)
++        let displayed = local.display(rendered, threadIncoming: 0)
++        XCTAssertEqual(displayed.count, 1)
++        XCTAssertEqual(displayed._asReadCounters()?.states.first?.1,
++                       .idBased(maxIncomingReadId: 77, maxOutgoingReadId: 4, maxKnownId: 77, count: 1, markedUnread: false))
++        XCTAssertEqual(local.display(rendered, threadIncoming: 81), rendered)
++        let manual = XGramLocalReadMarker(incoming: 0, count: 0, marked: true)
++        let marked = EnginePeerReadCounters(incomingReadId: 77, outgoingReadId: 4, count: 0, markedUnread: true)
++        XCTAssertFalse(manual.display(marked, threadIncoming: 0).isUnread)
++        XCTAssertTrue(marked.isUnread)
 +    }
 +
 +    func testOnlyPresentationChangesAndNewMessagesRemainUnread() {
@@ -33576,10 +33742,10 @@ index 2166c0811bda26dcd63a5a55b8b06ac62fe103aa..b7f1b764a41d0c550f47df13491b2d2d
          self.dismissAllUndoControllers()
          self.lifecycle.featuredFiltersDisposable.set(nil)
 diff --git a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenActionFlows.swift b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenActionFlows.swift
-index 943e4cb5fae5a60a8686583b73015502051992a1..668e4007fd5ffa748873c5b25bffdc499718c22f 100644
+index 943e4cb5fae5a60a8686583b73015502051992a1..893e0f45723726cbcc49cef9bff6ce23a898dcb9 100644
 --- a/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenActionFlows.swift
 +++ b/submodules/TelegramUI/Components/ChatList/ChatListV2Screen/Sources/ChatListV2ScreenActionFlows.swift
-@@ -102,30 +102,17 @@ extension ChatListV2Screen {
+@@ -102,30 +102,25 @@ extension ChatListV2Screen {
          let peerIds = self.chatListDisplayNode.effectiveContainerNode.currentItemNode.currentState.selectedPeerIds
          let threadIds = self.chatListDisplayNode.effectiveContainerNode.currentItemNode.currentState.selectedThreadIds
          if case .left = action {
@@ -33612,11 +33778,19 @@ index 943e4cb5fae5a60a8686583b73015502051992a1..668e4007fd5ffa748873c5b25bffdc49
 -                self?.donePressed()
 -                completion?()
 -            })
-+            xgramReadAllChoice(context: self.context, scope: scope, completed: { [weak self] in self?.donePressed() })
++            let node = self.chatListDisplayNode.effectiveContainerNode.currentItemNode
++            let filter = node.chatListFilter
++            let editing = node.currentState.editing
++            xgramReadAllChoice(context: self.context, scope: scope, isCurrent: { [weak self, weak node] in
++                guard let self, let node, self.viewIfLoaded?.window != nil,
++                      self.chatListDisplayNode.effectiveContainerNode.currentItemNode === node else { return false }
++                return node.chatListFilter == filter && node.currentState.editing == editing
++                    && node.currentState.selectedPeerIds == peerIds && node.currentState.selectedThreadIds == threadIds
++            }, completed: { [weak self] in self?.donePressed() })
          } else if case .right = action {
              if !threadIds.isEmpty, case let .forum(peerId) = self.chatListDisplayNode.effectiveContainerNode.location {
                  let alertScreen = AlertScreen(
-@@ -218,8 +205,14 @@ extension ChatListV2Screen {
+@@ -218,8 +213,14 @@ extension ChatListV2Screen {
                      
                      var havePrivateChats = false
                      var haveNonPrivateChats = false
@@ -33631,7 +33805,7 @@ index 943e4cb5fae5a60a8686583b73015502051992a1..668e4007fd5ffa748873c5b25bffdc49
                              switch peer {
                              case .user, .secretChat:
                                  havePrivateChats = true
-@@ -377,11 +370,18 @@ extension ChatListV2Screen {
+@@ -377,11 +378,18 @@ extension ChatListV2Screen {
                          actions.append(AlertScreen.Action(title: self.presentationData.strings.Common_Cancel))
                      }
                      
@@ -33652,7 +33826,7 @@ index 943e4cb5fae5a60a8686583b73015502051992a1..668e4007fd5ffa748873c5b25bffdc49
                          actions: actions
                      )
                      self.present(alertScreen, in: .window(.root))
-@@ -749,15 +749,7 @@ extension ChatListV2Screen {
+@@ -749,15 +757,7 @@ extension ChatListV2Screen {
                      
                      if canStop {
                          actions.append(AlertScreen.Action(title: strongSelf.presentationData.strings.DialogList_DeleteBotConversationConfirmation, type: .destructive, action: {
