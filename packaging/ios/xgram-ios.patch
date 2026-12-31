@@ -10044,6 +10044,61 @@ index 0000000000000000000000000000000000000000..7a263321ce179d7b7d7528e272385809
 +        self.assertIn("self.titleLabel.intrinsicContentSize.width * self.titleLabel.minimumScaleFactor", view)
 +        self.assertIn("self.titleLabel.text = ticker", view)
 +        self.assertIn("self.button.accessibilityLabel = component.accessibilityLabel", view)
+diff --git a/build-system/xgram/test_forum_bulk_read.py b/build-system/xgram/test_forum_bulk_read.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f46d2917ee451d00e58d7b2ffbb477b2a1d82a1
+--- /dev/null
++++ b/build-system/xgram/test_forum_bulk_read.py
+@@ -0,0 +1,49 @@
++"""Regression checks for the confirmed account and topic read paths."""
++from pathlib import Path
++import unittest
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++ENGINE = MODULES / "TelegramCore/Sources"
++POSTBOX = MODULES / "Postbox/Sources"
++
++
++def read(path):
++    return path.read_text(encoding="utf-8")
++
++
++class ForumBulkReadTests(unittest.TestCase):
++    def test_selects_threads_without_relying_on_the_twenty_row_preview(self):
++        scope = read(ENGINE / "Settings/XGramLocalReadCounters.swift")
++        self.assertIn("includeThreadSummaries: true", scope)
++        self.assertIn("getUnreadMessageHistoryThreadIds(peerId:", scope)
++        self.assertIn("forumTopics[id]", scope)
++        table = read(POSTBOX / "MessageThreadIndexTable.swift")
++        unread = table.split("func unreadThreadIds(")[1].split("func fetch(")[0]
++        self.assertIn("summary.isMarkedUnread", unread)
++        self.assertIn("self.updatedInfoItems", unread)
++        self.assertIn("limit: 0", unread)
++        self.assertNotIn(".getAll(", unread)
++        self.assertIn("includeThreadSummaries", read(POSTBOX / "ChatListTable.swift"))
++
++    def test_server_read_uses_original_topics_and_rechecks_chat_mode(self):
++        ui = read(MODULES / "PresentationDataUtils/Sources/XGramReadAllChoice.swift")
++        self.assertIn("confirmedForumTopics: selection.forumTopics", ui)
++        engine = read(ENGINE / "TelegramEngine/Messages/TelegramEngineMessages.swift")
++        action = engine.split("public func togglePeersUnreadMarkInteractively(")[1].split("public func togglePeerUnreadMarkInteractively")[0]
++        self.assertIn("confirmedForumTopics[peerId]", action)
++        self.assertIn("getThreadBasedChatListUnreadCount", action)
++        self.assertIn("_internal_markForumThreadsAsReadInteractively", action)
++        self.assertNotIn("limit: 20", action)
++
++    def test_bulk_queue_preserves_high_watermarks_and_bounds_network_work(self):
++        store = read(ENGINE / "State/PendingThreadReads.swift")
++        self.assertIn("func addPendingThreadReads(", store)
++        self.assertIn("max(items[index].maxId, mark.maxId)", store)
++        self.assertEqual(store.count("return activeThreadReadItems(view.values["), 2)
++        self.assertIn(".prefix(16)", store)
++
++    def test_local_forum_marker_cannot_hide_a_later_topic_update(self):
++        source = read(ENGINE / "Settings/XGramLocalReadCounters.swift")
++        self.assertIn("marker.forumTop", source)
++        self.assertIn("index.messageIndex.id.id == top", source)
++        self.assertIn("count: count, marked: false, forumTop: top", source)
 diff --git a/build-system/xgram/test_gift_pages.py b/build-system/xgram/test_gift_pages.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..e85de5ab3481aef9b053d590f897b817af87d56d
@@ -20462,6 +20517,31 @@ index 0000000000000000000000000000000000000000..686671d36c839fff49846f444f617b8b
 +        }
 +    }
 +}
+diff --git a/submodules/Postbox/Sources/ChatListTable.swift b/submodules/Postbox/Sources/ChatListTable.swift
+index c994f559392667ba68dcd317a4ea00ca09327bc0..9ecc941eef992199f27f255353290dee8d2bb831 100644
+--- a/submodules/Postbox/Sources/ChatListTable.swift
++++ b/submodules/Postbox/Sources/ChatListTable.swift
+@@ -319,16 +319,17 @@ final class ChatListTable: Table {
+         return result
+     }
+     
+-    func getUnreadChatListPeerIds(postbox: PostboxImpl, currentTransaction: Transaction, groupId: PeerGroupId, filterPredicate: ChatListFilterPredicate?, additionalFilter: ((Peer) -> Bool)?, stopOnFirstMatch: Bool) -> [PeerId] {
++    func getUnreadChatListPeerIds(postbox: PostboxImpl, currentTransaction: Transaction, groupId: PeerGroupId, filterPredicate: ChatListFilterPredicate?, additionalFilter: ((Peer) -> Bool)?, stopOnFirstMatch: Bool, includeThreadSummaries: Bool = false) -> [PeerId] {
+         let globalNotificationSettings = postbox.getGlobalNotificationSettings(transaction: currentTransaction)
+         
+         var result: [PeerId] = []
+         self.valueBox.range(self.table, start: self.upperBound(groupId: groupId), end: self.lowerBound(groupId: groupId), keys: { key in
+             let (_, _, messageIndex, _) = extractKey(key)
+-            if let state = postbox.readStateTable.getCombinedState(messageIndex.id.peerId), state.isUnread, let peer = postbox.peerTable.get(messageIndex.id.peerId) {
++            let isUnread = postbox.readStateTable.getCombinedState(messageIndex.id.peerId)?.isUnread == true
++                || (includeThreadSummaries && (currentTransaction.getThreadBasedChatListUnreadCount(messageIndex.id.peerId) ?? 0) > 0)
++            if isUnread, let peer = postbox.peerTable.get(messageIndex.id.peerId) {
+                 var passFilter: Bool
+                 if let filterPredicate = filterPredicate {
+-                    let isUnread = postbox.readStateTable.getCombinedState(messageIndex.id.peerId)?.isUnread ?? false
+                     let isContact = postbox.contactsTable.isContact(peerId: messageIndex.id.peerId)
+                     
+                     let isRemovedFromTotalUnreadCount = resolvedIsRemovedFromTotalUnreadCount(globalSettings: globalNotificationSettings, peer: peer, peerSettings: postbox.peerNotificationSettingsTable.getEffective(messageIndex.id.peerId))
 diff --git a/submodules/Postbox/Sources/Coding.swift b/submodules/Postbox/Sources/Coding.swift
 index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..6ffa84816df793eeeb0e4c84f878536a5fad3ad2 100644
 --- a/submodules/Postbox/Sources/Coding.swift
@@ -20497,6 +20577,93 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..6ffa84816df793eeeb0e4c84f878536a
      
      private class func skipValue(_ bytes: UnsafePointer<Int8>, offset: inout Int, length: Int, valueType: ValueType) -> Bool {
          switch valueType {
+diff --git a/submodules/Postbox/Sources/MessageThreadIndexTable.swift b/submodules/Postbox/Sources/MessageThreadIndexTable.swift
+index fa39627fa6843d4b44f6eb871c806d739870caf7..007072ef62807991474fec716c385cf21e880c86 100644
+--- a/submodules/Postbox/Sources/MessageThreadIndexTable.swift
++++ b/submodules/Postbox/Sources/MessageThreadIndexTable.swift
+@@ -43,7 +43,11 @@ public struct StoredMessageHistoryThreadInfo: Equatable, PostboxCoding {
+     
+     public init(decoder: PostboxDecoder) {
+         self.data = CodableEntry(data: decoder.decodeDataForKey("d")!)
+-        self.summary = decoder.decodeObjectForKey("s", decoder: { return Summary(decoder: $0) }) as! Summary
++        self.summary = Self.decodeSummary(decoder)!
++    }
++
++    fileprivate static func decodeSummary(_ decoder: PostboxDecoder) -> Summary? {
++        return decoder.decodeObjectForKey("s", decoder: { Summary(decoder: $0) }) as? Summary
+     }
+     
+     public func encode(_ encoder: PostboxEncoder) {
+@@ -256,6 +260,27 @@ class MessageHistoryThreadIndexTable: Table {
+         return peerIds
+     }
+     
++    // Scan the full index without materializing the thread payloads. Changes made
++    // earlier in this transaction take precedence over the stored summaries.
++    func unreadThreadIds(peerId: PeerId) -> [Int64] {
++        var result: [Int64] = []
++        self.valueBox.range(self.table, start: self.upperBound(peerId: peerId), end: self.lowerBound(peerId: peerId), values: { key, value in
++            let threadId = MessageHistoryThreadIndexTable.extract(key: key).threadId
++            let summary: StoredMessageHistoryThreadInfo.Summary?
++            if let updated = self.updatedInfoItems[MessageHistoryThreadsTable.ItemId(peerId: peerId, threadId: threadId)] {
++                summary = updated.value?.summary
++            } else {
++                guard value.length != 0 else { return true }
++                summary = StoredMessageHistoryThreadInfo.decodeSummary(PostboxDecoder(buffer: value))
++            }
++            if let summary, summary.totalUnreadCount > 0 || summary.isMarkedUnread {
++                result.append(threadId)
++            }
++            return true
++        }, limit: 0)
++        return result
++    }
++
+     func fetch(peerId: PeerId, namespace: MessageId.Namespace, start: IndexBoundary, end: IndexBoundary, limit: Int) -> [(threadId: Int64, index: MessageIndex, info: StoredMessageHistoryThreadInfo)] {
+         let startKey: ValueBoxKey
+         switch start {
+diff --git a/submodules/Postbox/Sources/Postbox.swift b/submodules/Postbox/Sources/Postbox.swift
+index f16f009289878dce2e2262035e70349a32e2fa4b..edc388e67b45ec3582532f4a6267bd61a84b540e 100644
+--- a/submodules/Postbox/Sources/Postbox.swift
++++ b/submodules/Postbox/Sources/Postbox.swift
+@@ -622,10 +622,23 @@ public final class Transaction {
+         }
+     }
+     
+-    public func getUnreadChatListPeerIds(groupId: PeerGroupId, filterPredicate: ChatListFilterPredicate?, additionalFilter: ((Peer) -> Bool)?, stopOnFirstMatch: Bool) -> [PeerId] {
++    /// The count shown by a thread-based chat list row. Ordinary chats use the peer read state.
++    public func getThreadBasedChatListUnreadCount(_ peerId: PeerId) -> Int32? {
++        assert(!self.disposed)
++        guard let postbox = self.postbox, let peer = postbox.peerTable.get(peerId),
++              postbox.seedConfiguration.peerSummaryIsThreadBased(peer, peer.associatedPeerId.flatMap(postbox.peerTable.get)).value else {
++            return nil
++        }
++        if let cachedData = postbox.cachedPeerDataTable.get(peerId), postbox.seedConfiguration.decodeDisplayPeerAsRegularChat(cachedData) {
++            return nil
++        }
++        return postbox.peerThreadsSummaryTable.get(peerId: peerId)?.totalUnreadCount ?? 0
++    }
++
++    public func getUnreadChatListPeerIds(groupId: PeerGroupId, filterPredicate: ChatListFilterPredicate?, additionalFilter: ((Peer) -> Bool)?, stopOnFirstMatch: Bool, includeThreadSummaries: Bool = false) -> [PeerId] {
+         assert(!self.disposed)
+         if let postbox = self.postbox {
+-            return postbox.chatListTable.getUnreadChatListPeerIds(postbox: postbox, currentTransaction: self, groupId: groupId, filterPredicate: filterPredicate, additionalFilter: additionalFilter, stopOnFirstMatch: stopOnFirstMatch)
++            return postbox.chatListTable.getUnreadChatListPeerIds(postbox: postbox, currentTransaction: self, groupId: groupId, filterPredicate: filterPredicate, additionalFilter: additionalFilter, stopOnFirstMatch: stopOnFirstMatch, includeThreadSummaries: includeThreadSummaries)
+         } else {
+             return []
+         }
+@@ -1659,6 +1672,11 @@ public final class Transaction {
+         self.postbox?.removePeerTimeoutAttributeEntry(peerId: peerId, timestamp: timestamp)
+     }
+     
++    public func getUnreadMessageHistoryThreadIds(peerId: PeerId) -> [Int64] {
++        assert(!self.disposed)
++        return self.postbox?.messageHistoryThreadIndexTable.unreadThreadIds(peerId: peerId) ?? []
++    }
++
+     public func getMessageHistoryThreadIndex(peerId: PeerId, limit: Int) -> [(threadId: Int64, index: MessageIndex, info: StoredMessageHistoryThreadInfo)] {
+         assert(!self.disposed)
+         return self.postbox!.messageHistoryThreadIndexTable.fetch(peerId: peerId, namespace: 0, start: .upperBound, end: .lowerBound, limit: limit)
 diff --git a/submodules/Postbox/Sources/Utils/Decoder/AdaptedPostboxKeyedDecodingContainer.swift b/submodules/Postbox/Sources/Utils/Decoder/AdaptedPostboxKeyedDecodingContainer.swift
 index 63a79a17c7b0bc5fdf52a86d68fc8f77ee5c0e1e..335c90fce044a68eeeb4efa0515c85f32c8fa5e7 100644
 --- a/submodules/Postbox/Sources/Utils/Decoder/AdaptedPostboxKeyedDecodingContainer.swift
@@ -20512,7 +20679,7 @@ index 63a79a17c7b0bc5fdf52a86d68fc8f77ee5c0e1e..335c90fce044a68eeeb4efa0515c85f3
      func contains(_ key: Key) -> Bool {
 diff --git a/submodules/PresentationDataUtils/Sources/XGramReadAllChoice.swift b/submodules/PresentationDataUtils/Sources/XGramReadAllChoice.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b3aa8e8d579ff6cb1e78ffb0275fb776dc7397a7
+index 0000000000000000000000000000000000000000..35ccb0316d8c8cb39f7fe12b0cd15a023e56d7c3
 --- /dev/null
 +++ b/submodules/PresentationDataUtils/Sources/XGramReadAllChoice.swift
 @@ -0,0 +1,110 @@
@@ -20615,7 +20782,7 @@ index 0000000000000000000000000000000000000000..b3aa8e8d579ff6cb1e78ffb0275fb776
 +            if let peer = selection.topicPeer {
 +                read = context.engine.messages.markForumThreadsAsRead(peerId: peer, threadIds: selection.topics)
 +            } else {
-+                read = context.engine.messages.togglePeersUnreadMarkInteractively(peerIds: selection.peers, setToValue: false)
++                read = context.engine.messages.togglePeersUnreadMarkInteractively(peerIds: selection.peers, setToValue: false, confirmedForumTopics: selection.forumTopics)
 +            }
 +            let _ = (read
 +            |> then(context.account.xgramSetLocalRead(selection, restore: true))
@@ -26409,10 +26576,10 @@ index 0000000000000000000000000000000000000000..31373bc69c9407d2865e77139167c6db
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramLocalReadCounters.swift b/submodules/TelegramCore/Sources/Settings/XGramLocalReadCounters.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..526b5d1745e7199c5f141116cca67977b57e9e26
+index 0000000000000000000000000000000000000000..bca4db9113d78fa168cfc820b7100af7bf842023
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramLocalReadCounters.swift
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,188 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -26425,6 +26592,7 @@ index 0000000000000000000000000000000000000000..526b5d1745e7199c5f141116cca67977
 +    let incoming: Int32
 +    let count: Int32
 +    let marked: Bool
++    var forumTop: Int32? = nil
 +
 +    func hasEffect(incoming: Int32, count: Int32, marked: Bool) -> Bool {
 +        return incoming == self.incoming && self.count >= 0 && count >= self.count
@@ -26455,6 +26623,7 @@ index 0000000000000000000000000000000000000000..526b5d1745e7199c5f141116cca67977
 +    public let peers: [EnginePeer.Id]
 +    public let topicPeer: EnginePeer.Id?
 +    public let topics: [Int64]
++    public let forumTopics: [EnginePeer.Id: [Int64]]
 +    public let hasLocalMarks: Bool
 +    public var count: Int { self.peers.count + self.topics.count }
 +
@@ -26488,6 +26657,9 @@ index 0000000000000000000000000000000000000000..526b5d1745e7199c5f141116cca67977
 +                key = "\(item.renderedPeer.peerId.toInt64())/\(thread)"
 +            }
 +            guard let marker = self.values[key], let counts = item.readCounters, counts.isUnread else { return item }
++            if let top = marker.forumTop {
++                guard case let .chatList(index) = item.index, index.messageIndex.id.id == top else { return item }
++            }
 +            let display = marker.display(counts, threadIncoming: threadIncoming)
 +            guard display != counts else { return item }
 +            changed = true
@@ -26514,13 +26686,14 @@ index 0000000000000000000000000000000000000000..526b5d1745e7199c5f141116cca67977
 +        return self.postbox.transaction { transaction in
 +            var peers = Set<PeerId>()
 +            var topics: [Int64] = []
++            var forumTopics: [PeerId: [Int64]] = [:]
 +            var topicPeer: PeerId?
 +            let markers = xgramReadMarkers(transaction.getPreferencesEntry(key: xgramLocalCountersKey))
 +            var hasLocalMarks = false
 +            switch scope {
 +            case let .lists(items):
 +                for (group, predicate) in items {
-+                    peers.formUnion(transaction.getUnreadChatListPeerIds(groupId: group._asGroup(), filterPredicate: predicate, additionalFilter: nil, stopOnFirstMatch: false))
++                    peers.formUnion(transaction.getUnreadChatListPeerIds(groupId: group._asGroup(), filterPredicate: predicate, additionalFilter: nil, stopOnFirstMatch: false, includeThreadSummaries: true))
 +                }
 +            case let .chats(ids):
 +                peers.formUnion(ids)
@@ -26537,8 +26710,20 @@ index 0000000000000000000000000000000000000000..526b5d1745e7199c5f141116cca67977
 +                }
 +            }
 +            let cloud = peers.filter { id in
-+                guard isXGramCloudChat(id), let peer = transaction.getPeer(id), peerKeepsReadState(peer),
-+                      let state = transaction.getCombinedPeerReadState(id), state.isUnread else { return false }
++                guard isXGramCloudChat(id), let peer = transaction.getPeer(id), peerKeepsReadState(peer) else { return false }
++                if peer.isForumOrMonoForum, let count = transaction.getThreadBasedChatListUnreadCount(id) {
++                    // The list badge counts topics, not the parent's cloud messages.
++                    // Keep the exact set so a newly added topic isn't read by an old alert.
++                    let ids = transaction.getUnreadMessageHistoryThreadIds(peerId: id)
++                    guard !ids.isEmpty else { return false }
++                    forumTopics[id] = ids
++                    if !hasLocalMarks, let marker = markers.values[String(id.toInt64())],
++                       let top = marker.forumTop, transaction.getPeerChatListIndex(id)?.1.messageIndex.id.id == top {
++                        hasLocalMarks = marker.hasEffect(incoming: 1, count: count, marked: false)
++                    }
++                    return true
++                }
++                guard let state = transaction.getCombinedPeerReadState(id), state.isUnread else { return false }
 +                if !hasLocalMarks, let marker = markers.values[String(id.toInt64())],
 +                   let cloudState = state.states.first(where: { $0.0 == Namespaces.Message.Cloud })?.1,
 +                   case let .idBased(incoming, _, _, count, marked) = cloudState {
@@ -26547,7 +26732,7 @@ index 0000000000000000000000000000000000000000..526b5d1745e7199c5f141116cca67977
 +                return true
 +            }
 +            let name = transaction.getPeer(self.peerId)?.debugDisplayTitle ?? String(self.peerId.toInt64())
-+            return XGramReadSelection(owner: self.id, name: name, peers: Array(cloud), topicPeer: topicPeer, topics: topics, hasLocalMarks: hasLocalMarks)
++            return XGramReadSelection(owner: self.id, name: name, peers: Array(cloud), topicPeer: topicPeer, topics: topics, forumTopics: forumTopics, hasLocalMarks: hasLocalMarks)
 +        }
 +    }
 +
@@ -26558,6 +26743,15 @@ index 0000000000000000000000000000000000000000..526b5d1745e7199c5f141116cca67977
 +            for key in selection.keys { markers.values.removeValue(forKey: key) }
 +            if !restore {
 +                for peer in selection.peers {
++                    if let topics = selection.forumTopics[peer] {
++                        guard let count = transaction.getThreadBasedChatListUnreadCount(peer), count > 0,
++                              let top = transaction.getPeerChatListIndex(peer)?.1.messageIndex.id.id,
++                              Set(transaction.getUnreadMessageHistoryThreadIds(peerId: peer)).isSubset(of: Set(topics)) else { continue }
++                        // Same synthetic incoming id as ChatListView. A different top
++                        // message invalidates this local badge even if the count is equal.
++                        markers.values[String(peer.toInt64())] = XGramLocalReadMarker(incoming: 1, count: count, marked: false, forumTop: top)
++                        continue
++                    }
 +                    guard let state = transaction.getPeerReadStates(peer)?.first(where: { $0.0 == Namespaces.Message.Cloud })?.1, state.isUnread,
 +                          case let .idBased(incoming, _, _, count, marked) = state else { continue }
 +                    markers.values[String(peer.toInt64())] = XGramLocalReadMarker(incoming: incoming, count: count, marked: marked)
@@ -28827,6 +29021,70 @@ index a3ff5108901a495d75314db61d63960d94e3d4d1..bf96e1c0e2a0aa823b73e3e865bd0c98
                      if let message = messages.first, let context = strongSelf.peerSummaryContexts[message.id.peerId], !pendingMessagesDelivered.isEmpty {
                          for subscriber in context.messageDeliveredSubscribers.copyItems() {
                              subscriber(pendingMessagesDelivered)
+diff --git a/submodules/TelegramCore/Sources/State/PendingThreadReads.swift b/submodules/TelegramCore/Sources/State/PendingThreadReads.swift
+index 645c51d3f5e5c577884bd3a32d8c19fc87c98253..ac593c852750c51ae50d171c8d58547afe244f39 100644
+--- a/submodules/TelegramCore/Sources/State/PendingThreadReads.swift
++++ b/submodules/TelegramCore/Sources/State/PendingThreadReads.swift
+@@ -49,6 +49,41 @@ func addPendingThreadRead(transaction: Transaction, peerId: PeerId, threadId: In
+     })
+ }
+ 
++func addPendingThreadReads(transaction: Transaction, peerId: PeerId, marks: [(threadId: Int64, maxId: Int32)]) {
++    guard !marks.isEmpty else { return }
++    if let mark = marks.first, marks.count == 1 {
++        addPendingThreadRead(transaction: transaction, peerId: peerId, threadId: mark.threadId, maxId: mark.maxId)
++        return
++    }
++    transaction.updatePreferencesEntry(key: PreferencesKeys.pendingThreadReads, { entry in
++        let peer = peerId.toInt64()
++        var items = pendingThreadReadItems(entry)
++        var positions: [Int64: Int] = [:]
++        for (index, item) in items.enumerated() where item.peerId == peer {
++            positions[item.threadId] = index
++        }
++        var changed = false
++        for mark in marks {
++            if let index = positions[mark.threadId] {
++                let latest = max(items[index].maxId, mark.maxId)
++                guard latest != items[index].maxId else { continue }
++                items[index].maxId = latest
++            } else {
++                positions[mark.threadId] = items.count
++                items.append(PendingThreadReads.Item(peerId: peer, threadId: mark.threadId, maxId: mark.maxId))
++            }
++            changed = true
++        }
++        return changed ? PreferencesEntry(PendingThreadReads(items: items)) : entry
++    })
++}
++
++// Limit fan-out on both sync paths. Remaining items stay in Postbox. Each
++// settled item updates the view and admits the next thread automatically.
++private func activeThreadReadItems(_ entry: PreferencesEntry?) -> [PendingThreadReads.Item] {
++    return Array(pendingThreadReadItems(entry).prefix(16))
++}
++
+ /// Completes once no read of `peerId`'s thread `threadId` is queued: the server has it, or definitely refused it.
+ func pendingThreadReadPushed(postbox: Postbox, peerId: PeerId, threadId: Int64) -> Signal<Never, NoError> {
+     return postbox.preferencesView(keys: [PreferencesKeys.pendingThreadReads])
+@@ -193,7 +228,7 @@ func managedThreadReadPushes(postbox: Postbox, network: Network, stateManager: A
+     if let stateManager, stateManager.usesLeanSyncCore {
+         return postbox.preferencesView(keys: [PreferencesKeys.pendingThreadReads])
+         |> map { view -> [PendingThreadReads.Item] in
+-            return pendingThreadReadItems(view.values[PreferencesKeys.pendingThreadReads])
++            return activeThreadReadItems(view.values[PreferencesKeys.pendingThreadReads])
+         }
+         |> distinctUntilChanged
+         |> map { items -> Void in
+@@ -211,7 +246,7 @@ func managedThreadReadPushes(postbox: Postbox, network: Network, stateManager: A
+         })
+         let disposable = (postbox.preferencesView(keys: [PreferencesKeys.pendingThreadReads])
+         |> map { view -> [PendingThreadReads.Item] in
+-            return pendingThreadReadItems(view.values[PreferencesKeys.pendingThreadReads])
++            return activeThreadReadItems(view.values[PreferencesKeys.pendingThreadReads])
+         }
+         |> distinctUntilChanged
+         |> deliverOn(queue)).start(next: { items in
 diff --git a/submodules/TelegramCore/Sources/State/Sync/FinalStateReplayer.swift b/submodules/TelegramCore/Sources/State/Sync/FinalStateReplayer.swift
 index 86d4401deb84aacd36ec4be5eeb8871f6f75264b..5ad841fc8052cbdf3b8b85c111a725d5afa08c74 100644
 --- a/submodules/TelegramCore/Sources/State/Sync/FinalStateReplayer.swift
@@ -29214,7 +29472,7 @@ index e5cbd3809b5c906fd59db6c288eba10ba84d4e1a..326be2324c70502e83bb16f01c53c322
              |> map { peers in
                  switch scope {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
-index 9a03eaba5a64f286c3a8d756485ff153b16c22fd..a1794f9835d88f88bcff2eb4d1310282718a9fe2 100644
+index 9a03eaba5a64f286c3a8d756485ff153b16c22fd..3378eb2804f40308b7d00b4d1be8467e4ec8cff2 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/ApplyMaxReadIndexInteractively.swift
 @@ -4,12 +4,30 @@ internal import TelegramApi
@@ -29262,15 +29520,57 @@ index 9a03eaba5a64f286c3a8d756485ff153b16c22fd..a1794f9835d88f88bcff2eb4d1310282
              return false
          }
          // A channel the account is not a member of has no read state to apply to.
-@@ -273,7 +292,7 @@ func _internal_markForumThreadAsReadInteractively(transaction: Transaction, netw
-     guard let messageIndex = transaction.getMessageHistoryThreadTopMessage(peerId: peerId, threadId: threadId, namespaces: Set([Namespaces.Message.Cloud])) else {
-         return
-     }
+@@ -261,33 +280,30 @@ func _internal_toggleForumThreadUnreadMarkInteractively(transaction: Transaction
+ }
+ 
+ func _internal_markForumThreadAsReadInteractively(transaction: Transaction, network: Network, viewTracker: AccountViewTracker, peerId: PeerId, threadId: Int64) {
+-    guard let peer = transaction.getPeer(peerId) else {
+-        return
+-    }
+-    guard peer.isForumOrMonoForum else {
+-        return
+-    }
+-    guard var data = transaction.getMessageHistoryThreadInfo(peerId: peerId, threadId: threadId)?.data.get(MessageHistoryThreadData.self) else {
+-        return
+-    }
+-    guard let messageIndex = transaction.getMessageHistoryThreadTopMessage(peerId: peerId, threadId: threadId, namespaces: Set([Namespaces.Message.Cloud])) else {
+-        return
+-    }
 -    if data.incomingUnreadCount != 0 {
-+    if data.incomingUnreadCount != 0 || data.isMarkedUnread {
++    _internal_markForumThreadsAsReadInteractively(transaction: transaction, peerId: peerId, threadIds: [threadId])
++}
++
++// Compute the marks in the same transaction as the topic updates. Only write
++// the pending queue once, even for a large explicit forum selection.
++func _internal_markForumThreadsAsReadInteractively(transaction: Transaction, peerId: PeerId, threadIds: [Int64]) {
++    guard !threadIds.isEmpty, let peer = transaction.getPeer(peerId),
++          peer.isForumOrMonoForum, peerKeepsReadState(peer) else { return }
++    var marks: [(threadId: Int64, maxId: Int32)] = []
++    for threadId in threadIds {
++        guard var data = transaction.getMessageHistoryThreadInfo(peerId: peerId, threadId: threadId)?.data.get(MessageHistoryThreadData.self),
++              data.incomingUnreadCount != 0 || data.isMarkedUnread,
++              let messageIndex = transaction.getMessageHistoryThreadTopMessage(peerId: peerId, threadId: threadId, namespaces: Set([Namespaces.Message.Cloud])) else { continue }
          data.incomingUnreadCount = 0
          data.isMarkedUnread = false
          data.maxIncomingReadId = max(messageIndex.id.id, data.maxIncomingReadId)
+         data.maxKnownMessageId = max(data.maxKnownMessageId, messageIndex.id.id)
+-        
+-        if let entry = StoredMessageHistoryThreadInfo(data) {
+-            transaction.setMessageHistoryThreadInfo(peerId: peerId, threadId: threadId, info: entry)
+-        }
+-        
+-        // Kept until the server has it (R-6): it was sent once and forgotten.
++        guard let entry = StoredMessageHistoryThreadInfo(data) else { continue }
++        transaction.setMessageHistoryThreadInfo(peerId: peerId, threadId: threadId, info: entry)
+         if peer.isForum || peer.isMonoForum {
+-            addPendingThreadRead(transaction: transaction, peerId: peerId, threadId: threadId, maxId: messageIndex.id.id)
++            marks.append((threadId, messageIndex.id.id))
+         }
+     }
++    addPendingThreadReads(transaction: transaction, peerId: peerId, marks: marks)
+ }
+ 
+ func _internal_togglePeerUnreadMarkInteractively(transaction: Transaction, network: Network, viewTracker: AccountViewTracker, peerId: PeerId, setToValue: Bool? = nil) {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift
 index e32a434f3e6bcbd30fe0d80479c30eb57ae5636a..5d873bc2a1dfb4dcd6ccb8fb1787e10fe0c79826 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/DeleteMessagesInteractively.swift
@@ -29743,7 +30043,7 @@ index 1974dcae7435c84b4b46af140be9bcb3b8c56cb6..263859123e1d2a564fa75877ae1ee20b
          }
      }
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
-index 7feca91713dd0f921c592c1fe53338911f510605..0b16f4c9396d152870a9dfe315deb2c98978e838 100644
+index 7feca91713dd0f921c592c1fe53338911f510605..ecbc88592ad6eadd29414f4a5241dfcedc75edb2 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
 @@ -244,8 +244,9 @@ public extension TelegramEngine {
@@ -29769,7 +30069,39 @@ index 7feca91713dd0f921c592c1fe53338911f510605..0b16f4c9396d152870a9dfe315deb2c9
          }
  
          public func sendScheduledMessageNowInteractively(messageId: MessageId) -> Signal<Never, NoError> {
-@@ -2032,8 +2033,9 @@ public extension TelegramEngine {
+@@ -1282,9 +1283,19 @@ public extension TelegramEngine {
+             }
+         }
+         
+-        public func togglePeersUnreadMarkInteractively(peerIds: [EnginePeer.Id], setToValue: Bool?) -> Signal<Never, NoError> {
++        public func togglePeersUnreadMarkInteractively(peerIds: [EnginePeer.Id], setToValue: Bool?, confirmedForumTopics: [EnginePeer.Id: [Int64]]? = nil) -> Signal<Never, NoError> {
+             return self.account.postbox.transaction { transaction -> Void in
+                 for peerId in peerIds {
++                    if let confirmedForumTopics, setToValue == false {
++                        guard let peer = transaction.getPeer(peerId), peerKeepsReadState(peer) else { continue }
++                        let usesTopics = peer.isForumOrMonoForum && transaction.getThreadBasedChatListUnreadCount(peerId) != nil
++                        if let ids = confirmedForumTopics[peerId] {
++                            guard usesTopics else { continue }
++                            _internal_markForumThreadsAsReadInteractively(transaction: transaction, peerId: peerId, threadIds: ids)
++                            continue
++                        }
++                        if usesTopics { continue }
++                    }
+                     _internal_togglePeerUnreadMarkInteractively(transaction: transaction, network: self.account.network, viewTracker: self.account.viewTracker, peerId: peerId, setToValue: setToValue)
+                 }
+             }
+@@ -1307,9 +1318,7 @@ public extension TelegramEngine {
+         
+         public func markForumThreadsAsRead(peerId: EnginePeer.Id, threadIds: [Int64]) -> Signal<Never, NoError> {
+             return self.account.postbox.transaction { transaction -> Void in
+-                for threadId in threadIds {
+-                    _internal_markForumThreadAsReadInteractively(transaction: transaction, network: self.account.network, viewTracker: self.account.viewTracker, peerId: peerId, threadId: threadId)
+-                }
++                _internal_markForumThreadsAsReadInteractively(transaction: transaction, peerId: peerId, threadIds: threadIds)
+             }
+             |> ignoreValues
+         }
+@@ -2032,8 +2041,9 @@ public extension TelegramEngine {
              return _internal_deleteStories(account: self.account, peerId: peerId, ids: ids)
          }
          
@@ -30941,6 +31273,57 @@ index 01bec102c62b823a0e6196cfe8c1b079c10d1211..39e9487f0f57471be1d31b00758e4b4f
      func isCopyProtected() -> Bool {
          if self.flags.contains(.CopyProtected) {
              return true
+diff --git a/submodules/TelegramCore/Tests/StateSync/ForumTopicReadFixesTests.swift b/submodules/TelegramCore/Tests/StateSync/ForumTopicReadFixesTests.swift
+index 499eaec4334a44cf28235866fcc52d2042a27368..2ddd54731173d69300ad794af5ce1777aaf1c048 100644
+--- a/submodules/TelegramCore/Tests/StateSync/ForumTopicReadFixesTests.swift
++++ b/submodules/TelegramCore/Tests/StateSync/ForumTopicReadFixesTests.swift
+@@ -84,6 +84,46 @@ final class ForumTopicReadFixesTests: StateSyncTestCase {
+         } ?? false
+     }
+ 
++    func testBulkReadScansPastThePreviewWithoutReadingANewTopic() {
++        self.seedForum()
++        // The first page in newest-first order is entirely read. The marked
++        // topic has no unread messages, but is still part of the selection.
++        self.fixture.transaction { transaction -> Void in
++            var messages: [StoreMessage] = []
++            for id in Int32(1) ... 257 {
++                let topic = Int64(id)
++                let messageId = MessageId(peerId: self.forum, namespace: Namespaces.Message.Cloud, id: id)
++                messages.append(StoreMessage(id: messageId, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: topic, timestamp: self.baseDate + id / 4, flags: [.Incoming], tags: [], globalTags: [], localTags: [], forwardInfo: nil, authorId: StateSyncFixture.userPeerId(600), text: "test", attributes: [], media: []))
++            }
++            _ = transaction.addMessages(messages, location: .UpperHistoryBlock)
++        }
++        self.fixture.transaction { transaction -> Void in
++            for id in Int32(1) ... 257 {
++                var info = self.data(read: id == 1 ? 0 : id, unread: id == 1 ? 1 : 0, top: id, title: "t")
++                info.isMarkedUnread = id == 129
++                transaction.setMessageHistoryThreadInfo(peerId: self.forum, threadId: Int64(id), info: StoredMessageHistoryThreadInfo(info))
++            }
++        }
++        self.fixture.transaction { transaction -> Void in
++            let chosen = transaction.getUnreadMessageHistoryThreadIds(peerId: self.forum)
++            XCTAssertEqual(chosen.sorted(), [1, 129])
++            let late = self.data(read: 0, unread: 1, top: 256, title: "late")
++            transaction.setMessageHistoryThreadInfo(peerId: self.forum, threadId: 256, info: StoredMessageHistoryThreadInfo(late))
++            addPendingThreadRead(transaction: transaction, peerId: self.forum, threadId: 1, maxId: 20)
++            for _ in 0 ..< 2 {
++                _internal_markForumThreadsAsReadInteractively(transaction: transaction, peerId: self.forum, threadIds: chosen)
++            }
++            XCTAssertEqual(transaction.getUnreadMessageHistoryThreadIds(peerId: self.forum), [256])
++            let items = transaction.getPreferencesEntry(key: PreferencesKeys.pendingThreadReads)?.get(PendingThreadReads.self)?.items ?? []
++            XCTAssertEqual(items.count, 2)
++            XCTAssertEqual(items.first(where: { $0.threadId == 1 })?.maxId, 20)
++            XCTAssertEqual(items.first(where: { $0.threadId == 129 })?.maxId, 129)
++        }
++        XCTAssertEqual(self.storedTopic(1)?.incomingUnreadCount, 0)
++        XCTAssertEqual(self.storedTopic(129)?.isMarkedUnread, false)
++        XCTAssertEqual(self.storedTopic(256)?.incomingUnreadCount, 1)
++    }
++
+     // MARK: - 1. A topic's local read is never lowered by a whole-record write
+ 
+     /// The truth sessions' trace (core small seed 115): the channel's topic reset (`applyForumTopicListResets`, both
 diff --git a/submodules/TelegramCore/Tests/StateSync/XGramArchiveAttachmentDownloadTests.swift b/submodules/TelegramCore/Tests/StateSync/XGramArchiveAttachmentDownloadTests.swift
 new file mode 100644
 index 0000000000000000000000000000000000000000..6a0d8180c854a9d6061d9ed4938599c28345157c
