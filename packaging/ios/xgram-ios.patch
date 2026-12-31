@@ -10912,10 +10912,10 @@ index 0000000000000000000000000000000000000000..d85b22acb20c0957018feadd1c16c0f7
 +                self.assertRegex(result.stdout, r"XGRAM_MUSIC_BYTES resident_warm=[1-9]\d+ resident_10=[1-9]\d+ resident_20=[1-9]\d+ peak=[1-9]\d+")
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..844b1e715a740ba2a410133f217b099f68ce79b9
+index 0000000000000000000000000000000000000000..c726b55673aeb28981d26cf1b0e744e887633f0c
 --- /dev/null
 +++ b/build-system/xgram/test_lab_privacy.py
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,397 @@
 +from pathlib import Path
 +import shutil
 +import subprocess
@@ -10991,6 +10991,17 @@ index 0000000000000000000000000000000000000000..844b1e715a740ba2a410133f217b099f
 +        for file in ("OpenChatMessage.swift", "ChatController.swift", "OpenResolvedUrl.swift"):
 +            self.assertIn("xgramConfirmStoryView", source(UI.parent / file))
 +        self.assertIn("xgramConfirmStoryView", source(ROOT / "submodules/TelegramUI/Components/Stories/StoryContainerScreen/Sources/OpenStories.swift"))
++
++
++    def test_story_confirmation_keeps_navigation_weak(self):
++        for file in ("OpenChatMessage.swift", "OpenResolvedUrl.swift"):
++            section = source(UI.parent / file).split("xgramConfirmStoryView(", 1)[1]
++            self.assertIn("[weak navigationController]", section.splitlines()[0])
++            self.assertLess(section.index("guard let navigationController"), section.index("SingleStoryContentContextImpl("))
++            if file == "OpenChatMessage.swift":
++                section = section.split("navigationController.pushViewController(storyContainerScreen)", 1)[0]
++                self.assertNotIn("params.", section)
++                self.assertLess(section.rindex("guard let navigationController"), section.index("addSource("))
 +
 +
 +class Journals(unittest.TestCase):
@@ -44180,10 +44191,10 @@ index 3d98946a4c557d9a569439d6fe9310a7e7159194..0aaf712a9bf645366fe1c3121e3b96c9
                      continue
                  }
 diff --git a/submodules/TelegramUI/Sources/OpenChatMessage.swift b/submodules/TelegramUI/Sources/OpenChatMessage.swift
-index 325213867a80ddb366ea4c053f55b8eb90ca4096..eb534958e7f1e307c4f6bcf5510b0b832d65905e 100644
+index 325213867a80ddb366ea4c053f55b8eb90ca4096..9a01e8a48a152ee3c1227081bfc1e9cc844aa2d7 100644
 --- a/submodules/TelegramUI/Sources/OpenChatMessage.swift
 +++ b/submodules/TelegramUI/Sources/OpenChatMessage.swift
-@@ -41,92 +41,94 @@ func openChatMessageImpl(_ params: OpenChatMessageParams) -> Bool {
+@@ -41,92 +41,99 @@ func openChatMessageImpl(_ params: OpenChatMessageParams) -> Bool {
      if let story {
          let navigationController = params.navigationController
          let context = params.context
@@ -44200,15 +44211,20 @@ index 325213867a80ddb366ea4c053f55b8eb90ca4096..eb534958e7f1e307c4f6bcf5510b0b83
 -                var cornerRadius: CGFloat = 0.0
 -                if let imageNode = selectedTransitionNode.0 as? TransformImageNode, let currentArguments = imageNode.currentArguments {
 -                    cornerRadius = currentArguments.corners.topLeft.radius
-+        xgramConfirmStoryView(context: context, peerId: story.storyId.peerId) {
-+            let storyContent = SingleStoryContentContextImpl(context: params.context, storyId: story.storyId, readGlobally: true)
++        let messageId = params.message.id
++        let transitionNode = params.transitionNode
++        let addToTransitionSurface = params.addToTransitionSurface
++        xgramConfirmStoryView(context: context, peerId: story.storyId.peerId) { [weak navigationController] in
++            guard let navigationController else { return }
++            let storyContent = SingleStoryContentContextImpl(context: context, storyId: story.storyId, readGlobally: true)
 +            let _ = (storyContent.state
 +            |> take(1)
 +            |> deliverOnMainQueue).startStandalone(next: { [weak navigationController] _ in
++                guard let navigationController else { return }
 +                var transitionIn: StoryContainerScreen.TransitionIn? = nil
 +
 +                var selectedTransitionNode: (ASDisplayNode, CGRect, () -> (UIView?, UIView?))?
-+                selectedTransitionNode = params.transitionNode(params.message.id, story, true)
++                selectedTransitionNode = transitionNode(messageId, story, true)
 +
 +                if let selectedTransitionNode {
 +                    var cornerRadius: CGFloat = 0.0
@@ -44265,7 +44281,7 @@ index 325213867a80ddb366ea4c053f55b8eb90ca4096..eb534958e7f1e307c4f6bcf5510b0b83
 -                                    if state.progress == 0.0 {
 -                                        view.frame = CGRect(origin: CGPoint(), size: state.destinationSize)
 +
-+                let hiddenMediaSource = params.context.sharedContext.mediaManager.galleryHiddenMediaManager.addSource(.single(GalleryHiddenMediaId.chat(params.context.account.id, params.message.id, story)))
++                let hiddenMediaSource = context.sharedContext.mediaManager.galleryHiddenMediaManager.addSource(.single(GalleryHiddenMediaId.chat(context.account.id, messageId, story)))
 +
 +                let storyContainerScreen = StoryContainerScreen(
 +                    context: context,
@@ -44275,7 +44291,7 @@ index 325213867a80ddb366ea4c053f55b8eb90ca4096..eb534958e7f1e307c4f6bcf5510b0b83
 +                        var transitionOut: StoryContainerScreen.TransitionOut? = nil
 +
 +                        var selectedTransitionNode: (ASDisplayNode, CGRect, () -> (UIView?, UIView?))?
-+                        selectedTransitionNode = params.transitionNode(params.message.id, story, true)
++                        selectedTransitionNode = transitionNode(messageId, story, true)
 +                        if let selectedTransitionNode {
 +                            var cornerRadius: CGFloat = 0.0
 +                            if let imageNode = selectedTransitionNode.0 as? TransformImageNode, let currentArguments = imageNode.currentArguments {
@@ -44310,7 +44326,7 @@ index 325213867a80ddb366ea4c053f55b8eb90ca4096..eb534958e7f1e307c4f6bcf5510b0b83
 +                                        transition.setTransform(view: view, transform: CATransform3DMakeScale(scaleX, scaleY, 1.0))
 +                                    },
 +                                    insertCloneTransitionView: { view in
-+                                        params.addToTransitionSurface(view)
++                                        addToTransitionSurface(view)
                                      }
 -                                    
 -                                    let toScaleX = state.sourceSize.width / state.destinationSize.width
@@ -44328,7 +44344,7 @@ index 325213867a80ddb366ea4c053f55b8eb90ca4096..eb534958e7f1e307c4f6bcf5510b0b83
 +                                destinationCornerRadius: cornerRadius,
 +                                destinationIsAvatar: false,
 +                                completed: {
-+                                    params.context.sharedContext.mediaManager.galleryHiddenMediaManager.removeSource(hiddenMediaSource)
++                                    context.sharedContext.mediaManager.galleryHiddenMediaManager.removeSource(hiddenMediaSource)
                                  }
 -                            ),
 -                            destinationRect: selectedTransitionNode.1,
@@ -44342,7 +44358,7 @@ index 325213867a80ddb366ea4c053f55b8eb90ca4096..eb534958e7f1e307c4f6bcf5510b0b83
 -                        params.context.sharedContext.mediaManager.galleryHiddenMediaManager.removeSource(hiddenMediaSource)
 +                            )
 +                        } else {
-+                            params.context.sharedContext.mediaManager.galleryHiddenMediaManager.removeSource(hiddenMediaSource)
++                            context.sharedContext.mediaManager.galleryHiddenMediaManager.removeSource(hiddenMediaSource)
 +                        }
 +
 +                        return transitionOut
@@ -44354,19 +44370,22 @@ index 325213867a80ddb366ea4c053f55b8eb90ca4096..eb534958e7f1e307c4f6bcf5510b0b83
 -            navigationController?.pushViewController(storyContainerScreen)
 -        })
 +                )
-+                navigationController?.pushViewController(storyContainerScreen)
++                navigationController.pushViewController(storyContainerScreen)
 +            })
 +        }
          return true
      }
      
 diff --git a/submodules/TelegramUI/Sources/OpenResolvedUrl.swift b/submodules/TelegramUI/Sources/OpenResolvedUrl.swift
-index 07e01f8cdf1e5ef681d42480e1555eb9be656301..eae56f2d366344ce94e874fcd6c37251007e43ed 100644
+index 07e01f8cdf1e5ef681d42480e1555eb9be656301..3a434026d024fda516fa8c8007334dd7b3ff36d1 100644
 --- a/submodules/TelegramUI/Sources/OpenResolvedUrl.swift
 +++ b/submodules/TelegramUI/Sources/OpenResolvedUrl.swift
-@@ -1614,25 +1614,27 @@ func openResolvedUrlImpl(
+@@ -1612,27 +1612,33 @@ func openResolvedUrlImpl(
+                     return false
+                 }
              }
-             |> deliverOnMainQueue).startStandalone(next: { [navigationController] exists in
+-            |> deliverOnMainQueue).startStandalone(next: { [navigationController] exists in
++            |> deliverOnMainQueue).startStandalone(next: { [weak navigationController] exists in
                  if exists {
 -                    let storyContent = SingleStoryContentContextImpl(context: context, storyId: EngineStoryId(peerId: peerId, id: id), readGlobally: true)
 -                    let _ = (storyContent.state
@@ -44387,7 +44406,11 @@ index 07e01f8cdf1e5ef681d42480e1555eb9be656301..eae56f2d366344ce94e874fcd6c37251
 -                        navigationController?.pushViewController(storyContainerScreen)
 -                        completion?()
 -                    })
-+                    xgramConfirmStoryView(context: context, peerId: peerId) {
++                    xgramConfirmStoryView(context: context, peerId: peerId) { [weak navigationController] in
++                        guard let navigationController else {
++                            completion?()
++                            return
++                        }
 +                        let storyContent = SingleStoryContentContextImpl(context: context, storyId: EngineStoryId(peerId: peerId, id: id), readGlobally: true)
 +                        let _ = (storyContent.state
 +                        |> take(1)
