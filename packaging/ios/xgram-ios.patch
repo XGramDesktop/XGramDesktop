@@ -11332,6 +11332,46 @@ index 0000000000000000000000000000000000000000..a8fed932536eb4e161c3bdfd8b9a56a2
 +                "build-system/xgram/HubArchiveChecks.swift", "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=30)
+diff --git a/build-system/xgram/test_journal_resources.py b/build-system/xgram/test_journal_resources.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..420128740f805879c355684d568143f74aabf41f
+--- /dev/null
++++ b/build-system/xgram/test_journal_resources.py
+@@ -0,0 +1,34 @@
++"""Resource guards for journal maintenance. No account or Keychain access."""
++from pathlib import Path
++import unittest
++
++
++SETTINGS = Path(__file__).resolve().parents[2] / "submodules/TelegramCore/Sources/Settings"
++STORE = (SETTINGS / "XGramJournalStore.swift").read_text(encoding="utf-8")
++CAPTURE = (SETTINGS / "XGramJournalCapture.swift").read_text(encoding="utf-8")
++MODEL = (SETTINGS / "XGramJournalModel.swift").read_text(encoding="utf-8")
++
++
++class JournalResources(unittest.TestCase):
++    def test_append_skips_old_pages_but_older_messages_are_merged(self):
++        record = STORE.split("func record(", 1)[1].split("func trim(", 1)[0]
++        self.assertIn("self.maximumMessage[id]", record)
++        self.assertLess(record.index("if message <= maximum"), record.index("indices.reversed()"))
++        self.assertIn("rows[j].merging(event)", record)
++        self.assertIn("maximumMessage.removeAll", STORE.split("func trim(", 1)[1])
++
++    def test_page_summaries_and_staged_rows_are_updated_in_place(self):
++        record = STORE.split("func record(", 1)[1].split("func trim(", 1)[0]
++        self.assertNotIn("var pages = self.index.pages", record)
++        self.assertIn("self.staged[tail.id]?.append(event)", record)
++        self.assertIn("self.index.pages[id, default: []].append(", record)
++        self.assertIn("mutating func append(_ event: XGramJournalEvent)", MODEL)
++        self.assertNotIn("rows.compactMap", STORE)
++
++    def test_chat_eligibility_checked_before_fetching_messages(self):
++        ranges = CAPTURE.split("for (peer, range)", 1)[1].split("try store.commit()", 1)[0]
++        self.assertLess(ranges.index("xgramJournalReadAllowed("), ranges.index("messageIdsInRange"))
++        exact = CAPTURE.split("func xgramJournalExactRead", 1)[1].split("typealias XGramJournalSession", 1)[0]
++        self.assertIn("xgramJournalReadAllowed(", exact)
++        self.assertEqual(CAPTURE.count(".readDatesPrivate"), 1)
++        self.assertIn("xgramJournalOutgoing(transaction", ranges)
 diff --git a/build-system/xgram/test_lab.py b/build-system/xgram/test_lab.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..92bf74530448c29b77075fe829f058b16bcc5aed
@@ -12534,10 +12574,10 @@ index 0000000000000000000000000000000000000000..9d3080b9691d80c2d8e94223f2fa38c2
 +                self.assertRegex(result.stdout, r"XGRAM_MUSIC_BYTES resident_warm=[1-9]\d+ resident_10=[1-9]\d+ resident_20=[1-9]\d+ peak=[1-9]\d+")
 diff --git a/build-system/xgram/test_lab_privacy.py b/build-system/xgram/test_lab_privacy.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..1b3baad532fd8fae57f689280533939528db6fb5
+index 0000000000000000000000000000000000000000..a4496e8901cc80ab6f035e5c459d06399c816d4a
 --- /dev/null
 +++ b/build-system/xgram/test_lab_privacy.py
-@@ -0,0 +1,433 @@
+@@ -0,0 +1,443 @@
 +from pathlib import Path
 +import shutil
 +import subprocess
@@ -12690,6 +12730,16 @@ index 0000000000000000000000000000000000000000..1b3baad532fd8fae57f6892805339395
 +precondition(!sample.receive(online: false, until: 0, now: 31))
 +let noticed = XGramJournalEvent(messageId: 1, observed: 110, telegram: nil, online: nil)
 +let exact = XGramJournalEvent(messageId: 1, observed: nil, telegram: 100, online: nil)
++let mixed = [exact, noticed, XGramJournalEvent(messageId: 7, observed: 90, telegram: nil, online: nil),
++             XGramJournalEvent(messageId: nil, observed: 130, telegram: nil, online: false)]
++var header = XGramJournalPage(id: "A", rows: [])
++for row in mixed { header.append(row) }
++precondition(header == XGramJournalPage(id: "A", rows: mixed))
++precondition(header.oldest == 90 && header.newest == 130 && header.count == 4)
++precondition(header.minMessage == 1 && header.maxMessage == 7)
++let previousPage = Data(#"{"id":"A","count":4,"oldest":90,"newest":130,"minMessage":1,"maxMessage":7}"#.utf8)
++let decodedHeader = try JSONDecoder().decode(XGramJournalPage.self, from: previousPage)
++precondition(decodedHeader == header)
 +let result = noticed.merging(exact)
 +precondition(result.observed == 110 && result.telegram == 100)
 +precondition(result == exact.merging(noticed))
@@ -26457,10 +26507,10 @@ index 0000000000000000000000000000000000000000..157d5f8f1f7e31faa04b09fc1c43a596
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramJournalCapture.swift b/submodules/TelegramCore/Sources/Settings/XGramJournalCapture.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..27c040c0b4ecd2f73ed929f7ba108a20cf2e90da
+index 0000000000000000000000000000000000000000..0125d92964f41f21c280b68df68a7b8b01559fd3
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramJournalCapture.swift
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,127 @@
 +import Foundation
 +import Postbox
 +internal import TelegramApi
@@ -26472,10 +26522,13 @@ index 0000000000000000000000000000000000000000..27c040c0b4ecd2f73ed929f7ba108a20
 +    return true
 +}
 +
++private func xgramJournalReadAllowed(_ transaction: Transaction, account: PeerId, peer: PeerId) -> Bool {
++    return xgramJournalPersonal(transaction, account: account, peer: peer)
++        && (transaction.getPeerCachedData(peerId: peer) as? CachedUserData)?.flags.contains(.readDatesPrivate) != true
++}
++
 +private func xgramJournalOutgoing(_ transaction: Transaction, account: PeerId, id: MessageId) -> Message? {
 +    guard id.namespace == Namespaces.Message.Cloud, id.id > 0,
-+          xgramJournalPersonal(transaction, account: account, peer: id.peerId),
-+          (transaction.getPeerCachedData(peerId: id.peerId) as? CachedUserData)?.flags.contains(.readDatesPrivate) != true,
 +          let message = transaction.getMessage(id), message.author?.id == account,
 +          !message.flags.contains(.Incoming), !message.isSelfExpiring, message.scheduleTime == nil,
 +          !message.attributes.contains(where: { $0 is AutoclearTimeoutMessageAttribute || $0 is AutoremoveTimeoutMessageAttribute || $0 is EphemeralMessageAttribute || $0 is EphemeralOutgoingMessageAttribute }),
@@ -26487,6 +26540,7 @@ index 0000000000000000000000000000000000000000..27c040c0b4ecd2f73ed929f7ba108a20
 +func xgramJournalExactRead(transaction: Transaction, account: PeerId, id: MessageId, date: Int32, initial: Data?) {
 +    guard XGramJournalKind.reads.enabled(in: transaction), date > 0,
 +          transaction.getPreferencesEntry(key: XGramJournalKind.reads.revisionSlot)?.data == initial,
++          xgramJournalReadAllowed(transaction, account: account, peer: id.peerId),
 +          let message = xgramJournalOutgoing(transaction, account: account, id: id), date >= message.timestamp else { return }
 +    do {
 +        let now = Int64(Date().timeIntervalSince1970)
@@ -26538,7 +26592,7 @@ index 0000000000000000000000000000000000000000..27c040c0b4ecd2f73ed929f7ba108a20
 +            do {
 +                let store = try XGramJournalStore(transaction: transaction, kind: .reads)
 +                try store.trim(now: now)
-+                for (peer, range) in self.ranges where xgramJournalPersonal(transaction, account: account, peer: peer) {
++                for (peer, range) in self.ranges where xgramJournalReadAllowed(transaction, account: account, peer: peer) {
 +                    var first = range.lowerBound
 +                    while first <= range.upperBound {
 +                        let ids = transaction.messageIdsInRange(peerId: peer, namespace: Namespaces.Message.Cloud, range: first ... range.upperBound, limit: 128)
@@ -26586,10 +26640,10 @@ index 0000000000000000000000000000000000000000..27c040c0b4ecd2f73ed929f7ba108a20
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramJournalModel.swift b/submodules/TelegramCore/Sources/Settings/XGramJournalModel.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..2360e50dfc3e2e080b876f2188d79402028a4860
+index 0000000000000000000000000000000000000000..7d93bc2b8cd9338c5c0d3fda1a4e4acb308aabdd
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramJournalModel.swift
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,141 @@
 +import Foundation
 +
 +/// A read update tells us when we noticed a read, not when it happened.
@@ -26608,6 +26662,33 @@ index 0000000000000000000000000000000000000000..2360e50dfc3e2e080b876f2188d79402
 +
 +    func merging(_ other: Self) -> Self {
 +        return Self(messageId: self.messageId, observed: self.observed ?? other.observed, telegram: other.telegram ?? self.telegram, online: nil)
++    }
++}
++
++/// Keep the persisted page fields identical for existing journals. A read
++/// receipt can arrive later than its row, so replacements rebuild just that page.
++struct XGramJournalPage: Codable, Equatable {
++    let id: String
++    private(set) var count: Int = 0
++    private(set) var oldest: Int64 = 0
++    private(set) var newest: Int64 = 0
++    private(set) var minMessage: Int32?
++    private(set) var maxMessage: Int32?
++
++    init(id: String, rows: [XGramJournalEvent]) {
++        self.id = id
++        for row in rows { self.append(row) }
++    }
++
++    mutating func append(_ event: XGramJournalEvent) {
++        let time = event.time
++        self.oldest = self.count == 0 ? time : min(self.oldest, time)
++        self.newest = self.count == 0 ? time : max(self.newest, time)
++        if let message = event.messageId {
++            self.minMessage = min(self.minMessage ?? message, message)
++            self.maxMessage = max(self.maxMessage ?? message, message)
++        }
++        self.count += 1
 +    }
 +}
 +
@@ -26706,10 +26787,10 @@ index 0000000000000000000000000000000000000000..2360e50dfc3e2e080b876f2188d79402
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift b/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..31373bc69c9407d2865e77139167c6db01eea117
+index 0000000000000000000000000000000000000000..5b7325fba170e70ae947883a4a09b937250463ce
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramJournalStore.swift
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,345 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -26767,28 +26848,10 @@ index 0000000000000000000000000000000000000000..31373bc69c9407d2865e77139167c6db
 +
 +private enum JournalError: Error { case unavailable }
 +
-+private struct JournalPage: Codable, Equatable {
-+    let id: String
-+    let count: Int
-+    let oldest: Int64
-+    let newest: Int64
-+    let minMessage: Int32?
-+    let maxMessage: Int32?
-+
-+    init(id: String, rows: [XGramJournalEvent]) {
-+        self.id = id
-+        self.count = rows.count
-+        self.oldest = rows.map(\.time).min() ?? 0
-+        self.newest = rows.map(\.time).max() ?? 0
-+        self.minMessage = rows.compactMap(\.messageId).min()
-+        self.maxMessage = rows.compactMap(\.messageId).max()
-+    }
-+}
-+
 +private struct JournalIndex: Codable, Equatable {
 +    var days = 30
 +    var contacts: Set<Int64> = []
-+    var pages: [Int64: [JournalPage]] = [:]
++    var pages: [Int64: [XGramJournalPage]] = [:]
 +    var revision = UUID()
 +}
 +
@@ -26809,6 +26872,9 @@ index 0000000000000000000000000000000000000000..31373bc69c9407d2865e77139167c6db
 +    private var index: JournalIndex
 +    private var staged: [String: [XGramJournalEvent]] = [:]
 +    private var removed: Set<String> = []
++    // Transaction-local only. A peer can have out-of-order exact read dates,
++    // so the last page alone cannot establish the highest message id.
++    private var maximumMessage: [Int64: Int32] = [:]
 +
 +    var revision: UUID {
 +        if let value = self.transaction.getPreferencesEntry(key: self.kind.revisionSlot)?.data,
@@ -26859,7 +26925,7 @@ index 0000000000000000000000000000000000000000..31373bc69c9407d2865e77139167c6db
 +
 +    private func pageKey(_ id: String) -> ValueBoxKey { ValueBoxKey("xgram.journal.page.v1." + id) }
 +
-+    private func rows(_ page: JournalPage) throws -> [XGramJournalEvent] {
++    private func rows(_ page: XGramJournalPage) throws -> [XGramJournalEvent] {
 +        if let staged = self.staged[page.id] { return staged }
 +        guard let record = self.transaction.getPreferencesEntry(key: self.pageKey(page.id)) else { throw JournalError.unavailable }
 +        let bytes = try AES.GCM.open(AES.GCM.SealedBox(combined: record.data), using: self.key, authenticating: Data(page.id.utf8))
@@ -26901,46 +26967,52 @@ index 0000000000000000000000000000000000000000..31373bc69c9407d2865e77139167c6db
 +    func record(_ event: XGramJournalEvent, peer: EnginePeer.Id, now: Int64) throws {
 +        guard event.retained(days: self.index.days, now: now) else { return }
 +        let id = peer.toInt64()
-+        var pages = self.index.pages[id] ?? []
 +        if let message = event.messageId {
-+            for i in pages.indices.reversed() where message >= (pages[i].minMessage ?? .max) && message <= (pages[i].maxMessage ?? .min) {
-+                var rows = try self.rows(pages[i])
-+                if let j = rows.firstIndex(where: { $0.messageId == message }) {
-+                    let updated = rows[j].merging(event)
-+                    guard updated != rows[j] else { return }
-+                    rows[j] = updated
-+                    self.staged[pages[i].id] = rows
-+                    pages[i] = JournalPage(id: pages[i].id, rows: rows)
-+                    self.index.pages[id] = pages
-+                    return
++            let maximum = self.maximumMessage[id] ?? self.index.pages[id]?.lazy.compactMap(\.maxMessage).max() ?? Int32.min
++            self.maximumMessage[id] = max(maximum, message)
++            if message <= maximum, let pages = self.index.pages[id] {
++                for i in pages.indices.reversed() where message >= (pages[i].minMessage ?? .max) && message <= (pages[i].maxMessage ?? .min) {
++                    var rows = try self.rows(pages[i])
++                    if let j = rows.firstIndex(where: { $0.messageId == message }) {
++                        let updated = rows[j].merging(event)
++                        guard updated != rows[j] else { return }
++                        rows[j] = updated
++                        let pageId = pages[i].id
++                        self.staged[pageId] = rows
++                        self.index.pages[id]?[i] = XGramJournalPage(id: pageId, rows: rows)
++                        return
++                    }
 +                }
 +            }
 +        }
-+        var rows: [XGramJournalEvent] = []
-+        var pageId = UUID().uuidString
-+        if let tail = pages.last, tail.count < 128 {
-+            rows = try self.rows(tail)
-+            pageId = tail.id
-+            pages.removeLast()
++        if let i = self.index.pages[id]?.indices.last, let tail = self.index.pages[id]?[i], tail.count < 128 {
++            if self.staged[tail.id] == nil {
++                let rows = try self.rows(tail)
++                guard rows.count == tail.count else { throw JournalError.unavailable }
++                self.staged[tail.id] = rows
++            }
++            self.staged[tail.id]?.append(event)
++            self.index.pages[id]?[i].append(event)
++        } else {
++            let pageId = UUID().uuidString
++            self.staged[pageId] = [event]
++            self.index.pages[id, default: []].append(XGramJournalPage(id: pageId, rows: [event]))
 +        }
-+        rows.append(event)
-+        self.staged[pageId] = rows
-+        pages.append(JournalPage(id: pageId, rows: rows))
-+        self.index.pages[id] = pages
 +    }
 +
 +    func trim(now: Int64) throws {
 +        guard self.index.days != 0 else { return }
++        self.maximumMessage.removeAll()
 +        let threshold = now - Int64(self.index.days) * 86_400
 +        for (peer, pages) in self.index.pages where pages.contains(where: { $0.oldest < threshold }) {
-+            var kept: [JournalPage] = []
++            var kept: [XGramJournalPage] = []
 +            for page in pages {
 +                if page.newest < threshold {
 +                    self.removed.insert(page.id)
 +                } else if page.oldest < threshold {
 +                    let rows = try self.rows(page).filter { $0.time >= threshold }
 +                    self.staged[page.id] = rows
-+                    kept.append(JournalPage(id: page.id, rows: rows))
++                    kept.append(XGramJournalPage(id: page.id, rows: rows))
 +                } else {
 +                    kept.append(page)
 +                }
@@ -26961,6 +27033,7 @@ index 0000000000000000000000000000000000000000..31373bc69c9407d2865e77139167c6db
 +                self.index.contacts.remove(peer.toInt64())
 +            }
 +        case let .clear(peer):
++            self.maximumMessage.removeAll()
 +            for (id, pages) in self.index.pages where peer == nil || id == peer?.toInt64() {
 +                self.removed.formUnion(pages.map(\.id))
 +                self.index.pages.removeValue(forKey: id)
