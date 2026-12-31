@@ -11423,10 +11423,10 @@ index 0000000000000000000000000000000000000000..2465adec74afc19d65dc4d4ef7f60f45
 +        subprocess.run([executable], check=True, timeout=60)
 diff --git a/build-system/xgram/test_lab_music.py b/build-system/xgram/test_lab_music.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e81b8832b86752975bd96500be1acf3b527134c5
+index 0000000000000000000000000000000000000000..c8c4cd2f1e27bf09b5e4e4c24b61bf8ff857c811
 --- /dev/null
 +++ b/build-system/xgram/test_lab_music.py
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,155 @@
 +from pathlib import Path
 +import platform
 +import shutil
@@ -11486,6 +11486,30 @@ index 0000000000000000000000000000000000000000..e81b8832b86752975bd96500be1acf3b
 +        self.assertIn("isCopyProtected()", permissions)
 +        self.assertIn("TelegramMediaPaidContent", permissions)
 +        self.assertIn("NSMapTable<Account", queue)
++
++    def test_end_action_belongs_to_the_original_playback(self):
++        source = (UI / "SharedMediaPlayer.swift").read_text(encoding="utf-8")
++        changed = source.split("if playbackItem != oldValue {", 1)[1].split("switch playbackItem", 1)[0]
++        self.assertIn("self.playbackGeneration &+= 1", changed)
++        stopped = source.split("func stop() {", 1)[1].split("private func", 1)[0]
++        self.assertIn("self.playbackGeneration &+= 1", stopped)
++        callback = source.split("playbackItem.setActionAtEnd({", 1)[1].split(".consumeSleep(", 1)[0]
++        self.assertIn("strongSelf.playbackGeneration == generation", callback)
++
++    def test_music_commands_reject_stale_sources(self):
++        source = (UI / "XGramMusicSession.swift").read_text(encoding="utf-8")
++        started = source.split("func started(", 1)[1].split("func stopped()", 1)[0]
++        self.assertIn("self.current?.messageId == current.messageId", started)
++        self.assertIn("self.suggested?.messageId == suggestion?.messageId", started)
++        self.assertIn("if !self.queue.edited, let suggestion", started)
++        resumed = source.split("func resumePlaylist()", 1)[1].split("func cancelPending()", 1)[0]
++        self.assertIn("suggested.id != key", resumed)
++        controller = (UI / "XGramMusicController.swift").read_text(encoding="utf-8")
++        changed = controller.split("activeAccountContexts", 1)[1].split("self.close()", 1)[0]
++        self.assertIn("self.session.cancelPending()", changed)
++        menu = controller.split("private func trackActions(", 1)[1].split("session.enqueue(", 1)[0]
++        self.assertIn("!self.library.filtering", menu)
++        self.assertIn("self.library.revision == revision", menu)
 +
 +    def test_music_catalog_uses_no_audio_fetch_or_external_endpoint(self):
 +        catalog = (UI / "XGramMusicLibrary.swift").read_text(encoding="utf-8")
@@ -12200,10 +12224,10 @@ index 0000000000000000000000000000000000000000..92799ce74c90c625c5c381ae6844004a
 +'''
 diff --git a/build-system/xgram/test_lyrics_query.py b/build-system/xgram/test_lyrics_query.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f1909698be4965644ab8bbea13573039425e097e
+index 0000000000000000000000000000000000000000..af3f18afb6b657aa2fc6735d856d478177470f29
 --- /dev/null
 +++ b/build-system/xgram/test_lyrics_query.py
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,158 @@
 +"""Offline fixtures for the real Foundation request plan and response parsers."""
 +from pathlib import Path
 +import platform
@@ -12287,6 +12311,32 @@ index 0000000000000000000000000000000000000000..f1909698be4965644ab8bbea13573039
 +check(try unknown.primaryLines(buckets, single: false).first?.text == "B8")
 +check(try query.primaryLines(json(#"[{"duration":104,"plainLyrics":"X"}]"#), single: false).isEmpty)
 +check(try query.primaryLines(json("{}"), single: true).isEmpty)
++
++// Conflicting credits must not win on duration or timestamps alone. Bad rows
++// consume one result slot, but must not prevent decoding the remaining rows.
++let identity = XGramLyricsQuery(title: "Demo_42", artist: "Alpha & Beta", duration: 120)!
++let credits = json(#"""
++[
++    null,
++    {"duration":"oops"},
++    {"trackName":"Demo 42","artistName":"Other","duration":120,"syncedLyrics":"[00:02]X"},
++    {"trackName":"Other","artistName":"Alpha","duration":120,"syncedLyrics":"[00:02]Y"},
++    {"trackName":"DEMO 42 (official)","artistName":"alpha feat. Beta","duration":121,"plainLyrics":"P"}
++]
++"""#)
++check(try identity.primaryLines(credits, single: false).first?.text == "P")
++check(try identity.primaryLines(json(#"{"artistName":"Other","plainLyrics":"X"}"#), single: true).isEmpty)
++let netCredits = json(#"""
++{"result":{"songs":[
++    {"id":"bad"},
++    {"id":11,"name":"Demo 42","artists":[{"name":"Other"}],"duration":120000},
++    {"id":22,"name":"Other","artists":[{"name":"Alpha"}],"duration":120000},
++    {"id":33,"name":"Demo 42","artists":[{"name":"Beta"},{"name":"Alpha"}],"duration":121000}
++]}}
++"""#)
++check(fields(try identity.netEaseLyricsURL(netCredits)!)["id"] == "33")
++let badRows = String(repeating: "null,", count: 8) + #"{"id":44,"duration":120875}"#
++check(try query.netEaseLyricsURL(json(#"{"result":{"songs":[\#(badRows)]}}"#)) == nil)
 +
 +let extra = String(repeating: "{},", count: 100) + #"{"duration":120,"plainLyrics":"extra"}"#
 +check(try query.primaryLines(json("[\(extra)]"), single: false).isEmpty)
@@ -46699,13 +46749,32 @@ index 6182073cca8334142f9da00c7d9ca1e54567820e..7c6f31bd734b875aa311419116a1bc3a
                  if let primaryId = primaryId {
                      if let index = self.activeAccountsValue?.accounts.firstIndex(where: { $0.0 == primaryId }) {
 diff --git a/submodules/TelegramUI/Sources/SharedMediaPlayer.swift b/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
-index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..9b7d5d52dcad378d4451e2a2ceb80c3a90f0b6b3 100644
+index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..57f31d2260867241e8cd6182a32552a086347b8e 100644
 --- a/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
 +++ b/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
-@@ -264,6 +264,12 @@ final class SharedMediaPlayer {
+@@ -158,9 +158,13 @@ final class SharedMediaPlayer {
+         }
+     }
+     
++    // Completion is delivered asynchronously. Never let a retired item control
++    // its successor or consume its sleep timer. The closure must not retain the item.
++    private var playbackGeneration: UInt64 = 0
+     private var playbackItem: SharedMediaPlaybackItem? {
+         didSet {
+             if playbackItem != oldValue {
++                self.playbackGeneration &+= 1
+                 switch playbackItem {
+                 case let .audio(player):
+                     self.audioPlayerValue.set(.single(player))
+@@ -261,9 +265,16 @@ final class SharedMediaPlayer {
+                     }
+                     if let playbackItem = strongSelf.playbackItem {
+                         playbackItem.setForceAudioToSpeaker(strongSelf.forceAudioToSpeaker)
++                        let generation = strongSelf.playbackGeneration
                          playbackItem.setActionAtEnd({
                              Queue.mainQueue().async {
-                                 if let strongSelf = self {
+-                                if let strongSelf = self {
++                                if let strongSelf = self, strongSelf.playbackGeneration == generation {
 +                                    if strongSelf.type == .music,
 +                                       XGramMusicSession.get(strongSelf.engine.account).consumeSleep(player: strongSelf.playerIndex, item: strongSelf.stateValue?.item) {
 +                                        strongSelf.scheduledPlaybackAction = nil
@@ -46715,7 +46784,7 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..9b7d5d52dcad378d4451e2a2ceb80c3a
                                      switch strongSelf.playlist.looping {
                                          case .item:
                                              strongSelf.playbackItem?.seek(0.0)
-@@ -335,6 +341,13 @@ final class SharedMediaPlayer {
+@@ -335,6 +346,13 @@ final class SharedMediaPlayer {
                  
                  let updatePlaybackState = strongSelf.stateValue != state || strongSelf.playbackItem != previousPlaybackItem
                  strongSelf.stateValue = state
@@ -46729,7 +46798,7 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..9b7d5d52dcad378d4451e2a2ceb80c3a
                  
                  if updatePlaybackState {
                      let playlistId = strongSelf.playlist.id
-@@ -437,9 +450,18 @@ final class SharedMediaPlayer {
+@@ -437,9 +455,18 @@ final class SharedMediaPlayer {
          }
      }
      
@@ -46748,7 +46817,7 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..9b7d5d52dcad378d4451e2a2ceb80c3a
                  self.scheduledPlaybackAction = .play
                  self.playlist.control(.next)
              case .previous:
-@@ -447,10 +469,14 @@ final class SharedMediaPlayer {
+@@ -447,10 +474,14 @@ final class SharedMediaPlayer {
                  if let playbackStateValue = self._playbackStateValue, case let .item(item) = playbackStateValue, item.status.duration > threshold, item.status.timestamp > threshold {
                      self.control(.seek(0.0))
                  } else {
@@ -46763,6 +46832,14 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..9b7d5d52dcad378d4451e2a2ceb80c3a
                  if let playbackItem = self.playbackItem {
                      switch action {
                          case .play:
+@@ -489,6 +520,7 @@ final class SharedMediaPlayer {
+     }
+     
+     func stop() {
++        self.playbackGeneration &+= 1
+         if let playbackItem = self.playbackItem {
+             switch playbackItem {
+                 case let .audio(player):
 diff --git a/submodules/TelegramUI/Sources/TelegramRootController.swift b/submodules/TelegramUI/Sources/TelegramRootController.swift
 index 66e74ffebe12e295a3f297687ff5eff0853a9bf4..167c072d5e0a800bb483f669dc6079141770a404 100644
 --- a/submodules/TelegramUI/Sources/TelegramRootController.swift
@@ -47076,10 +47153,10 @@ index 0000000000000000000000000000000000000000..327d0f91cf8c274f37ba224c7d5f438c
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramLyricsQuery.swift b/submodules/TelegramUI/Sources/XGramLyricsQuery.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..4f27cd533b91b1509b8931164b563971d3e3b87c
+index 0000000000000000000000000000000000000000..54d42ba2d92d79cc34f374a4a31a33470589cb74
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramLyricsQuery.swift
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,221 @@
 +import Foundation
 +
 +private protocol XGramLyricsCandidate: Decodable {
@@ -47091,6 +47168,8 @@ index 0000000000000000000000000000000000000000..4f27cd533b91b1509b8931164b563971
 +    let primary: [URL]
 +    let fallback: URL
 +    private let milliseconds: Int
++    private let titleKey: String
++    private let artistKey: String
 +
 +    init?(title: String, artist: String, duration: Double) {
 +        guard title.utf8.count <= 1024, artist.utf8.count <= 1024 else { return nil }
@@ -47106,12 +47185,11 @@ index 0000000000000000000000000000000000000000..4f27cd533b91b1509b8931164b563971
 +        // Parenthesized titles can consist entirely of a bracketed phrase.
 +        let track = cleaned.isEmpty ? rawTitle : cleaned
 +        artist = Self.clean(artist)
++        let first = Self.firstArtist(artist)
 +        let milliseconds = max(0, Int(exactly: (duration * 1000).rounded(.towardZero)) ?? 0)
 +        let seconds = milliseconds / 1000
 +        var requests: [(String, [(String, String)])] = []
 +        if !artist.isEmpty {
-+            let first = artist.replacingOccurrences(of: #"(?i)\s*(,|&|\bx\b|\band\b|;)\s*"#, with: "\n", options: .regularExpression)
-+                .split(separator: "\n").first.map(String.init) ?? artist
 +            var exact = [("track_name", track), ("artist_name", artist)]
 +            if seconds > 0 { exact.append(("duration", String(seconds))) }
 +            requests.append(("get", exact))
@@ -47127,6 +47205,8 @@ index 0000000000000000000000000000000000000000..4f27cd533b91b1509b8931164b563971
 +            ("s", query), ("type", "1"), ("limit", "8")
 +        ]) else { return nil }
 +        self.milliseconds = milliseconds
++        self.titleKey = Self.key(track)
++        self.artistKey = Self.key(first)
 +        self.primary = primary
 +        self.fallback = fallback
 +    }
@@ -47138,6 +47218,31 @@ index 0000000000000000000000000000000000000000..4f27cd533b91b1509b8931164b563971
 +            .replacingOccurrences(of: #"(?i)\s*-\s*(official|lyrics?|audio|video|remaster).*$"#, with: "", options: .regularExpression)
 +            .replacingOccurrences(of: "_", with: " ")
 +            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
++    }
++
++    private static func firstArtist(_ artist: String) -> String {
++        return artist.replacingOccurrences(of: #"(?i)\s*(,|&|\bx\b|\band\b|;)\s*"#, with: "\n", options: .regularExpression)
++            .split(separator: "\n").first.map(String.init) ?? artist
++    }
++
++    private static func key(_ value: String) -> String {
++        let folded = value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
++        let letters = folded.filter { $0.isLetter || $0.isNumber }
++        return letters.isEmpty ? folded : letters
++    }
++
++    // Broad searches can return unrelated songs of exactly the same duration.
++    // Reject conflicting metadata, while still accepting responses missing it.
++    private func matches(title: String?, artists: [String]) -> Bool {
++        if let title, !title.isEmpty {
++            guard title.utf8.count <= 1024 else { return false }
++            let cleaned = Self.clean(title)
++            guard Self.key(cleaned.isEmpty ? title : cleaned) == self.titleKey else { return false }
++        }
++        guard !self.artistKey.isEmpty, artists.contains(where: { !$0.isEmpty }) else { return true }
++        return artists.contains { artist in
++            artist.utf8.count <= 1024 && Self.key(Self.firstArtist(Self.clean(artist))) == self.artistKey
++        }
 +    }
 +
 +    private static func url(_ host: String, _ method: String, _ items: [(String, String)]) -> URL? {
@@ -47156,14 +47261,18 @@ index 0000000000000000000000000000000000000000..4f27cd533b91b1509b8931164b563971
 +
 +        init(from decoder: Decoder) throws {
 +            var list = try decoder.unkeyedContainer()
-+            while !list.isAtEnd && self.entries.count < Entry.limit {
-+                self.entries.append(try list.decode(Entry.self))
++            // Advance exactly once per row, including malformed entries.
++            while !list.isAtEnd && list.currentIndex < Entry.limit {
++                let row = try list.superDecoder()
++                if let entry = try? Entry(from: row) { self.entries.append(entry) }
 +            }
 +        }
 +    }
 +
 +    private struct Result: XGramLyricsCandidate {
 +        static let limit = 100
++        let trackName: String?
++        let artistName: String?
 +        let duration: Double?
 +        let syncedLyrics: String?
 +        let plainLyrics: String?
@@ -47181,14 +47290,16 @@ index 0000000000000000000000000000000000000000..4f27cd533b91b1509b8931164b563971
 +    func primaryLines(_ data: Data, single: Bool) throws -> [XGramMusicText.Line] {
 +        let decoder = JSONDecoder()
 +        if single {
-+            return try decoder.decode(Result.self, from: data).lines()
++            let match = try decoder.decode(Result.self, from: data)
++            guard self.matches(title: match.trackName, artists: [match.artistName ?? ""]) else { return [] }
++            return match.lines()
 +        }
 +        let seconds = Double(self.milliseconds / 1000)
 +        var candidates: [Int: [Result]] = [:]
 +        for match in try decoder.decode(Candidates<Result>.self, from: data).entries {
 +            guard match.syncedLyrics?.isEmpty == false || match.plainLyrics?.isEmpty == false else { continue }
 +            let difference = seconds > 0 ? abs((match.duration ?? 0) - seconds) : 0
-+            guard difference <= 15 else { continue }
++            guard difference <= 15, self.matches(title: match.trackName, artists: [match.artistName ?? ""]) else { continue }
 +            let score = difference <= 3 ? 50 : difference <= 8 ? 20 : 0
 +            candidates[score, default: []].append(match)
 +        }
@@ -47218,9 +47329,15 @@ index 0000000000000000000000000000000000000000..4f27cd533b91b1509b8931164b563971
 +    private struct NetEaseSearch: Decodable {
 +        let code: Int?
 +        struct Matches: Decodable {
++            struct Artist: XGramLyricsCandidate {
++                static let limit = 16
++                let name: String?
++            }
 +            struct Song: XGramLyricsCandidate {
 +                static let limit = 8
 +                let id: Int64?
++                let name: String?
++                let artists: Candidates<Artist>?
 +                let duration: Double?
 +            }
 +            let songs: Candidates<Song>?
@@ -47236,7 +47353,8 @@ index 0000000000000000000000000000000000000000..4f27cd533b91b1509b8931164b563971
 +        for song in response.result?.songs?.entries ?? [] {
 +            guard let id = song.id, id > 0 else { continue }
 +            let difference = self.milliseconds > 0 ? abs((song.duration ?? 0) - Double(self.milliseconds)) : 0
-+            if difference <= 15000 && difference < bestDifference {
++            if difference <= 15000, difference < bestDifference,
++               self.matches(title: song.name, artists: song.artists?.entries.compactMap(\.name) ?? []) {
 +                bestId = id
 +                bestDifference = difference
 +            }
@@ -47262,10 +47380,10 @@ index 0000000000000000000000000000000000000000..4f27cd533b91b1509b8931164b563971
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicController.swift b/submodules/TelegramUI/Sources/XGramMusicController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..43b95e083c10580f832d38305c9617d4147d1cbb
+index 0000000000000000000000000000000000000000..ca65cfcf74ba1139264312d89c68b9817dff7a8c
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicController.swift
-@@ -0,0 +1,870 @@
+@@ -0,0 +1,877 @@
 +import UIKit
 +import AccountContext
 +import LocalizedPeerData
@@ -47466,6 +47584,7 @@ index 0000000000000000000000000000000000000000..43b95e083c10580f832d38305c9617d4
 +            guard let primary = logins.primary?.account.id,
 +                  self.originalPrimary == nil || self.originalPrimary == primary,
 +                  logins.accounts.contains(where: { $0.1 === self.context }) else {
++                self.session.cancelPending()
 +                self.close()
 +                return
 +            }
@@ -47796,10 +47915,16 @@ index 0000000000000000000000000000000000000000..43b95e083c10580f832d38305c9617d4
 +
 +    private func trackActions(_ track: XGramMusicTrack) -> [UIMenuElement] {
 +        guard self.session.current?.id != track.id else { return [] }
++        let revision = self.library.revision
 +        return [true, false].map { first -> UIMenuElement in
 +            let title = first ? self.tr("Воспроизвести следующим", "Play Next") : self.tr("В конец очереди", "Add to End of Queue")
 +            return UIAction(title: title, image: UIImage(systemName: first ? "text.line.first.and.arrowtriangle.forward" : "text.append")) { [weak self] _ in
-+                self?.session.enqueue(track, first: first)
++                // A menu may outlive its search results. Pagination also changes
++                // the revision, so keep accepting a row that is still present.
++                guard let self, self.visible, self.foreground, self.selectedMusicTab == .music,
++                      !self.library.filtering, self.library.revision == revision ||
++                      self.library.results.contains(where: { Row.track($0) == .track(track) }) else { return }
++                self.session.enqueue(track, first: first)
 +            }
 +        }
 +    }
@@ -48643,10 +48768,10 @@ index 0000000000000000000000000000000000000000..3dc3749ea8d8acaa9facc057efc2aff6
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicSession.swift b/submodules/TelegramUI/Sources/XGramMusicSession.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a2931dce5ab7b68e4bbedc7cde60e92f7c1d900
+index 0000000000000000000000000000000000000000..0cd4b975c5456df2a27b78b5ac0ba0e96d28ca6b
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicSession.swift
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,326 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -48826,9 +48951,13 @@ index 0000000000000000000000000000000000000000..7a2931dce5ab7b68e4bbedc7cde60e92
 +        }
 +        let suggestion = XGramMusicTrack.from(suggested)
 +        if self.current?.id == current.id, self.current?.peer.id == current.peer.id,
-+           self.suggested?.id == suggestion?.id, !self.unavailable { return }
++           self.current?.messageId == current.messageId, self.suggested?.id == suggestion?.id,
++           self.suggested?.peer.id == suggestion?.peer.id,
++           self.suggested?.messageId == suggestion?.messageId, !self.unavailable { return }
 +        self.suggested = suggestion
-+        if let suggestion { self.tracks[suggestion.id] = suggestion }
++        // A forwarded copy can have the same file id but different access rights.
++        // Keep the user's chosen source until they resume the native playlist.
++        if !self.queue.edited, let suggestion { self.tracks[suggestion.id] = suggestion }
 +        self.tracks[current.id] = current
 +        self.queue.started(current.id, suggested: suggestion?.id)
 +        self.unavailable = false
@@ -48872,7 +49001,7 @@ index 0000000000000000000000000000000000000000..7a2931dce5ab7b68e4bbedc7cde60e92
 +    func resumePlaylist() {
 +        self.cancelPending()
 +        self.queue.resumePlaylist()
-+        if let key = self.queue.current, let suggested = self.suggested {
++        if let key = self.queue.current, let suggested = self.suggested, suggested.id != key {
 +            self.tracks[suggested.id] = suggested
 +            self.queue.started(key, suggested: suggested.id)
 +        }
