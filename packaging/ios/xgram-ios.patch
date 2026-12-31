@@ -9624,6 +9624,96 @@ index 0000000000000000000000000000000000000000..dcc4fc1891b338c03bd432999be971fe
 +                "build-system/xgram/ArchiveMediaChecks.swift", "-o", executable
 +            ], cwd=ROOT, check=True, timeout=120)
 +            subprocess.run([executable], cwd=ROOT, check=True, timeout=60)
+diff --git a/build-system/xgram/test_archive_regressions.py b/build-system/xgram/test_archive_regressions.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e66208035889e904c77aa604e4e74837cefa4827
+--- /dev/null
++++ b/build-system/xgram/test_archive_regressions.py
+@@ -0,0 +1,84 @@
++"""Offline guards for archive visibility, partial failures and compact previews."""
++from pathlib import Path
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++SETTINGS = MODULES / "SettingsUI/Sources"
++CORE = (MODULES / "TelegramCore/Sources/Settings/XGramMessageArchive.swift").read_text(encoding="utf-8")
++PREVIEW = (SETTINGS / "XGramArchivedAttachmentPreview.swift").read_text(encoding="utf-8")
++BROWSER = (SETTINGS / "XGramMessageArchiveController.swift").read_text(encoding="utf-8")
++PAGER = (SETTINGS / "XGramArchivePager.swift").read_text(encoding="utf-8")
++
++
++class ArchiveRegressions(unittest.TestCase):
++    def test_browser_suspends_both_reader_and_filter_on_push(self):
++        browser = BROWSER.split("public func xgramMessageArchiveController(", 1)[1]
++        self.assertIn("controller.didDisappear =", browser)
++        self.assertIn("visibility.set(false)", browser)
++        self.assertIn("visibility.set(true)", browser)
++        self.assertIn("applicationInForeground", browser)
++        self.assertIn("guard active else { return .never() }", browser)
++        activity = browser.split("let visibleSignal = combineLatest(visibility.get()", 1)[1]
++        self.assertLess(activity.index("visibleRemoval = nil"), activity.index("return signal"))
++        self.assertIn("visibleIds.removeAll()", activity)
++
++    def test_hidden_pager_stops_both_archive_and_queued_navigation(self):
++        self.assertIn("override func viewDidDisappear(", PAGER)
++        hidden = PAGER.split("override func viewDidDisappear(", 1)[1].split("private func apply(", 1)[0]
++        self.assertIn("self.updates.set(nil)", hidden)
++        self.assertIn("self.lookup.set(nil)", hidden)
++        self.assertIn("self.pendingSnapshot = nil", hidden)
++        self.assertIn("self.observeArchive()", PAGER.split("override func viewWillAppear(", 1)[1])
++
++    def test_temporary_read_failure_does_not_consume_the_pager_scope(self):
++        apply = PAGER.split("private func apply(presentation:", 1)[1].split("override func containerLayoutUpdated", 1)[0]
++        self.assertIn("guard let entries = archive.entries else", apply)
++        unavailable = apply.split("guard let entries = archive.entries else", 1)[1].split("return", 1)[0]
++        for marker in ("self.collection.isHidden = true", "self.retryButton.isHidden = false",
++                       "self.navigationItem.rightBarButtonItem = nil", "self.messages.removeAll()"):
++            self.assertIn(marker, unavailable)
++        self.assertNotIn("self.dismiss()", unavailable)
++        self.assertLess(apply.index("guard let entries"), apply.index("self.initialScope = nil"))
++        self.assertLess(apply.index("guard let entries"), apply.index("self.pages.retain("))
++        self.assertIn("for entry in entries where", apply)
++        self.assertIn("self.retryButton.isHidden = true", apply)
++
++    def test_large_photo_keeps_the_existing_preview_and_compact_rows_try_it_first(self):
++        transfer = CORE.split("func storeXGramArchiveDownloadedAttachment(", 1)[1].split(
++            "private func prepareXGramArchiveWrite(", 1)[0]
++        self.assertIn('hasPrefix("image/")', transfer)
++        self.assertIn("attachment.video != nil || keepImagePreview", transfer)
++        self.assertIn("attachment.poster =", transfer)
++        body = PREVIEW.split("fullPreview: Bool, maxPixelSize: Int)", 1)[1]
++        self.assertIn("!fullPreview", body)
++        self.assertIn("maxPixelSize <= 128", body)
++        self.assertIn("if isVideo", body)
++        self.assertLess(body.index("account.xgramArchivePoster("), body.index("xgramArchiveDecodeFile("))
++        self.assertIn(".image(", body.split("xgramArchiveDecodeFile(", 1)[0])
++
++    def test_untrusted_or_stale_poster_size_cannot_allocate_a_full_attachment(self):
++        poster = CORE.split("func xgramArchivePoster(", 1)[1].split("func xgramArchiveUpload", 1)[0]
++        self.assertIn("poster.size > 0", poster)
++        self.assertLess(poster.index("poster.size <= XGramArchiveBlob.blockSize"), poster.index("bytes.append("))
++        self.assertIn("expected: attachment", poster)
++
++    def test_failed_local_attachment_cannot_be_masked_by_the_text_commit(self):
++        capture = CORE.split("func storeXGramArchiveEntries(", 1)[1].split(
++            "private func xgramArchiveCanComplete(", 1)[0]
++        self.assertIn("var attachmentFailure: Error?", capture)
++        failure = capture.split("try file.finish()", 1)[1].split("commit(transaction)", 1)[0]
++        self.assertIn("attachmentFailure = error", failure)
++        self.assertLess(failure.index("attachmentFailure = error"), failure.index("withByteCount(0)"))
++        written = capture.split("commit(transaction)", 1)[1]
++        self.assertIn("if let attachmentFailure", written)
++        self.assertIn("xgramArchiveWriteFailed(attachmentFailure, transaction: transaction)", written)
++        self.assertIn("else if transaction.getPreferencesEntry(key: xgramArchiveWriteIssueKey)", written)
++
++    def test_disk_and_metadata_failures_are_reported_without_publishing_a_broken_blob(self):
++        transfer = CORE.split("func xgramArchiveBeginTransfer(", 1)[1].split(
++            "private func prepareXGramArchiveWrite(", 1)[0]
++        self.assertNotIn("return try? XGramArchiveBlob(", transfer)
++        self.assertNotIn("directory: file.directory)?(transaction)", transfer)
++        self.assertGreaterEqual(transfer.count("xgramArchiveWriteFailed("), 2)
++        self.assertLess(transfer.index("guard let commit = prepareXGramArchiveWrite"), transfer.index("commit(transaction)"))
 diff --git a/build-system/xgram/test_archive_resources.py b/build-system/xgram/test_archive_resources.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..d42773abd692e97dcb6ba4f4886b246229dd8ad6
@@ -23384,10 +23474,10 @@ index 0000000000000000000000000000000000000000..bc848234024380d1701fb2b017962cfc
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramArchivePager.swift b/submodules/SettingsUI/Sources/XGramArchivePager.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9bb596046396a1450eb4ed7e4d542b5810d3a65b
+index 0000000000000000000000000000000000000000..45fc6b4481977540b6717a79d57334f578a95e1b
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramArchivePager.swift
-@@ -0,0 +1,393 @@
+@@ -0,0 +1,434 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -23562,6 +23652,7 @@ index 0000000000000000000000000000000000000000..9bb596046396a1450eb4ed7e4d542b58
 +    private var messages: [UUID: XGramArchivedMessage]
 +    private let updates = MetaDisposable()
 +    private let lookup = MetaDisposable()
++    private let retryButton = UIButton(type: .system)
 +    private var initialScope: XGramArchivedMessage?
 +    private var pendingSnapshot: (presentation: PresentationData, archive: XGramMessageArchiveView)?
 +    private var didApplyData = false
@@ -23603,7 +23694,28 @@ index 0000000000000000000000000000000000000000..9bb596046396a1450eb4ed7e4d542b58
 +        self.collection.delegate = self
 +        self.collection.register(XGramArchivePageCell.self, forCellWithReuseIdentifier: "entry")
 +        self.displayNode.view.addSubview(self.collection)
++        self.retryButton.isHidden = true
++        self.retryButton.titleLabel?.numberOfLines = 0
++        self.retryButton.titleLabel?.textAlignment = .center
++        self.retryButton.addTarget(self, action: #selector(self.observeArchive), for: .touchUpInside)
++        self.displayNode.view.addSubview(self.retryButton)
 +        self.updateTitle()
++    }
++
++    override func viewWillAppear(_ animated: Bool) {
++        super.viewWillAppear(animated)
++        self.observeArchive()
++    }
++
++    override func viewDidDisappear(_ animated: Bool) {
++        super.viewDidDisappear(animated)
++        self.updates.set(nil)
++        self.lookup.set(nil)
++        self.pendingSnapshot = nil
++        self.finishSwipe()
++    }
++
++    @objc private func observeArchive() {
 +        self.updates.set((combineLatest(self.context.sharedContext.presentationData, self.context.account.xgramMessageArchive)
 +        |> deliverOnMainQueue).start(next: { [weak self] presentation, archive in
 +            guard let self else { return }
@@ -23618,6 +23730,24 @@ index 0000000000000000000000000000000000000000..9bb596046396a1450eb4ed7e4d542b58
 +    }
 +
 +    private func apply(presentation: PresentationData, archive: XGramMessageArchiveView) {
++        // nil means the archive could not be read, e.g. while protected data
++        // is locked. Only a successful empty snapshot can remove the last page.
++        guard let entries = archive.entries else {
++            self.lookup.set(nil)
++            self.collection.isHidden = true
++            self.collection.isScrollEnabled = false
++            self.didApplyData = false
++            self.navigationItem.rightBarButtonItem = nil
++            self.messages.removeAll()
++            self.collection.reloadData()
++            self.retryButton.isHidden = false
++            self.retryButton.tintColor = presentation.theme.list.itemAccentColor
++            self.displayNode.backgroundColor = presentation.theme.list.blocksBackgroundColor
++            self.retryButton.setTitle(xgramArchiveUsesRussian(presentation.strings) ? "Архив недоступен. Повторить" : "Archive unavailable. Retry", for: .normal)
++            return
++        }
++        self.retryButton.isHidden = true
++        self.collection.isHidden = false
 +        if let message = self.initialScope, let source = message.source {
 +            let scope = archive.matchingEntries(peerId: source.index.id.peerId, threadId: source.threadId, kind: message.kind, query: "")
 +            self.pages = XGramArchivePages(ids: scope.map(\.id), selected: message.id)
@@ -23626,7 +23756,7 @@ index 0000000000000000000000000000000000000000..9bb596046396a1450eb4ed7e4d542b58
 +        let ids = Set(self.pages.ids)
 +        var byId: [UUID: XGramArchivedMessage] = [:]
 +        byId.reserveCapacity(ids.count)
-+        for entry in archive.entries ?? [] where ids.contains(entry.id) {
++        for entry in entries where ids.contains(entry.id) {
 +            byId[entry.id] = entry
 +        }
 +        let removed = byId.count != ids.count
@@ -23673,6 +23803,7 @@ index 0000000000000000000000000000000000000000..9bb596046396a1450eb4ed7e4d542b58
 +        let resized = self.flow.itemSize != frame.size
 +        if resized, self.pages.isSwiping { self.finishSwipe() }
 +        self.collection.frame = frame
++        self.retryButton.frame = CGRect(x: frame.minX + 16, y: frame.midY - 44, width: max(1, frame.width - 32), height: 88)
 +        if resized {
 +            self.flow.itemSize = frame.size
 +            self.flow.invalidateLayout()
@@ -24361,10 +24492,10 @@ index 0000000000000000000000000000000000000000..a5f4d6573a3ebac1b92edc548cdab447
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramArchivedAttachmentPreview.swift b/submodules/SettingsUI/Sources/XGramArchivedAttachmentPreview.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..f4e4fd0733d6cf210360e5b2da158add66809125
+index 0000000000000000000000000000000000000000..8374cc90682d01543623d6090fbc22a389c06c63
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramArchivedAttachmentPreview.swift
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,126 @@
 +import Foundation
 +import SwiftSignalKit
 +import TelegramCore
@@ -24441,17 +24572,23 @@ index 0000000000000000000000000000000000000000..f4e4fd0733d6cf210360e5b2da158add
 +
 +func xgramArchivedAttachmentPreview(account: Account, message: XGramArchivedMessage, fullPreview: Bool, maxPixelSize: Int) -> Signal<XGramArchivedAttachmentPreview, NoError> {
 +    guard let attachment = message.attachment, attachment.byteCount > 0 else { return .single(.unavailable) }
-+    if attachment.isThumbnail != true, XGramArchivedAttachmentKind(attachment: attachment) == .video, attachment.byteCount > 2 * 1024 * 1024 {
++    let isVideo = XGramArchivedAttachmentKind(attachment: attachment) == .video
++    let compactImage = !fullPreview && maxPixelSize <= 128 && XGramArchivedAttachmentKind(attachment: attachment) == .image
++    if attachment.isThumbnail != true, isVideo || compactImage, attachment.byteCount > 2 * 1024 * 1024 {
 +        return account.xgramArchivePoster(message: message)
 +        |> deliverOn(xgramArchivePreviewQueue)
 +        |> mapToSignal { result -> Signal<XGramArchivedAttachmentPreview, NoError> in
 +            if let (bytes, stripped) = result {
 +                let data = stripped ? decodeTinyThumbnail(data: bytes) : bytes
 +                if let data, let image = xgramArchiveImageThumbnail(data, maxPixelSize: maxPixelSize) {
-+                    return .single(.video(UIImage(cgImage: image)))
++                    if isVideo { return .single(.video(UIImage(cgImage: image))) }
++                    return .single(.image(UIImage(cgImage: image)))
 +                }
 +            }
-+            guard fullPreview else { return .single(.video(nil)) }
++            // Legacy images without a saved poster still use the original.
++            if isVideo {
++                guard fullPreview else { return .single(.video(nil)) }
++            }
 +            return xgramArchiveDecodeFile(account: account, message: message, attachment: attachment, maxPixelSize: maxPixelSize)
 +        }
 +    }
@@ -24740,10 +24877,10 @@ index 0000000000000000000000000000000000000000..c16b229ac4c6af87e961e2b8ffef9d1e
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c0179caf1589e4e72bc4256b1b5d3079b95159ef
+index 0000000000000000000000000000000000000000..973316787d7763e99866a67a2080279af30672f9
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
-@@ -0,0 +1,469 @@
+@@ -0,0 +1,484 @@
 +import AccountContext
 +import AlertComponent
 +import AlertUI
@@ -25187,6 +25324,19 @@ index 0000000000000000000000000000000000000000..c0179caf1589e4e72bc4256b1b5d3079
 +            return ActionDisposable { _ = cancelled.swap(true) }
 +        }
 +    }
++    // A detail page has its own live archive. Stop the browser reader and
++    // pending filter together while it is covered or the app is in background.
++    let visibility = ValuePromise<Bool>(true, ignoreRepeated: true)
++    let visibleSignal = combineLatest(visibility.get(), context.sharedContext.applicationBindings.applicationInForeground)
++    |> deliverOnMainQueue
++    |> map { visible, foreground in visible && foreground }
++    |> distinctUntilChanged
++    |> mapToSignal { active -> Signal<XGramArchiveListSnapshot, NoError> in
++        visibleRemoval = nil
++        visibleIds.removeAll()
++        guard active else { return .never() }
++        return signal
++    }
 +    |> map { snapshot -> (ItemListControllerState, (ItemListNodeState, Any)) in
 +        let presentation = snapshot.presentation
 +        let data = ItemListPresentationData(presentation)
@@ -25200,9 +25350,11 @@ index 0000000000000000000000000000000000000000..c0179caf1589e4e72bc4256b1b5d3079
 +        let list = ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled)
 +        return (navigation, (list, XGramArchiveBrowserArguments(context: context, run: run)))
 +    }
-+    let controller = ItemListController(context: context, state: signal)
++    let controller = ItemListController(context: context, state: visibleSignal)
 +    owner = controller
++    controller.didDisappear = { _ in visibility.set(false) }
 +    controller.didAppear = { [weak controller] firstTime in
++        visibility.set(true)
 +        if firstTime, let controller { swipe.install(on: controller) }
 +    }
 +    controller.titleControlValueChanged = { index in
@@ -28588,10 +28740,10 @@ index 0000000000000000000000000000000000000000..bca4db9113d78fa168cfc820b7100af7
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..64a0215f8f76bf74720c2627d18de694e0c1b275
+index 0000000000000000000000000000000000000000..e4985c993e567ecbe80ab97c576aca9cdc23e734
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageArchive.swift
-@@ -0,0 +1,1175 @@
+@@ -0,0 +1,1195 @@
 +import CryptoKit
 +import Foundation
 +import Postbox
@@ -29270,6 +29422,7 @@ index 0000000000000000000000000000000000000000..64a0215f8f76bf74720c2627d18de694
 +    }
 +    let directory = captures.compactMap(\.mediaPath).first.map { XGramArchiveBlob.directory(mediaPath: $0, keyId: keyId) }
 +    var files: [XGramArchiveBlob] = []
++    var attachmentFailure: Error?
 +    // A replay can see the same resource before and after the cache is filled.
 +    // Only schedule work for the UUID that actually survived deduplication.
 +    var downloads: [XGramArchiveAttachmentDownload] = []
@@ -29326,6 +29479,7 @@ index 0000000000000000000000000000000000000000..64a0215f8f76bf74720c2627d18de694
 +                    if let download = capture.download { transfer(download, to: message.id) }
 +                    continue
 +                }
++                attachmentFailure = error
 +                message.attachment = message.attachment?.withByteCount(0)
 +            }
 +        }
@@ -29353,7 +29507,10 @@ index 0000000000000000000000000000000000000000..64a0215f8f76bf74720c2627d18de694
 +    if let continuation {
 +        transaction.setPreferencesEntry(key: xgramArchiveIndexKey, value: continuation)
 +    }
-+    if transaction.getPreferencesEntry(key: xgramArchiveWriteIssueKey) != nil {
++    // A saved text row does not imply its local media reached disk.
++    if let attachmentFailure {
++        xgramArchiveWriteFailed(attachmentFailure, transaction: transaction)
++    } else if transaction.getPreferencesEntry(key: xgramArchiveWriteIssueKey) != nil {
 +        transaction.setPreferencesEntry(key: xgramArchiveWriteIssueKey, value: nil)
 +    }
 +    return downloads
@@ -29374,7 +29531,12 @@ index 0000000000000000000000000000000000000000..64a0215f8f76bf74720c2627d18de694
 +    guard let part = XGramArchivePart.containing(download.archiveId, transaction: transaction),
 +          part.rows.entries.contains(where: { xgramArchiveCanComplete(download, entry: $0, settings: settings) }) else { return nil }
 +    let directory = XGramArchiveBlob.directory(mediaPath: download.mediaPath, keyId: part.keyId)
-+    return try? XGramArchiveBlob(directory: directory, messageId: download.archiveId, size: download.attachment.byteCount, key: part.key)
++    do {
++        return try XGramArchiveBlob(directory: directory, messageId: download.archiveId, size: download.attachment.byteCount, key: part.key)
++    } catch {
++        xgramArchiveWriteFailed(error, transaction: transaction)
++        return nil
++    }
 +}
 +
 +func storeXGramArchiveDownloadedAttachment(_ download: XGramArchiveAttachmentDownload, file: XGramArchiveBlob, transaction: Transaction) {
@@ -29389,12 +29551,20 @@ index 0000000000000000000000000000000000000000..64a0215f8f76bf74720c2627d18de694
 +    var entries = oldEntries
 +    var attachment = download.attachment
 +    attachment.blobId = file.fileId
-+    if attachment.video != nil, let preview = oldEntries[index].attachment, preview.isThumbnail == true,
-+       let id = preview.blobId, preview.byteCount > 0 {
++    // Preserve the existing encrypted preview for large photos, too. The
++    // browser can display it without exporting the full original on each scroll.
++    let keepImagePreview = attachment.sticker == nil && attachment.byteCount > 2 * 1024 * 1024
++        && attachment.mimeType.lowercased().hasPrefix("image/")
++    if attachment.video != nil || keepImagePreview, let preview = oldEntries[index].attachment, preview.isThumbnail == true,
++       let id = preview.blobId, preview.byteCount > 0, preview.byteCount <= XGramArchiveBlob.blockSize {
 +        attachment.poster = XGramArchivedMessage.Attachment.Poster(id: id, size: preview.byteCount, stripped: preview.mimeType == "image/x-telegram-stripped")
 +    }
 +    entries[index] = entries[index].withAttachment(attachment)
-+    prepareXGramArchiveWrite(entries, part: part, files: [file], directory: file.directory)?(transaction)
++    guard let commit = prepareXGramArchiveWrite(entries, part: part, files: [file], directory: file.directory) else {
++        xgramArchiveWriteFailed(XGramArchiveIssue.write, transaction: transaction)
++        return
++    }
++    commit(transaction)
 +}
 +
 +// Prepare all encrypted replacements before applying a multi-part removal.
@@ -29702,9 +29872,11 @@ index 0000000000000000000000000000000000000000..64a0215f8f76bf74720c2627d18de694
 +        return removeXGramMessageArchive(postbox: self.postbox)
 +    }
 +
-+    /// Avoid decrypting an entire video to draw a row in chat.
++    /// Use the saved thumbnail without exporting the original attachment.
 +    func xgramArchivePoster(message: XGramArchivedMessage) -> Signal<(Data, Bool)?, NoError> {
-+        guard let attachment = message.attachment, let poster = attachment.poster else { return .single(nil) }
++        guard let attachment = message.attachment, let poster = attachment.poster,
++              poster.size > 0, poster.size <= XGramArchiveBlob.blockSize,
++              !poster.stripped || poster.size <= 128 * 1024 else { return .single(nil) }
 +        return xgramArchiveSource(postbox: self.postbox, id: message.id, expected: attachment)
 +        |> map { source -> (Data, Bool)? in
 +            guard let source else { return nil }
