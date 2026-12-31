@@ -7078,15 +7078,15 @@ index 0000000000000000000000000000000000000000..91e4476b6ffa69a0d7f7c948a5e50c3b
 +}
 diff --git a/build-system/xgram/ChatToolChecks.swift b/build-system/xgram/ChatToolChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9dd3386dae849d3c2d7d54473e88baa7b22b5711
+index 0000000000000000000000000000000000000000..14face5b20bf0bad0bb5319a8de04cb3a1be69a2
 --- /dev/null
 +++ b/build-system/xgram/ChatToolChecks.swift
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,76 @@
 +import Foundation
 +
 +@main
 +struct ChatToolChecks {
-+    static func main() throws {
++    static func main() async throws {
 +        for n in [0, 1, 2, 3, 4, 5, 10, 100, 1000] {
 +            for premium in [false, true] {
 +                var facts = SettingsFacts()
@@ -7111,6 +7111,50 @@ index 0000000000000000000000000000000000000000..9dd3386dae849d3c2d7d54473e88baa7
 +        let library = XGramTextLibrary(replies: [XGramTextEntry("Добрый день!")], searches: [XGramTextEntry("order,invoice")])
 +        let copy = try JSONDecoder().decode(XGramTextLibrary.self, from: JSONEncoder().encode(library))
 +        precondition(copy == library)
++        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++        defer { try? FileManager.default.removeItem(at: directory) }
++        let store = XGramTextStore(directory: directory)
++        let empty = try await store.load(account: "a")
++        precondition(empty == XGramTextLibrary())
++        try await store.save(library, replacing: empty, account: "a")
++        let other = try await store.load(account: "b")
++        precondition(other == empty)
++        do {
++            try await store.save(empty, replacing: empty, account: "a")
++            preconditionFailure("stale form removed newer data")
++        } catch let conflict as XGramTextStore.Conflict {
++            precondition(conflict.current == library)
++        }
++        let afterConflict = try await store.load(account: "a")
++        precondition(afterConflict == library)
++        try await store.save(empty, replacing: library, account: "a")
++        let writes = await withTaskGroup(of: Bool.self) { group in
++            for index in 0 ..< 8 {
++                group.addTask {
++                    let value = XGramTextLibrary(replies: [XGramTextEntry("Test \(index)")])
++                    do {
++                        try await store.save(value, replacing: empty, account: "a")
++                        return true
++                    } catch is XGramTextStore.Conflict { return false }
++                    catch { preconditionFailure("unexpected storage failure") }
++                }
++            }
++            var count = 0
++            for await accepted in group where accepted { count += 1 }
++            return count
++        }
++        precondition(writes == 1)
++        let file = directory.appendingPathComponent("61.json")
++        let broken = Data([0xff])
++        try broken.write(to: file)
++        do {
++            try await store.save(library, replacing: empty, account: "a")
++            preconditionFailure("malformed file was overwritten")
++        } catch is DecodingError {}
++        let bytes = try Data(contentsOf: file)
++        precondition(bytes == broken)
++        let inaccessible = try? await XGramTextStore(directory: file).load(account: "b")
++        precondition(inaccessible == nil)
 +        print("Account rows passed for 0...1000 other accounts in 18 cases. Text tools passed.")
 +    }
 +}
@@ -9735,10 +9779,10 @@ index 0000000000000000000000000000000000000000..3c6dbfb14a013a0b8431c60be93846db
 +    unittest.main()
 diff --git a/build-system/xgram/test_chat_tools.py b/build-system/xgram/test_chat_tools.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..61fa99e4329290e9e31b15bd0dc51a71fcf0f9f4
+index 0000000000000000000000000000000000000000..61627d34b252126b98a31bc4babe5c581394ead4
 --- /dev/null
 +++ b/build-system/xgram/test_chat_tools.py
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,85 @@
 +from pathlib import Path
 +import subprocess
 +import sys
@@ -9769,7 +9813,17 @@ index 0000000000000000000000000000000000000000..61fa99e4329290e9e31b15bd0dc51a71
 +
 +    def test_chat_tool_cancel_and_save_failures(self):
 +        view = (CHAT / "XGramChatToolsView.swift").read_text(encoding="utf-8")
-+        self.assertIn("guard save(value) else { return }", view)
++        self.assertIn("try await XGramTextStore.shared.load(", view)
++        save = view.split("private func save(", 1)[1].split("private func copy(", 1)[0]
++        self.assertLess(save.index("try await XGramTextStore.shared.save("), save.index("onSuccess()"))
++        self.assertIn("library = conflict.current", save)
++        self.assertIn("save(value) {\n                    editingReply = nil\n                    tab = 1", view)
++        self.assertIn(".interactiveDismissDisabled(saving)", view)
++        model = (CHAT / "XGramTextTools.swift").read_text(encoding="utf-8")
++        self.assertIn("actor XGramTextStore", model)
++        self.assertIn("guard current == expected", model)
++        self.assertIn(".fileReadNoSuchFile", model)
++        self.assertNotIn("fileExists(atPath:", model)
 +        self.assertIn("task?.cancel()\n        task = nil", view)
 +        self.assertIn("Task.detached(priority: .userInitiated)", view)
 +        self.assertIn("guard !Task.isCancelled else { return }", view)
@@ -43497,10 +43551,10 @@ index 0000000000000000000000000000000000000000..031c1a38b1d17a57bc10f087e4020c6c
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift b/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b9cefbc1b3ac4874f6bc07ca502c387e1e082d79
+index 0000000000000000000000000000000000000000..5eb29dd66416e6889d1d58f62ce10a644832102e
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramChatToolsView.swift
-@@ -0,0 +1,485 @@
+@@ -0,0 +1,513 @@
 +import Foundation
 +#if canImport(TelegramCore)
 +import TelegramCore
@@ -43599,9 +43653,12 @@ index 0000000000000000000000000000000000000000..b9cefbc1b3ac4874f6bc07ca502c387e
 +    @State private var previous: String?
 +    @State private var library = XGramTextLibrary()
 +    @State private var libraryReady = false
++    @State private var loadFailed = false
++    @State private var loadAttempt = 0
++    @State private var saving = false
 +    @State private var editingReply: UUID?
 +    @State private var notice: String?
-+    private var busy: Bool { task != nil }
++    private var busy: Bool { saving || task != nil }
 +    @State private var shareText = false
 +    @State private var task: Task<Void, Never>?
 +    @Environment(\.dismiss) private var dismiss
@@ -43633,16 +43690,27 @@ index 0000000000000000000000000000000000000000..b9cefbc1b3ac4874f6bc07ca502c387e
 +        text = value
 +    }
 +
-+    @discardableResult
-+    private func save(_ value: XGramTextLibrary) -> Bool {
-+        guard libraryReady else { return false }
-+        do {
-+            try value.save(account: account)
-+            library = value
-+            return true
-+        } catch {
-+            notice = ru ? "Не удалось сохранить данные на устройстве." : "Could not save the changes on this device."
-+            return false
++    private func save(_ value: XGramTextLibrary, onSuccess: @escaping () -> Void = {}) {
++        guard libraryReady, !busy else { return }
++        let expected = library
++        saving = true
++        Task { @MainActor in
++            defer { saving = false }
++            do {
++                try await XGramTextStore.shared.save(value, replacing: expected, account: account)
++                library = value
++                onSuccess()
++            } catch let conflict as XGramTextStore.Conflict {
++                library = conflict.current
++                if let id = editingReply, expected.replies.first(where: { $0.id == id }) != conflict.current.replies.first(where: { $0.id == id }) {
++                    editingReply = nil
++                    notice = ru ? "Этот ответ изменили или удалили в другом окне. Ваш текст остался в редакторе. Его можно сохранить как новый ответ." : "This reply was changed or removed elsewhere. Your draft is still in the editor. You can save it as a new reply."
++                } else {
++                    notice = ru ? "Список изменился в другом окне. Проверьте обновлённый список и повторите действие." : "The list changed elsewhere. Review the refreshed list and try again."
++                }
++            } catch {
++                notice = ru ? "Не удалось сохранить изменения на устройстве. Повторите попытку." : "Couldn't save changes on this device. Try again."
++            }
 +        }
 +    }
 +
@@ -43788,9 +43856,10 @@ index 0000000000000000000000000000000000000000..b9cefbc1b3ac4874f6bc07ca502c387e
 +                } else if !value.replies.contains(where: { $0.text == text }) {
 +                    value.replies.insert(XGramTextEntry(text), at: 0)
 +                }
-+                guard save(value) else { return }
-+                editingReply = nil
-+                tab = 1
++                save(value) {
++                    editingReply = nil
++                    tab = 1
++                }
 +            } label: {
 +                Label(editingReply == nil ? (ru ? "В быстрые ответы" : "Save as quick reply") : (ru ? "Сохранить изменения" : "Update quick reply"), systemImage: "text.bubble")
 +            }.disabled(!libraryReady)
@@ -43840,7 +43909,7 @@ index 0000000000000000000000000000000000000000..b9cefbc1b3ac4874f6bc07ca502c387e
 +                    Button(role: .destructive) {
 +                        var value = library
 +                        value.replies.removeAll { $0.id == item.id }
-+                        if save(value), editingReply == item.id { editingReply = nil }
++                        save(value) { if editingReply == item.id { editingReply = nil } }
 +                    } label: { Image(systemName: "trash") }
 +                    Button {
 +                        replace(item.text)
@@ -43884,7 +43953,7 @@ index 0000000000000000000000000000000000000000..b9cefbc1b3ac4874f6bc07ca502c387e
 +                        Button(role: .destructive) {
 +                            var value = library
 +                            value.searches.removeAll { $0.id == entry.id }
-+                            if save(value), search == entry.text { search = "" }
++                            save(value) { if search == entry.text { search = "" } }
 +                        } label: { Image(systemName: "trash") }
 +                    }
 +            }
@@ -43942,6 +44011,14 @@ index 0000000000000000000000000000000000000000..b9cefbc1b3ac4874f6bc07ca502c387e
 +                    Text(ru ? "Ответы" : "Replies").tag(1)
 +                    Text(ru ? "Чат" : "Chat").tag(2)
 +                }.pickerStyle(.segmented).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
++                if !libraryReady {
++                    if loadFailed {
++                        Text(ru ? "Не удалось загрузить быстрые ответы и фильтры с устройства." : "Couldn't load quick replies and filters from this device.")
++                        Button(ru ? "Повторить загрузку" : "Retry loading") { loadAttempt += 1 }
++                    } else {
++                        ProgressView()
++                    }
++                }
 +                switch tab {
 +                case 1: replies
 +                case 2: conversation
@@ -43955,10 +44032,10 @@ index 0000000000000000000000000000000000000000..b9cefbc1b3ac4874f6bc07ca502c387e
 +            .navigationBarTitleDisplayMode(.inline)
 +            .toolbar {
 +                ToolbarItem(placement: .cancellationAction) {
-+                    Button(ru ? "Закрыть" : "Close") { dismiss() }
++                    Button(ru ? "Закрыть" : "Close") { dismiss() }.disabled(saving)
 +                }
 +                ToolbarItem(placement: .confirmationAction) {
-+                    if busy {
++                    if task != nil {
 +                        Button(ru ? "Отмена" : "Cancel") { cancelWork() }
 +                    }
 +                }
@@ -43974,13 +44051,18 @@ index 0000000000000000000000000000000000000000..b9cefbc1b3ac4874f6bc07ca502c387e
 +            } message: { Text(notice ?? "") }
 +        }
 +        .navigationViewStyle(.stack)
-+        .onAppear {
++        .interactiveDismissDisabled(saving)
++        .task(id: loadAttempt) {
++            // Returning from a child screen must not replace the draft's baseline.
++            guard !libraryReady else { return }
++            loadFailed = false
 +            do {
-+                library = try XGramTextLibrary.load(account: account)
++                let loaded = try await XGramTextStore.shared.load(account: account)
++                guard !Task.isCancelled else { return }
++                library = loaded
 +                libraryReady = true
 +            } catch {
-+                libraryReady = false
-+                notice = ru ? "Локальное хранилище недоступно." : "Local storage is unavailable."
++                if !Task.isCancelled { loadFailed = true }
 +            }
 +        }
 +        .onDisappear { cancelWork() }
@@ -46230,13 +46312,13 @@ index 0000000000000000000000000000000000000000..f15a4a87dc21caf83edc7be31006228a
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramTextTools.swift b/submodules/TelegramUI/Sources/Chat/XGramTextTools.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..8918cddd06278bed18f2eb2cd32895ee14689478
+index 0000000000000000000000000000000000000000..e39145ab79433a64ecd7512f2eb3b14f4b3a25f7
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramTextTools.swift
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,166 @@
 +import Foundation
 +
-+struct XGramTextEntry: Identifiable, Codable, Equatable {
++struct XGramTextEntry: Identifiable, Codable, Equatable, Sendable {
 +    let id: UUID
 +    var text: String
 +
@@ -46246,12 +46328,20 @@ index 0000000000000000000000000000000000000000..8918cddd06278bed18f2eb2cd32895ee
 +    }
 +}
 +
-+struct XGramTextLibrary: Codable, Equatable {
++struct XGramTextLibrary: Codable, Equatable, Sendable {
 +    var replies: [XGramTextEntry] = []
 +    var searches: [XGramTextEntry] = []
++}
 +
-+    private static func url(account: String) throws -> URL {
-+        let folder = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
++actor XGramTextStore {
++    static let shared = XGramTextStore()
++    struct Conflict: Error { let current: XGramTextLibrary }
++    private let directory: URL?
++
++    init(directory: URL? = nil) { self.directory = directory }
++
++    private func url(account: String) throws -> URL {
++        let folder = try directory ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
 +            .appendingPathComponent("XGramTools", isDirectory: true)
 +        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 +        var location = folder
@@ -46262,23 +46352,31 @@ index 0000000000000000000000000000000000000000..8918cddd06278bed18f2eb2cd32895ee
 +        return folder.appendingPathComponent(name + ".json")
 +    }
 +
-+    static func load(account: String) throws -> Self {
-+        let file = try url(account: account)
-+        guard FileManager.default.fileExists(atPath: file.path) else { return Self() }
-+        return try JSONDecoder().decode(Self.self, from: Data(contentsOf: file))
++    private func read(_ file: URL) throws -> XGramTextLibrary {
++        do {
++            return try JSONDecoder().decode(XGramTextLibrary.self, from: Data(contentsOf: file))
++        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
++            return XGramTextLibrary()
++        }
 +    }
 +
-+    func save(account: String) throws {
-+        let file = try Self.url(account: account)
-+        if replies.isEmpty && searches.isEmpty {
-+            if FileManager.default.fileExists(atPath: file.path) {
-+                try FileManager.default.removeItem(at: file)
-+            }
++    func load(account: String) throws -> XGramTextLibrary {
++        return try read(url(account: account))
++    }
++
++    // No suspension between validating the editor's snapshot and committing it.
++    func save(_ value: XGramTextLibrary, replacing expected: XGramTextLibrary, account: String) throws {
++        let file = try url(account: account)
++        let current = try read(file)
++        guard current == expected else { throw Conflict(current: current) }
++        guard current != value else { return }
++        if value.replies.isEmpty && value.searches.isEmpty {
++            try FileManager.default.removeItem(at: file)
 +        } else {
 +            #if os(iOS)
-+            try JSONEncoder().encode(self).write(to: file, options: [.atomic, .completeFileProtection])
++            try JSONEncoder().encode(value).write(to: file, options: [.atomic, .completeFileProtection])
 +            #else
-+            try JSONEncoder().encode(self).write(to: file, options: .atomic)
++            try JSONEncoder().encode(value).write(to: file, options: .atomic)
 +            #endif
 +        }
 +    }
