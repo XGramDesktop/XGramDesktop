@@ -10636,10 +10636,10 @@ index 0000000000000000000000000000000000000000..86160f514a45024182d4dfd045c4f68a
 +            subprocess.run([exe], check=True, timeout=120)
 diff --git a/build-system/xgram/test_hub_archive.py b/build-system/xgram/test_hub_archive.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..99de81523178ddef89162dcf26cb9a0325d8a3ac
+index 0000000000000000000000000000000000000000..a8fed932536eb4e161c3bdfd8b9a56a28dd3b6e6
 --- /dev/null
 +++ b/build-system/xgram/test_hub_archive.py
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,196 @@
 +import json
 +from pathlib import Path
 +import platform
@@ -10719,7 +10719,7 @@ index 0000000000000000000000000000000000000000..99de81523178ddef89162dcf26cb9a03
 +        self.assertIn("cancelled.swap(true)", browser)
 +        self.assertIn("guard !cancelled.with", browser)
 +        self.assertIn("searchQueue.async", browser)
-+        self.assertIn("guard visibleIds.contains(message.id)", browser)
++        self.assertIn("guard visibleRemoval?.ids.contains(message.id) == true", browser)
 +        snapshot = browser.split("private struct XGramArchiveListSnapshot", 1)[1].split("private final class", 1)[0]
 +        self.assertLess(snapshot.index("archive.matchingEntries("), snapshot.index("DateFormatter()"))
 +        self.assertIn("isCancelled()", snapshot)
@@ -10734,9 +10734,14 @@ index 0000000000000000000000000000000000000000..99de81523178ddef89162dcf26cb9a03
 +        browser = (ui / "XGramMessageArchiveController.swift").read_text(encoding="utf-8")
 +        # A filter update can be queued while the previous button is still on screen.
 +        self.assertFalse("var clearVisible" in browser)
-+        self.assertIn("removal: XGramArchiveRemoval(ids: Set(visibleIds), scope: scope)", browser)
++        self.assertIn("removal = XGramArchiveRemoval(ids: Set(visibleIds), scope: scope)", browser)
 +        self.assertIn("run(.clear(removal))", browser)
 +        self.assertIn("ids: removal.ids, scope: removal.scope", browser)
++        self.assertIn("guard let owner, visibleRemoval == removal", browser)
++        flow = browser.split("let signal = combineLatest", 1)[1]
++        self.assertLess(flow.index("visibleRemoval = nil"), flow.index("searchQueue.async"))
++        self.assertLess(flow.index("subscriber.putNext(snapshot)"), flow.index("visibleRemoval = snapshot.removal"))
++        self.assertIn("guard !submitted, owner?.window != nil", browser)
 +        pager = (ui / "XGramArchivePager.swift").read_text(encoding="utf-8")
 +        self.assertLess(pager.index("self.pages.finishSwipe(index:"), pager.index("if let snapshot = self.pendingSnapshot"))
 +        self.assertIn("self.pages.finishRemoval(id: id)", pager)
@@ -21996,10 +22001,10 @@ index 0000000000000000000000000000000000000000..af0e46a63b12ea4624acece7b216ecd2
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..46e10e7809cd6ce9a7cd09f6c776c2ae15343a55
+index 0000000000000000000000000000000000000000..c0179caf1589e4e72bc4256b1b5d3079b95159ef
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
-@@ -0,0 +1,461 @@
+@@ -0,0 +1,469 @@
 +import AccountContext
 +import AlertComponent
 +import AlertUI
@@ -22109,7 +22114,7 @@ index 0000000000000000000000000000000000000000..46e10e7809cd6ce9a7cd09f6c776c2ae
 +    let confirmation = textAlertController(context: context, title: title, text: body, actions: [
 +        TextAlertAction(type: .genericAction, title: strings.Common_Cancel, action: {}),
 +        TextAlertAction(type: .destructiveAction, title: strings.Common_Delete, action: { [weak owner] in
-+            guard !submitted else { return }
++            guard !submitted, owner?.window != nil else { return }
 +            submitted = true
 +            let _ = (context.account.removeXGramArchivedMessages(ids: ids)
 +            |> deliverOnMainQueue).startStandalone(next: { [weak owner] success in
@@ -22269,6 +22274,7 @@ index 0000000000000000000000000000000000000000..46e10e7809cd6ce9a7cd09f6c776c2ae
 +    let tabs: [String]
 +    let filter: XGramArchiveChatKind
 +    let ids: [UUID]
++    let removal: XGramArchiveRemoval?
 +    let entries: [XGramArchiveBrowserEntry]
 +
 +    static func prepare(presentation: PresentationData, archive: XGramMessageArchiveView, peerId: EnginePeer.Id?, threadId: Int64?, index: Int, search: String, filter: XGramArchiveChatKind, isCancelled: () -> Bool) -> Self? {
@@ -22309,11 +22315,13 @@ index 0000000000000000000000000000000000000000..46e10e7809cd6ce9a7cd09f6c776c2ae
 +        } else {
 +            summary = ru ? "Записей — \(matches.count)  ·  Вложения — \(size)" : "Records — \(matches.count)  ·  Attachments — \(size)"
 +        }
++        var removal: XGramArchiveRemoval?
 +        if !matches.isEmpty {
 +            let scope = [title, tabs[index], filter == .all ? "" : filter.title(ru: ru), search].filter { !$0.isEmpty }.joined(separator: " · ")
++            removal = XGramArchiveRemoval(ids: Set(visibleIds), scope: scope)
 +            entries.append(XGramArchiveBrowserEntry(section: 0, position: 3, stableId: "clear",
 +                title: ru ? "Очистить (\(matches.count))" : "Clear (\(matches.count))",
-+                removal: XGramArchiveRemoval(ids: Set(visibleIds), scope: scope)))
++                removal: removal))
 +        }
 +        entries.append(XGramArchiveBrowserEntry(section: 0, position: 4, stableId: "summary", title: summary))
 +        let formatter = DateFormatter()
@@ -22329,7 +22337,7 @@ index 0000000000000000000000000000000000000000..46e10e7809cd6ce9a7cd09f6c776c2ae
 +            let detail = (message.isViewOnce ? xgramArchiveEventName(message, russian: ru) + " · " : "") + xgramArchiveEventLabel(message, formatter: formatter, ru: ru)
 +            entries.append(XGramArchiveBrowserEntry(section: 1, position: position, stableId: message.id.uuidString, title: name, subtitle: preview, detail: detail, message: message))
 +        }
-+        return Self(presentation: presentation, index: index, tabs: tabs, filter: filter, ids: visibleIds, entries: entries)
++        return Self(presentation: presentation, index: index, tabs: tabs, filter: filter, ids: visibleIds, removal: removal, entries: entries)
 +    }
 +}
 +
@@ -22383,6 +22391,7 @@ index 0000000000000000000000000000000000000000..46e10e7809cd6ce9a7cd09f6c776c2ae
 +    let tab = ValuePromise<Int>(swipe.index, ignoreRepeated: true)
 +    let refresh = ValuePromise<Bool>(true, ignoreRepeated: false)
 +    var visibleIds: [UUID] = []
++    var visibleRemoval: XGramArchiveRemoval?
 +    let chatKind = ValuePromise<XGramArchiveChatKind>(.all, ignoreRepeated: true)
 +    var selectedKind: XGramArchiveChatKind = .all
 +    let run: (XGramArchiveBrowserAction) -> Void = { action in
@@ -22405,10 +22414,10 @@ index 0000000000000000000000000000000000000000..46e10e7809cd6ce9a7cd09f6c776c2ae
 +        case .retry:
 +            refresh.set(true)
 +        case let .clear(removal):
-+            guard let owner else { return }
++            guard let owner, visibleRemoval == removal else { return }
 +            xgramConfirmArchiveRemoval(context: context, owner: owner, ids: removal.ids, scope: removal.scope, closeDetail: false)
 +        case let .open(message):
-+            guard visibleIds.contains(message.id) else { return }
++            guard visibleRemoval?.ids.contains(message.id) == true else { return }
 +            owner?.view.endEditing(true)
 +            owner?.push(xgramArchiveMessageController(context: context, message: message, visibleIds: visibleIds))
 +        }
@@ -22419,6 +22428,9 @@ index 0000000000000000000000000000000000000000..46e10e7809cd6ce9a7cd09f6c776c2ae
 +    let signal = combineLatest(context.sharedContext.presentationData, archiveSignal, tab.get(), query.get(), chatKind.get())
 +    |> deliverOnMainQueue
 +    |> mapToSignal { presentation, archive, index, search, filter -> Signal<XGramArchiveListSnapshot, NoError> in
++        // The text field already shows the new query while the worker is
++        // filtering. Old list actions must wait for the corresponding result.
++        visibleRemoval = nil
 +        return Signal { subscriber in
 +            let cancelled = Atomic<Bool>(value: false)
 +            searchQueue.async {
@@ -22444,6 +22456,7 @@ index 0000000000000000000000000000000000000000..46e10e7809cd6ce9a7cd09f6c776c2ae
 +        let entries = snapshot.entries
 +        selectedKind = snapshot.filter
 +        visibleIds = snapshot.ids
++        visibleRemoval = snapshot.removal
 +        let navigation = ItemListControllerState(presentationData: data, title: .sectionControl(tabs, index), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentation.strings.Common_Back), animateChanges: !UIAccessibility.isReduceMotionEnabled)
 +        let list = ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: !UIAccessibility.isReduceMotionEnabled)
 +        return (navigation, (list, XGramArchiveBrowserArguments(context: context, run: run)))
