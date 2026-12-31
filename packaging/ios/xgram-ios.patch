@@ -9705,10 +9705,10 @@ index 0000000000000000000000000000000000000000..69735b6a0024918d7c15dcbdd418f720
 +        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
 diff --git a/build-system/xgram/test_history_load.py b/build-system/xgram/test_history_load.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..dcf5fbe53088dca967d26229ef3a537a3bdbacd6
+index 0000000000000000000000000000000000000000..fced818193eb4d979e06ed03c8958afcbc1757c3
 --- /dev/null
 +++ b/build-system/xgram/test_history_load.py
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,199 @@
 +"""Run production filter code with inert identifiers and a disposable preferences suite."""
 +from pathlib import Path
 +import platform
@@ -9815,12 +9815,14 @@ index 0000000000000000000000000000000000000000..dcf5fbe53088dca967d26229ef3a537a
 +    if name == "48" {
 +        precondition(hits >= 3900 && hits <= 4000 && warmup >= 190)
 +    } else {
-+        precondition(hits == 4000 && warmup == 200)
++        precondition(hits == 4000 && warmup == 200, "\(name) warmup=\(warmup) hits=\(hits)")
 +    }
 +    print("XGRAM_HISTORY", name, "20x1000", "hits", hits, "median_ms", samples.sorted()[10], "peak_warm_bytes", before, "peak_end_bytes", rss())
 +}
 +bench("48", baseline.matches)
 +bench("candidate", current.matches)
++let folded = try XGramMessageFilter(pattern: "OFFER", ignoreCase: true)
++bench("candidate_folded", folded.matches)
 +bench("candidate_rules_2accounts", { text in
 +    let filtered = hidden(a, p, text)
 +    precondition(!hidden(b, p, text))
@@ -10512,10 +10514,10 @@ index 0000000000000000000000000000000000000000..63f5477451ebd240f3861281f1ac796c
 +        self.assertIn("maxMessageLength", content)
 diff --git a/build-system/xgram/test_lab_b07.py b/build-system/xgram/test_lab_b07.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..24008a1e78ee6063c2594c2d354e14ad5a084018
+index 0000000000000000000000000000000000000000..3ec3fa4f182718e5d71ae4fda56490a4aceddeea
 --- /dev/null
 +++ b/build-system/xgram/test_lab_b07.py
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,58 @@
 +from pathlib import Path
 +import unittest
 +import tempfile
@@ -10555,6 +10557,16 @@ index 0000000000000000000000000000000000000000..24008a1e78ee6063c2594c2d354e14ad
 +            runner.write_text('import Foundation\n' + pattern + rule + 'enum Check {\n' + validate + '''}
 +let regex = try XGramMessageFilter(pattern: "yes", ignoreCase: true)
 +precondition(regex.matches("YES") && !regex.matches("No"))
++// Reproduce a descheduled worker without relying on a slow host.
++let literal = try XGramMessageFilter(pattern: "Слово", ignoreCase: true)
++let exception = try XGramMessageFilter(pattern: "allowed", ignoreCase: true)
++let generic = try XGramMessageFilter(pattern: "^слово.+", ignoreCase: true)
++precondition(literal.evaluate("сЛОВО", deadline: 0) == true)
++precondition(literal.evaluate("эмодзи 🦊", deadline: 0) == false)
++precondition(exception.evaluate("OFFER ALLOWED", deadline: 0) == true)
++precondition(generic.evaluate("СЛОВО!", deadline: 0) == nil)
++let tail = String(repeating: "а", count: 4095) + "🦊слово"
++precondition(literal.evaluate(tail, deadline: 0) == false)
 +let sample = XGramFilterRule(pattern: "^hello")
 +let valid = try Check.validatedRules(JSONEncoder().encode([sample]))
 +precondition(valid == [sample])
@@ -24820,10 +24832,10 @@ index 0000000000000000000000000000000000000000..68419697a81b413af7d244e9dda6eb5d
 +}
 diff --git a/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift b/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..bddd1dbd7e76f40b420ae6f3bf95e569ad78159f
+index 0000000000000000000000000000000000000000..0404fc9134fe8a700db92a54eddc5e9bf31868a2
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Settings/XGramMessageFilter.swift
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,272 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -24842,9 +24854,9 @@ index 0000000000000000000000000000000000000000..bddd1dbd7e76f40b420ae6f3bf95e569
 +            throw ValidationError.invalidLength
 +        }
 +        self.expression = try NSRegularExpression(pattern: pattern, options: ignoreCase ? [.caseInsensitive] : [])
-+        // Exact, case-sensitive strings have no backtracking. They need no regex
-+        // progress callback that could expire while a worker is descheduled.
-+        self.fixedString = !ignoreCase && NSRegularExpression.escapedPattern(for: pattern) == pattern ? pattern : nil
++        // Literal searches cannot backtrack. A delayed worker must not miss a
++        // match just because it resumed after the regular-expression deadline.
++        self.fixedString = NSRegularExpression.escapedPattern(for: pattern) == pattern ? pattern : nil
 +    }
 +
 +    public func matches(_ text: String) -> Bool {
@@ -24860,6 +24872,10 @@ index 0000000000000000000000000000000000000000..bddd1dbd7e76f40b420ae6f3bf95e569
 +            if (0xd800...0xdbff).contains(code) { range.length -= 1 }
 +        }
 +        if let fixedString {
++            if self.expression.options.contains(.caseInsensitive) {
++                // Preserve ICU case folding, including non-Latin alphabets.
++                return self.expression.firstMatch(in: text, options: [], range: range) != nil
++            }
 +            return (text as NSString).range(of: fixedString, options: .literal, range: range).location != NSNotFound
 +        }
 +        guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
@@ -25078,7 +25094,7 @@ index 0000000000000000000000000000000000000000..bddd1dbd7e76f40b420ae6f3bf95e569
 +        let deadline = ProcessInfo.processInfo.systemUptime + 0.003
 +        var hits = false
 +        for (spec, expression) in expressions {
-+            guard ProcessInfo.processInfo.systemUptime < deadline, let result = expression.evaluate(text, deadline: deadline) else { return nil }
++            guard let result = expression.evaluate(text, deadline: deadline) else { return nil }
 +            if result != spec.inverted {
 +                if spec.exception { return false }
 +                hits = true
