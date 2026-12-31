@@ -15271,6 +15271,50 @@ index 0000000000000000000000000000000000000000..7ee965196a2727be4f970bef421db151
 +        self.assertIn("progress = false", task.split(".onDisappear", 1)[1])
 +        self.assertIn("!Task.isCancelled", task)
 +        self.assertNotIn("translations[id] = response.targetText", task)
+diff --git a/build-system/xgram/test_transfer_lifetime.py b/build-system/xgram/test_transfer_lifetime.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3ae5aa22a77b23e1944eec05cdf99edc0c46b89f
+--- /dev/null
++++ b/build-system/xgram/test_transfer_lifetime.py
+@@ -0,0 +1,38 @@
++"""Keep account changes and late callbacks from acting on retired pickers."""
++import unittest
++from pathlib import Path
++
++CHAT = Path(__file__).resolve().parents[2] / "submodules/TelegramUI/Sources/Chat"
++PICK = (CHAT / "XGramCrossAccount.swift").read_text(encoding="utf-8")
++SHOT = (CHAT / "XGramSelectionShot.swift").read_text(encoding="utf-8")
++
++
++class TransferLifetime(unittest.TestCase):
++    def test_account_sheet_unsubscribes_and_rejects_late_double_taps(self):
++        picker = PICK.split("class XGramAccountRecipients", 1)[1].split("private struct XGramTransfer", 1)[0]
++        self.assertIn("viewDidAppear", picker)
++        self.assertIn("viewDidDisappear", picker)
++        self.assertIn("self.monitor.set(nil)", picker)
++        self.assertIn("deinit { self.monitor.dispose() }", picker)
++        self.assertIn("entries.indices.contains(indexPath.row)", picker)
++        self.assertIn("let action = self.choose else", picker)
++        self.assertIn("self.choose = nil", picker)
++        self.assertIn("self.entries.removeAll()", picker)
++
++    def test_revalidate_both_logins_after_dismissal_before_opening_peer_picker(self):
++        confirm = PICK.split("picker.choose =", 1)[1].split("makePeerSelectionController", 1)[0]
++        for marker in ["activeAccountContexts", "logins.primary?.account.id == primary", "$0.1 === target",
++                       "$0.1 === self.context", "!target.isFrozen", "pickerController.viewIfLoaded?.window"]:
++            self.assertIn(marker, confirm)
++        self.assertIn("self.context.sharedContext.activeAccountContexts", PICK.split("picker.choose =", 1)[0])
++
++    def test_snapshot_releases_the_png_even_if_the_access_read_hangs(self):
++        self.assertIn("validation.set(check { valid in", SHOT)
++        access = SHOT.split("check: { [weak self, weak picker]", 1)[1].split("let controller = UIHostingController", 1)[0]
++        self.assertIn("timeout(", access)
++        self.assertIn("return EmptyDisposable", access)
++        self.assertIn(".startStrict(", access)
++        self.assertNotIn(".startStandalone(", access)
++        self.assertIn("validation.set(nil)", SHOT.split("if !allowed {", 1)[1].split("dismiss()", 1)[0])
++        self.assertIn("validation.set(nil)", SHOT.split(".onDisappear", 1)[1])
++        self.assertIn("callback(revisions(latest) == versions)", access)
 diff --git a/build-system/xgram/test_xgram_journals.py b/build-system/xgram/test_xgram_journals.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..ef2eee6818f18485fd48f1a4e30912ba805e1b68
@@ -50642,10 +50686,10 @@ index 0000000000000000000000000000000000000000..541cbad8ca60d5b75cbff864ae2e16e0
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramCrossAccount.swift b/submodules/TelegramUI/Sources/Chat/XGramCrossAccount.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..06b3a2944b8f0e9ccced943f1da5f94a1afa654e
+index 0000000000000000000000000000000000000000..2907af52c45cf263eec199ddd3755c8420e54888
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramCrossAccount.swift
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,405 @@
 +import UIKit
 +import Foundation
 +import AccountContext
@@ -50690,13 +50734,38 @@ index 0000000000000000000000000000000000000000..06b3a2944b8f0e9ccced943f1da5f94a
 +private final class XGramAccountRecipients: UITableViewController {
 +    var entries: [(AccountContext, EnginePeer, Int32)] = []
 +    var choose: ((AccountContext, EnginePeer) -> Void)?
++    var available: Signal<Bool, NoError>?
++    private let monitor = MetaDisposable()
++
++    deinit { self.monitor.dispose() }
++
++    override func viewDidAppear(_ animated: Bool) {
++        super.viewDidAppear(animated)
++        guard let available, self.choose != nil else { return }
++        self.monitor.set((available |> deliverOnMainQueue).startStrict(next: { [weak self] valid in
++            if !valid { self?.close() }
++        }))
++    }
++
++    override func viewDidDisappear(_ animated: Bool) {
++        super.viewDidDisappear(animated)
++        self.monitor.set(nil)
++    }
++
 +    override func viewDidLoad() {
 +        super.viewDidLoad()
 +        tableView.rowHeight = UITableView.automaticDimension
 +        tableView.estimatedRowHeight = 56
 +        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(close))
 +    }
-+    @objc private func close() { dismiss(animated: true) }
++    @objc private func close() {
++        guard self.choose != nil else { return }
++        self.choose = nil
++        self.monitor.set(nil)
++        self.entries.removeAll()
++        self.tableView.reloadData()
++        dismiss(animated: true)
++    }
 +    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { entries.count }
 +    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
 +        let reuseId = "XGramRecipient"
@@ -50715,10 +50784,11 @@ index 0000000000000000000000000000000000000000..06b3a2944b8f0e9ccced943f1da5f94a
 +        return cell
 +    }
 +    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
++        guard entries.indices.contains(indexPath.row), let action = self.choose else { return }
 +        let (context, me, _) = entries[indexPath.row]
-+        let action = self.choose
 +        self.choose = nil
-+        dismiss(animated: true) { action?(context, me) }
++        self.monitor.set(nil)
++        dismiss(animated: true) { action(context, me) }
 +    }
 +}
 +
@@ -50893,25 +50963,45 @@ index 0000000000000000000000000000000000000000..06b3a2944b8f0e9ccced943f1da5f94a
 +                return
 +            }
 +            picker.title = ru ? "Отправить от имени" : "Send as"
++            // These rows belong to one login snapshot. Invalidate the sheet
++            // if a displayed login is retired instead of reusing its index.
++            let displayed = Set(picker.entries.map { ObjectIdentifier($0.0) })
++            picker.available = self.context.sharedContext.activeAccountContexts
++            |> map { [weak self] logins -> Bool in
++                guard let self, logins.primary?.account.id == primary,
++                      logins.accounts.contains(where: { $0.1 === self.context }) else { return false }
++                return displayed.isSubset(of: Set(logins.accounts.map { ObjectIdentifier($0.1) }))
++            }
++            |> distinctUntilChanged
 +            picker.choose = { [weak self, weak pickerController] target, me in
-+                guard let self, let pickerController, pickerController.navigationController != nil else { return }
-+                let controller = target.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: target, filter: [.onlyWriteable, .excludeDisabled, .excludeSecretChats, .doNotSearchMessages, .displayChatListRows], hasFilters: true, title: me.compactDisplayTitle, selectForumThreads: true, suggestedPeers: [me]))
-+                var chosen = false
-+                controller.peerSelected = { [weak self, weak controller] peer, thread in
-+                    guard let self, let controller, !chosen else { return }
-+                    chosen = true
-+                    controller.peerSelected = nil
-+                    controller.dismiss()
-+                    let transfer = XGramTransfer(source: messages, target: target, recipient: peer, thread: thread, primary: primary)
-+                    let check = transfer.destination(from: self.context)
-+                    |> mapToSignal { topic in
-+                        return transfer.originals() |> castError(ChannelCopyError.self) |> map { ($0, topic) }
++                guard let self else { return }
++                // A logout can also occur during the dismissal animation.
++                self.xgramChannelCopyDisposable.set((self.context.sharedContext.activeAccountContexts
++                |> take(1)
++                |> deliverOnMainQueue).startStrict(next: { [weak self, weak pickerController, weak target] logins in
++                    guard let self, let pickerController, pickerController.navigationController != nil,
++                          pickerController.viewIfLoaded?.window != nil else { return }
++                    guard let target, !target.isFrozen, !self.context.isFrozen, logins.primary?.account.id == primary,
++                          logins.accounts.contains(where: { $0.1 === self.context }),
++                          logins.accounts.contains(where: { $0.1 === target }) else { self.xgramTransferError(); return }
++                    let controller = target.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(context: target, filter: [.onlyWriteable, .excludeDisabled, .excludeSecretChats, .doNotSearchMessages, .displayChatListRows], hasFilters: true, title: me.compactDisplayTitle, selectForumThreads: true, suggestedPeers: [me]))
++                    var chosen = false
++                    controller.peerSelected = { [weak self, weak controller] peer, thread in
++                        guard let self, let controller, !chosen else { return }
++                        chosen = true
++                        controller.peerSelected = nil
++                        controller.dismiss()
++                        let transfer = XGramTransfer(source: messages, target: target, recipient: peer, thread: thread, primary: primary)
++                        let check = transfer.destination(from: self.context)
++                        |> mapToSignal { topic in
++                            return transfer.originals() |> castError(ChannelCopyError.self) |> map { ($0, topic) }
++                        }
++                        self.xgramTransferProgress(check) { [weak self] value in
++                            self?.xgramConfirmTransfer(transfer, me: me, original: value.0, topic: value.1)
++                        }
 +                    }
-+                    self.xgramTransferProgress(check) { [weak self] value in
-+                        self?.xgramConfirmTransfer(transfer, me: me, original: value.0, topic: value.1)
-+                    }
-+                }
-+                pickerController.replace(with: controller)
++                    pickerController.replace(with: controller)
++                }))
 +            }
 +            let screen = UINavigationController(rootViewController: picker)
 +            screen.view.tintColor = self.presentationData.theme.list.itemAccentColor
@@ -52111,10 +52201,10 @@ index 0000000000000000000000000000000000000000..da61594b236ca56523bc945a30c135bf
 +}
 diff --git a/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift b/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..6c616d7529f4339e17ee7bc6fb274821504ee094
+index 0000000000000000000000000000000000000000..3190fd68115022600d5897fa28acdc6add3cadf9
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/Chat/XGramSelectionShot.swift
-@@ -0,0 +1,389 @@
+@@ -0,0 +1,396 @@
 +import UIKit
 +import SwiftUI
 +import Foundation
@@ -52240,8 +52330,12 @@ index 0000000000000000000000000000000000000000..6c616d7529f4339e17ee7bc6fb274821
 +                logins.primary?.account.id == primaryId && logins.accounts.contains(where: { $0.1 === source })
 +            } |> distinctUntilChanged |> deliverOnMainQueue
 +            let sheet = XGramShotSheet(ru: ru, dark: self.presentationData.theme.overallDarkAppearance, rows: parts, engine: self.context.engine, active: active, check: { [weak self, weak picker] callback in
-+                guard let self, !hasPicker || picker != nil else { callback(false); return }
-+                let _ = (combineLatest(self.xgramCheckedSelection(ids), active) |> take(1) |> deliverOnMainQueue).startStandalone(next: { [weak self] latest, allowed in
++                guard let self, !hasPicker || picker != nil else { callback(false); return EmptyDisposable }
++                return (combineLatest(self.xgramCheckedSelection(ids), active)
++                |> timeout(12.0, queue: .mainQueue(), alternate: .single((nil, false)))
++                |> take(1)
++                |> deliverOnMainQueue).startStrict(next: { [weak self, weak picker] latest, allowed in
++                    guard !hasPicker || picker != nil else { callback(false); return }
 +                    guard allowed, let self, let latest, latest.allSatisfy({ message in
 +                        guard self.xgramCanOfferSnapshot(message) else { return false }
 +                        guard let reply = message.attributes.compactMap({ $0 as? ReplyMessageAttribute }).first,
@@ -52286,7 +52380,8 @@ index 0000000000000000000000000000000000000000..6c616d7529f4339e17ee7bc6fb274821
 +    @State private var access = MetaDisposable()
 +    @State private var renders = XGramRenderTasks()
 +    @State private var visible = false
-+    let check: (@escaping (Bool) -> Void) -> Void
++    @State private var validation = MetaDisposable()
++    let check: (@escaping (Bool) -> Void) -> Disposable
 +    @State private var style = XGramShotStyle()
 +    @State private var preview: UIImage?
 +    @State private var renderedStyle: XGramShotStyle?
@@ -52295,7 +52390,7 @@ index 0000000000000000000000000000000000000000..6c616d7529f4339e17ee7bc6fb274821
 +    @State private var result: String?
 +    @Environment(\.dismiss) private var dismiss
 +
-+    init(ru: Bool, dark: Bool, rows: [XGramShotPart], engine: TelegramEngine, active: Signal<Bool, NoError>, check: @escaping (@escaping (Bool) -> Void) -> Void) {
++    init(ru: Bool, dark: Bool, rows: [XGramShotPart], engine: TelegramEngine, active: Signal<Bool, NoError>, check: @escaping (@escaping (Bool) -> Void) -> Disposable) {
 +        self.ru = ru
 +        self.rows = rows
 +        self.engine = engine
@@ -52337,7 +52432,7 @@ index 0000000000000000000000000000000000000000..6c616d7529f4339e17ee7bc6fb274821
 +                        result = ru ? "Не удалось создать изображение" : "Could not create image"
 +                        return
 +                    }
-+                    check { valid in
++                    validation.set(check { valid in
 +                        guard visible, current() else { return }
 +                        guard valid else {
 +                            exporting = false
@@ -52359,7 +52454,7 @@ index 0000000000000000000000000000000000000000..6c616d7529f4339e17ee7bc6fb274821
 +                            result = ru ? "Скопировано" : "Copied"
 +                            exporting = false
 +                        }
-+                    }
++                    })
 +                }
 +            }
 +        }
@@ -52415,6 +52510,7 @@ index 0000000000000000000000000000000000000000..6c616d7529f4339e17ee7bc6fb274821
 +            access.set(active.startStrict(next: { allowed in
 +                if !allowed {
 +                    visible = false
++                    validation.set(nil)
 +                    renders.cancel()
 +                    preview = nil
 +                    dismiss()
@@ -52424,6 +52520,7 @@ index 0000000000000000000000000000000000000000..6c616d7529f4339e17ee7bc6fb274821
 +        }
 +        .onDisappear {
 +            access.set(nil)
++            validation.set(nil)
 +            visible = false
 +            renders.cancel()
 +            exporting = false
