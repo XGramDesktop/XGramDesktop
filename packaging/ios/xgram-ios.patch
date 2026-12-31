@@ -7193,10 +7193,10 @@ index 0000000000000000000000000000000000000000..8832b6d74d4943a72dcd0cefc311f500
 +}
 diff --git a/build-system/xgram/GiftIndexChecks.swift b/build-system/xgram/GiftIndexChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..30b54f0fd190df9468bb367ade7bdf3b82e4fe88
+index 0000000000000000000000000000000000000000..75a4ae88d38f3e95fd4f8483a8fdcc5e4d13229f
 --- /dev/null
 +++ b/build-system/xgram/GiftIndexChecks.swift
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,393 @@
 +import Foundation
 +#if os(macOS)
 +import Darwin
@@ -7448,6 +7448,54 @@ index 0000000000000000000000000000000000000000..30b54f0fd190df9468bb367ade7bdf3b
 +        precondition(filter.selected(.model).isEmpty)
 +    }
 +
++    static func checkSearchHistory() {
++        let search = XGramGiftSearch()
++        let history = XGramGiftSearchHistory()
++        let token = search.advance()
++        let english = Locale(identifier: "en_US")
++        let entries = (0 ..< 20_000).map { "Gift \($0)" }
++        let names = entries + ["Север", "Étoile", "Gift 19 ⭐"]
++        func check(_ text: String, _ locale: Locale) {
++            let expected = search.rows(names, matching: text, token: token, locale: locale)
++            let actual = search.rows(names, matching: text, token: token, locale: locale, history: history)
++            precondition(actual == expected)
++        }
++        check("19", english)
++        precondition(history.lastScanCount == names.count)
++        check("199", english)
++        precondition(history.lastScanCount < 4096)
++        check("1999", english)
++        check("19", english)
++        precondition(history.lastScanCount == 0)
++        check("19", Locale(identifier: "tr_TR"))
++        precondition(history.lastScanCount == names.count)
++        check("19", english)
++        precondition(history.lastScanCount == names.count)
++        check("Gift", english)
++        check("Gift 1", english)
++        precondition(history.lastScanCount == names.count)
++        check("Gift 19", english)
++        check("Gift 19 ⭐", english)
++        check("с", english)
++        check("сев", english)
++        precondition(history.lastScanCount == 3)
++        check("e", english)
++        check("ét", english)
++        check("xqz", english)
++        check("xqz1", english)
++        precondition(history.lastScanCount == 3)
++        search.advance()
++        precondition(search.rows(names, matching: "xqz", token: token, locale: english, history: history) == nil)
++
++        var window = XGramGiftRowWindow()
++        window.reset(total: 48, anchor: nil)
++        precondition(window.canKeepRows(Array(entries.prefix(48)), replacingWith: entries))
++        precondition(!window.canKeepRows(entries, replacingWith: Array(entries.dropFirst())))
++        precondition(!window.canKeepRows(entries, replacingWith: Array(entries.prefix(47))))
++        _ = window.extend(through: 47, total: entries.count)
++        precondition(!window.canKeepRows(entries, replacingWith: entries))
++    }
++
 +    static func checkChooser() {
 +        var window = XGramGiftRowWindow()
 +        for size in [0, 1, 47, 48, 49, 176, 177, 20_000] {
@@ -7537,16 +7585,17 @@ index 0000000000000000000000000000000000000000..30b54f0fd190df9468bb367ade7bdf3b
 +        #if XGRAM_CANDIDATE
 +        checkEditing()
 +        checkProjection()
++        checkSearchHistory()
 +        checkChooser()
 +        #endif
 +    }
 +}
 diff --git a/build-system/xgram/GiftSimulator.swift b/build-system/xgram/GiftSimulator.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..681727ce9738a3bb1f0af28f0952925a7395f793
+index 0000000000000000000000000000000000000000..43d6274b72664919a80a9613af08b50699191412
 --- /dev/null
 +++ b/build-system/xgram/GiftSimulator.swift
-@@ -0,0 +1,528 @@
+@@ -0,0 +1,535 @@
 +import UIKit
 +import Darwin
 +import TelegramPresentationData
@@ -7991,6 +8040,13 @@ index 0000000000000000000000000000000000000000..681727ce9738a3bb1f0af28f0952925a
 +        guard let table = find(UITableView.self, in: panel), let search = find(UISearchBar.self, in: panel),
 +              table.numberOfRows(inSection: 0) == 48 else {
 +            self.report("FAIL paging initial window")
++            return
++        }
++        // Updating the unpublished tail must not cancel visible thumbnails.
++        panel.refresh(Array(self.names.prefix(48)), revision: 2, more: true, paused: false, error: false)
++        panel.refresh(self.names, revision: 3, more: false, paused: false, error: false)
++        guard panel.tableReloads == 1, table.numberOfRows(inSection: 0) == 48 else {
++            self.report("FAIL unnecessary first-window reload")
 +            return
 +        }
 +        let last = "Gift 19999"
@@ -12159,10 +12215,10 @@ index 0000000000000000000000000000000000000000..5b052d2c00e225b5fc68a4f65061555f
 +        self.assertTrue("XGramGiftScrollLayout.acceptsFilterPan" in bar)
 diff --git a/build-system/xgram/test_gift_work.py b/build-system/xgram/test_gift_work.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..add7b59eaed727fdde6c5e6536e79f8da23d4fdc
+index 0000000000000000000000000000000000000000..ffcb2f2e8002317eca6f5172c984e2985d958dee
 --- /dev/null
 +++ b/build-system/xgram/test_gift_work.py
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,60 @@
 +"""Guard the cost of processing additional gift pages and successive searches."""
 +from pathlib import Path
 +import unittest
@@ -12194,6 +12250,35 @@ index 0000000000000000000000000000000000000000..add7b59eaed727fdde6c5e6536e79f8d
 +        self.assertIn("guard !selected.isEmpty", method)
 +        self.assertIn("selected.count", method)
 +        self.assertIn("allowed.count == selected.count", method)
++
++    def test_history_is_local_to_one_chooser_and_one_catalogue_revision(self):
++        self.assertIn("final class XGramGiftSearchHistory", MODEL)
++        self.assertIn("self.searchHistory = nil", MENU.split("func dismiss(", 1)[1].split("private func finishClosing", 1)[0])
++        self.assertIn("self.searchHistory = nil", MENU.split("self.revision = revision", 1)[1].split("func searchBar", 1)[0])
++        self.assertIn("history: history", MENU)
++        self.assertIn("self.locale != locale", MODEL)
++        self.assertIn("XGramGiftSearchHistory.limit", MODEL)
++        self.assertIn("self.entries.removeFirst()", MODEL)
++        self.assertIn("checkSearchHistory()", CHECKS)
++
++    def test_no_reload_for_identical_first_window_and_no_global_array_comparison(self):
++        method = MENU.split("private func showRows(", 1)[1].split("private func flushRows", 1)[0]
++        self.assertLess(method.index("canKeepRows"), method.index("self.table.reloadData()"))
++        self.assertIn("self.refreshArtwork()", method)
++        self.assertNotIn("self.shown == rows", method)
++        self.assertIn("func canKeepRows(", MODEL)
++        self.assertIn("elementsEqual", MODEL)
++        probe = (HERE / "GiftSimulator.swift").read_text(encoding="utf-8")
++        self.assertIn("panel.tableReloads == 1", probe)
++
++    def test_collection_file_lookup_is_prepared_away_from_uikit(self):
++        begin = ART.index("cachedStarGifts()")
++        finish = ART.index("self.updated?()", begin)
++        code = ART[begin:finish]
++        self.assertIn("deliverOn(Queue.concurrentDefaultQueue())", code)
++        self.assertLess(code.index("deliverOn(Queue.concurrentDefaultQueue())"), code.index("for case let .generic"))
++        self.assertLess(code.index("for case let .generic"), code.index("deliverOnMainQueue"))
++        self.assertLess(code.index("deliverOnMainQueue"), code.index("self.originals ="))
 diff --git a/build-system/xgram/test_gifts_regressions.py b/build-system/xgram/test_gifts_regressions.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..4cc9153ae9f8bc344770531982b2bc1d94e85ee5
@@ -44757,10 +44842,10 @@ index affd21ed1440f415da05739694bcb20186456cd2..259f348d5cca65813d6c501669007a23
          self.itemGridBinding.onTagTapImpl = { [weak self] in
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftChoices.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftChoices.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..58fd986087c57dd49d8bde6527df611e2237046a
+index 0000000000000000000000000000000000000000..f0230be5b2c52a6d1b0e1d0edc805d9b647bbab0
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftChoices.swift
-@@ -0,0 +1,743 @@
+@@ -0,0 +1,772 @@
 +import UIKit
 +import TelegramPresentationData
 +
@@ -44925,6 +45010,7 @@ index 0000000000000000000000000000000000000000..58fd986087c57dd49d8bde6527df611e
 +    private let status = UILabel()
 +    private let requests: XGramGiftSearch
 +    private let searchQueue = DispatchQueue(label: "XGram.GiftOptions", qos: .userInitiated)
++    private var searchHistory: XGramGiftSearchHistory?
 +    private var dismissing = false
 +    private var keyboardTop: CGFloat?
 +    private var displayedQuery: String?
@@ -44952,6 +45038,7 @@ index 0000000000000000000000000000000000000000..58fd986087c57dd49d8bde6527df611e
 +    var didPublishQuery: ((String) -> Void)?
 +    var didExtendWindow: (() -> Void)?
 +    private(set) var searchRuns = 0
++    private(set) var tableReloads = 0
 +    private(set) var searchStarted: CFTimeInterval = 0
 +    private(set) var searchFinished: CFTimeInterval = 0
 +    #endif
@@ -45247,6 +45334,7 @@ index 0000000000000000000000000000000000000000..58fd986087c57dd49d8bde6527df611e
 +        self.requests.advance()
 +        self.pendingRows = nil
 +        self.queuedSearch = nil
++        self.searchHistory = nil
 +        self.didShow = nil
 +        self.activity.stopAnimating()
 +        self.preview = nil
@@ -45311,6 +45399,7 @@ index 0000000000000000000000000000000000000000..58fd986087c57dd49d8bde6527df611e
 +            return
 +        }
 +        self.revision = revision
++        self.searchHistory = nil
 +        self.names = names
 +        if self.displayedQuery != nil { self.updateStatus() }
 +        self.searchBar(self.search, textDidChange: self.search.text ?? "")
@@ -45353,11 +45442,13 @@ index 0000000000000000000000000000000000000000..58fd986087c57dd49d8bde6527df611e
 +        #endif
 +        let names = self.names
 +        let requests = self.requests
++        let history = self.searchHistory ?? XGramGiftSearchHistory()
++        self.searchHistory = history
 +        self.searchQueue.async { [weak self] in
 +            #if XGRAM_GIFT_PROBE
 +            let started = CACurrentMediaTime()
 +            #endif
-+            guard let rows = requests.rows(names, matching: value, token: token) else { return }
++            guard let rows = requests.rows(names, matching: value, token: token, history: history) else { return }
 +            #if XGRAM_GIFT_PROBE
 +            let finished = CACurrentMediaTime()
 +            #endif
@@ -45399,6 +45490,26 @@ index 0000000000000000000000000000000000000000..58fd986087c57dd49d8bde6527df611e
 +
 +    private func showRows(_ rows: [String], query: String) {
 +        self.table.allowsSelection = true
++        if let previous = self.displayedQuery, self.rowWindow.canKeepRows(self.shown, replacingWith: rows) {
++            let newPage = self.displayedRevision != self.revision
++            self.rowGeneration &+= 1
++            self.extensionScheduled = false
++            self.displayedQuery = query
++            self.displayedRevision = self.revision
++            self.shown = rows
++            self.updateStatus()
++            self.setNeedsLayout()
++            if previous != query { self.table.setContentOffset(.zero, animated: false) }
++            if newPage { self.refreshArtwork() }
++            // A formerly complete first batch may now have more results.
++            if let last = self.table.indexPathsForVisibleRows?.last {
++                self.extendWindowIfNeeded(through: last.row)
++            }
++            #if XGRAM_GIFT_PROBE
++            self.didPublishQuery?(query)
++            #endif
++            return
++        }
 +        var anchor: (row: Int, delta: CGFloat)?
 +        if self.displayedQuery == query, let first = self.table.indexPathsForVisibleRows?.first,
 +           self.shown.indices.contains(first.row), self.table.contentOffset.y > 0,
@@ -45413,6 +45524,9 @@ index 0000000000000000000000000000000000000000..58fd986087c57dd49d8bde6527df611e
 +        self.rowWindow.reset(total: rows.count, anchor: anchor?.row)
 +        self.setNeedsLayout()
 +        self.updateStatus()
++        #if XGRAM_GIFT_PROBE
++        self.tableReloads += 1
++        #endif
 +        self.table.reloadData()
 +        if let anchor {
 +            let path = IndexPath(row: anchor.row, section: 0)
@@ -45506,10 +45620,10 @@ index 0000000000000000000000000000000000000000..58fd986087c57dd49d8bde6527df611e
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..dd8c8268bb131e307ec5df00d5bce793a97ef64a
+index 0000000000000000000000000000000000000000..7ee1d8220dd0eb4c3db5ab31f2f650fe60ab54f6
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftFilter.swift
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,605 @@
 +import Foundation
 +
 +struct XGramGiftFacets: Equatable {
@@ -45875,11 +45989,19 @@ index 0000000000000000000000000000000000000000..dd8c8268bb131e307ec5df00d5bce793
 +/// Only publish a small first batch to UIKit. The complete, sorted catalogue
 +/// remains the source for searching, selection, and the result counter.
 +struct XGramGiftRowWindow {
++    private static let initial = 48
 +    private(set) var count = 0
 +
 +    mutating func reset(total: Int, anchor: Int?) {
 +        let start = min(total, max(0, anchor ?? 0))
-+        self.count = start + min(48, total - start)
++        self.count = start + min(Self.initial, total - start)
++    }
++
++    // If a page only changes the unpublished tail, UIKit can keep every
++    // existing cell, including the thumbnail that is already being fetched.
++    func canKeepRows(_ old: [String], replacingWith new: [String]) -> Bool {
++        guard self.count <= Self.initial, self.count == min(Self.initial, new.count) else { return false }
++        return old.prefix(self.count).elementsEqual(new.prefix(self.count))
 +    }
 +
 +    func needsMore(through row: Int, total: Int) -> Bool {
@@ -45921,7 +46043,7 @@ index 0000000000000000000000000000000000000000..dd8c8268bb131e307ec5df00d5bce793
 +private struct XGramGiftSearchTerm {
 +    let text: String
 +    private let letters: [UInt8]
-+    private let requiresCyrillic: Bool
++    let requiresCyrillic: Bool
 +
 +    init(_ text: String) {
 +        self.text = text
@@ -45952,6 +46074,39 @@ index 0000000000000000000000000000000000000000..dd8c8268bb131e307ec5df00d5bce793
 +    }
 +}
 +
++/// One menu, one revision. Only the menu's serial search queue reads or
++/// writes entries. A replacement page gets its own instance, even at equal size.
++final class XGramGiftSearchHistory: @unchecked Sendable {
++    fileprivate static let limit = 4096
++    private var locale: Locale?
++    private var entries: [(query: String, rows: [String], candidates: [String]?)] = []
++    #if XGRAM_CANDIDATE
++    fileprivate(set) var lastScanCount = 0
++    #endif
++
++    fileprivate func lookup(_ query: String, locale: Locale, narrow: Bool) -> (exact: [String]?, candidates: [String]?) {
++        if self.locale != locale {
++            self.locale = locale
++            self.entries.removeAll(keepingCapacity: true)
++        }
++        var candidates: [String]?
++        for entry in self.entries.reversed() {
++            if entry.query.utf8.elementsEqual(query.utf8) { return (entry.rows, nil) }
++            if narrow, let subset = entry.candidates, subset.count < (candidates?.count ?? Int.max),
++               query.utf8.starts(with: entry.query.utf8) {
++                candidates = subset
++            }
++        }
++        return (nil, candidates)
++    }
++
++    fileprivate func remember(_ query: String, rows: [String], candidates: [String]?) {
++        guard rows.count <= Self.limit else { return }
++        if self.entries.count == 3 { self.entries.removeFirst() }
++        self.entries.append((query, rows, candidates))
++    }
++}
++
 +/// Generations invalidate queued work immediately, including A → B → A edits.
 +final class XGramGiftSearch: @unchecked Sendable {
 +    private let lock = NSLock()
@@ -45971,22 +46126,51 @@ index 0000000000000000000000000000000000000000..dd8c8268bb131e307ec5df00d5bce793
 +        return self.generation == token
 +    }
 +
-+    func rows(_ names: [String], matching value: String, token: Int, locale: Locale = .current) -> [String]? {
++    func rows(_ names: [String], matching value: String, token: Int, locale: Locale = .current, history: XGramGiftSearchHistory? = nil) -> [String]? {
 +        guard self.current(token) else { return nil }
++        #if XGRAM_CANDIDATE
++        history?.lastScanCount = 0
++        #endif
 +        let query = value.trimmingCharacters(in: .whitespacesAndNewlines)
 +        if query.isEmpty { return names }
-+        let terms = query.split(whereSeparator: \.isWhitespace).map { XGramGiftSearchTerm(String($0)) }
 +        let language = locale.identifier.prefix(2)
 +        let simpleCase = language == "en" || language == "ru"
-+        var result: [String] = []
-+        for (i, name) in names.enumerated() {
++        let cache = query.utf8.count <= 64 ? history : nil
++        let terms = query.split(whereSeparator: \.isWhitespace).map { XGramGiftSearchTerm(String($0)) }
++        var narrow = cache != nil && simpleCase && (query.utf8.allSatisfy { $0 < 128 } || terms.contains { $0.requiresCyrillic })
++        let prior = cache?.lookup(query, locale: locale, narrow: narrow)
++        if let hit = prior?.exact { return self.current(token) ? hit : nil }
++        let source = prior?.candidates ?? names
++        #if XGRAM_CANDIDATE
++        history?.lastScanCount = source.count
++        #endif
++        // Share the source array until the first rejection. When refining a
++        // prefix we can rule out earlier ASCII misses. Keep every non-ASCII
++        // name in order for Foundation's locale-dependent matching.
++        var result: [String]?
++        var mixed: [String]?
++        for (i, name) in source.enumerated() {
 +            if i.isMultiple(of: 128) && !self.current(token) { return nil }
 +            let ascii = simpleCase && name.utf8.allSatisfy { $0 < 128 }
 +            if terms.allSatisfy({ $0.matches(name, ascii: ascii, locale: locale) }) {
-+                result.append(name)
++                result?.append(name)
++                mixed?.append(name)
++            } else {
++                if result == nil { result = Array(source.prefix(i)) }
++                if narrow && !ascii {
++                    if mixed == nil { mixed = result }
++                    mixed?.append(name)
++                }
++            }
++            if narrow && (mixed?.count ?? result?.count ?? (i + 1)) > XGramGiftSearchHistory.limit {
++                mixed = nil
++                narrow = false
 +            }
 +        }
-+        return result
++        guard self.current(token) else { return nil }
++        let rows = result ?? source
++        cache?.remember(query, rows: rows, candidates: narrow ? (mixed ?? rows) : nil)
++        return rows
 +    }
 +}
 +
@@ -46400,10 +46584,10 @@ index 0000000000000000000000000000000000000000..21e4d98ebdad551f54d218e980537864
 +}
 diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftThumbnailSource.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftThumbnailSource.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e3a7522c221c566dab2b7895dff46a3e2694fee5
+index 0000000000000000000000000000000000000000..c9edbf7b90132c9c08d85f6b385add7143a3bef1
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoVisualMediaPaneNode/Sources/XGramGiftThumbnailSource.swift
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,118 @@
 +import UIKit
 +import Display
 +import AccountContext
@@ -46438,11 +46622,19 @@ index 0000000000000000000000000000000000000000..e3a7522c221c566dab2b7895dff46a3e
 +        if field == .collection {
 +            self.catalog.set((context.engine.payments.cachedStarGifts()
 +            |> take(1)
-+            |> deliverOnMainQueue).startStrict(next: { [weak self] items in
-+                guard let self, let items else { return }
++            |> deliverOn(Queue.concurrentDefaultQueue())
++            |> map { items -> [Int64: TelegramMediaFile] in
++                guard let items else { return [:] }
++                var files: [Int64: TelegramMediaFile] = [:]
++                files.reserveCapacity(items.count)
 +                for case let .generic(gift) in items {
-+                    self.originals[gift.id] = gift.file
++                    files[gift.id] = gift.file
 +                }
++                return files
++            }
++            |> deliverOnMainQueue).startStrict(next: { [weak self] files in
++                guard let self, !files.isEmpty else { return }
++                self.originals = files
 +                self.updated?()
 +            }))
 +        }
