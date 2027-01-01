@@ -8874,10 +8874,10 @@ index 0000000000000000000000000000000000000000..8f5300c7c290aeccf1e556c0c77fee73
 +}
 diff --git a/build-system/xgram/MusicChecks.swift b/build-system/xgram/MusicChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..164afb4f5cdd5e0e1745b275529155dce06ba7da
+index 0000000000000000000000000000000000000000..9bcb1458a8abcf250e751c3320a6ea0b003f7305
 --- /dev/null
 +++ b/build-system/xgram/MusicChecks.swift
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,416 @@
 +import Foundation
 +#if canImport(Darwin)
 +import Darwin
@@ -8979,6 +8979,9 @@ index 0000000000000000000000000000000000000000..164afb4f5cdd5e0e1745b275529155dc
 +        precondition(XGramMusicFooter(busy: false, failed: false, more: true, manual: false, empty: false) == .more)
 +        precondition(XGramMusicFooter(busy: false, failed: false, more: false, manual: false, empty: false) == .finished)
 +
++        checkCatalogFilters()
++        checkFavoriteStorage()
++        checkBatchQueue()
 +        checkDebounce()
 +        #if canImport(Darwin)
 +        checkIdleWakeups()
@@ -9027,6 +9030,104 @@ index 0000000000000000000000000000000000000000..164afb4f5cdd5e0e1745b275529155dc
 +        let metadata: XGramTrackMetadata
 +        let sourceIndex: Int
 +        let group: Playlist
++        var duration = 0
++    }
++
++    private static func fixture(_ id: Int, _ title: String = "", _ artist: String = "", _ duration: Int = 0, source: Int = 2) -> Song {
++        return Song(id: id, metadata: XGramTrackMetadata(title: title, artist: artist, fileName: nil),
++                    sourceIndex: source, group: Playlist(title: "List", peer: source), duration: duration)
++    }
++
++    private static func checkCatalogFilters() {
++        let index = XGramMusicIndex<Song>()
++        let tracks = [fixture(1, "Track 10", "Beta", 230), fixture(2, "track 2", "Gamma", 90),
++                      fixture(3, "Alpha", "Zulu", 0), fixture(4, "Delta", "", 120, source: 1)]
++        index.append(tracks)
++        func sorted(_ order: XGramMusicSort) -> [Int]? {
++            return index.search(queue: [], text: "", source: 0, scope: nil, sort: order, cancelled: { false })?.tracks.map(\.id)
++        }
++        precondition(sorted(.standard) == [1, 2, 3, 4])
++        precondition(sorted(.title) == [3, 4, 2, 1])
++        precondition(sorted(.artist) == [1, 2, 3, 4])
++        precondition(sorted(.duration) == [2, 4, 1, 3])
++        let artist = index.search(queue: [], text: "  TA ", source: 0, scope: nil, artistOnly: true, cancelled: { false })
++        precondition(artist?.tracks.map(\.id) == [1] && artist?.groups.isEmpty == true)
++        let favorites = index.search(queue: [fixture(2, "Earlier", "Gamma", 90, source: 3)],
++                                     text: "", source: 2, scope: tracks[0].group, sort: .duration,
++                                     favorites: [2, 4, 1], cancelled: { false })
++        precondition(favorites?.tracks.map(\.id) == [2, 1] && favorites?.tracks.first?.sourceIndex == 2)
++        let empty = index.search(queue: tracks, text: "", source: 0, scope: nil, favorites: [], cancelled: { false })
++        precondition(empty?.tracks.isEmpty == true && empty?.groups.isEmpty == true)
++
++        let large = XGramMusicIndex<Song>()
++        large.append((0 ..< 1_024).map { fixture($0, "Item \(1_024 - $0)") })
++        var checks = 0
++        let headers = large.search(queue: [], text: "lis", source: 0, scope: nil, sort: .title, collectionsOnly: true) {
++            checks += 1
++            return false
++        }
++        precondition(headers?.tracks.isEmpty == true && headers?.groups.count == 1 && checks == 2)
++        checks = 0
++        let cancelled = large.search(queue: [], text: "", source: 0, scope: nil, sort: .title) {
++            checks += 1
++            return checks > 16 // after the 16 scan checkpoints, during sorting
++        }
++        precondition(cancelled == nil && checks == 17)
++    }
++
++    private static func checkFavoriteStorage() {
++        struct Key: Hashable, Codable {
++            let namespace: Int32
++            let id: Int64
++        }
++        typealias Stars = XGramMusicFavorites<Key>
++        precondition(Stars.storageKey(accountId: 7) != Stars.storageKey(accountId: -7))
++        let first = Key(namespace: 1, id: Int64.max)
++        let other = Key(namespace: 2, id: Int64.max)
++        var stars = Stars(data: nil)
++        precondition(stars.toggle(first) && stars.toggle(other))
++        precondition(Stars(data: stars.encoded).ids == [first, other])
++        let duplicates = try? JSONEncoder().encode([first, other, first])
++        precondition(Stars(data: duplicates).ids.count == 2)
++        var malformed = Stars(data: Data([255]))
++        precondition(!malformed.toggle(other) && malformed.encoded == nil)
++        var full = XGramMusicFavorites<Int>(data: nil)
++        for id in 0 ..< XGramMusicFavorites<Int>.limit { precondition(full.toggle(id)) }
++        precondition(!full.toggle(Int.max) && full.ids.contains(0))
++        precondition(!full.toggle(0) && full.toggle(Int.max))
++        precondition(XGramMusicFavorites<Int>(data: full.encoded).ids == full.ids)
++    }
++
++    private static func checkBatchQueue() {
++        let many = (0 ..< 5_000).map { fixture($0) }
++        let limit = XGramMusicBatch.limit
++        let ordered = XGramMusicBatch.prepare(many, shuffled: false, cancelled: { false })
++        precondition(ordered?.map(\.id) == Array(0 ..< limit))
++        let shuffled = XGramMusicBatch.prepare(many + many, shuffled: true, cancelled: { false }) ?? []
++        precondition(shuffled.count == limit && Set(shuffled.map(\.id)).count == limit)
++        precondition(XGramMusicBatch.prepare(many, shuffled: true, cancelled: { true }) == nil)
++        var q = XGramMusicQueue<Int>()
++        q.started(90, suggested: 91)
++        q.started(91, suggested: 92)
++        q.replace([1, 2, 3, 2])
++        precondition(q.current == 1 && q.next == [2, 3] && q.history == [90, 91] && q.atBatchStart)
++        q.started(3, suggested: nil, wrap: .backward)
++        precondition(q.history == [90, 91] && q.next == [1, 2])
++        q.started(1, suggested: nil)
++        q.started(2, suggested: nil)
++        precondition(q.next.isEmpty && q.cycleFirst == 3)
++        q.started(3, suggested: nil, wrap: .forward)
++        precondition(q.history == [90, 91] && q.next == [1, 2])
++        let appended = q.append([3, 1, 90, 90, 4, 5].map { fixture($0) }, limit: 4)
++        precondition(appended.map(\.id) == [90, 4] && q.next == [1, 2, 90, 4])
++        precondition(q.history == [91] && q.atBatchStart && q.append(many, limit: 4).isEmpty)
++        q.shuffleNext()
++        precondition(q.current == 3 && q.next != [1, 2, 90, 4] && q.next.sorted() == [1, 2, 4, 90])
++        q.replace(Array(0 ..< 320))
++        for id in 1 ..< 320 { q.started(id, suggested: nil) }
++        precondition(q.cycleFirst == 0 && q.current == 319)
++        q.resumePlaylist()
++        precondition(!q.edited && q.history.count == 200)
 +    }
 +
 +    private static func checkDebounce() {
@@ -15380,6 +15481,359 @@ index 0000000000000000000000000000000000000000..af3f18afb6b657aa2fc6735d856d4781
 +
 +if __name__ == "__main__":
 +    unittest.main()
+diff --git a/build-system/xgram/test_music_artwork.py b/build-system/xgram/test_music_artwork.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8fb41a566b31227df2aa6b5a07f2c6507ddc5883
+--- /dev/null
++++ b/build-system/xgram/test_music_artwork.py
+@@ -0,0 +1,129 @@
++"""Offline contracts for the artwork view. No media, account or network is opened."""
++from pathlib import Path
++import unittest
++
++
++MODULES = Path(__file__).resolve().parents[2] / "submodules"
++UI = MODULES / "TelegramUI"
++PATH = UI / "Sources/XGramMusicArtwork.swift"
++SWIFT = PATH.read_text(encoding="utf-8") if PATH.exists() else ""
++VIEW = SWIFT.partition("final class XGramMusicArtwork: UIView")[2]
++ENGINE = (MODULES / "TelegramCore/Sources/TelegramEngine/Resources/TelegramEngineResources.swift").read_text(encoding="utf-8")
++
++
++class MusicArtworkTests(unittest.TestCase):
++    def test_api_is_available_to_the_player_and_reusable_rows(self):
++        for token in ("@MainActor", "final class XGramMusicArtwork: UIView", "override init(frame: CGRect = .zero)",
++                      "func setTrack(_ track: XGramMusicTrack?, context: AccountContext, theme: PresentationTheme, large: Bool)",
++                      "var colorChanged: ((UIColor?) -> Void)?", "func reset()"):
++            self.assertIn(token, SWIFT)
++        self.assertNotIn("cornerRadius", VIEW)
++        build = (UI / "BUILD").read_text(encoding="utf-8")
++        for dependency in ("TelegramCore", "Display", "MediaResources", "TinyThumbnail"):
++            self.assertIn(":" + dependency + '"', build)
++
++    def test_only_local_representation_preview_or_embedded_bytes(self):
++        for token in ("CachedAlbumArtworkRepresentation", "cachedPreviewBytes(", "decode(preview)",
++                      "previewRepresentations", "decodeTinyThumbnail("):
++            self.assertIn(token, SWIFT)
++        self.assertIn("id != self.resource", SWIFT)
++        self.assertNotIn("import Postbox", SWIFT)
++        self.assertNotIn(".postbox", SWIFT)
++        self.assertIn("decode(self.resource, representation: representation)", SWIFT)
++        self.assertNotIn("decode(self.resource)", SWIFT)
++        for token in ("URLSession", "playerAlbumArt(", "ExternalMusicAlbumArt", "fetchResource",
++                      "fetchedMediaResource(", "resourceData(", ".metadata.", ".fileName", "Data(contentsOf:"):
++            self.assertNotIn(token, SWIFT)
++
++    def test_worker_bounds_input_and_decode_before_allocation(self):
++        self.assertIn("func cachedPreviewBytes(", ENGINE)
++        reader = ENGINE.split("func cachedPreviewBytes(", 1)[1].split("\n        }", 1)[0]
++        self.assertIn("MediaBoxContent.reader(path: path)", reader)
++        self.assertIn("self.cachedRepresentationStoragePath(", reader)
++        self.assertIn("self.completedResourceStoragePath(", reader)
++        self.assertLess(reader.index("reader.contentSize > 0"), reader.index("reader.readAll()"))
++        self.assertLess(reader.index("reader.contentSize <= maxBytes"), reader.index("reader.readAll()"))
++        self.assertIn("maxBytes: 1024 * 1024", SWIFT)
++        self.assertIn("decodeUntrustedImage(", SWIFT)
++        self.assertIn("fittingPixelSize:", SWIFT)
++        self.assertNotIn("UIImage(data:", SWIFT)
++        self.assertIn("autoreleasepool", SWIFT)
++        self.assertNotIn("reader.readAll()", VIEW)
++        self.assertIn("deliverOnMainQueue", VIEW)
++
++    def test_cancellation_covers_reuse_detachment_and_late_delivery(self):
++        self.assertIn("cancelled.swap(true)", SWIFT)
++        self.assertIn("self.reading.set(nil)", VIEW)
++        self.assertIn("self.reading.dispose()", VIEW)
++        self.assertIn("self.generation == generation", VIEW)
++        self.assertIn("self.account === account", VIEW)
++        self.assertIn("self.window != nil", VIEW)
++        for method in ("func reset()", "func didMoveToWindow()"):
++            body = VIEW.split(method, 1)[1].split("\n    }", 1)[0]
++            self.assertIn("self.cancelReading()", body)
++        self.assertIn("weak resources", SWIFT)
++        self.assertIn("[weak self", VIEW)
++
++    def test_repeated_progress_events_and_resource_replacement(self):
++        self.assertIn("self.file === track?.file", VIEW)
++        self.assertIn("self.key == key", VIEW)
++        self.assertIn("self.account === context.account", VIEW)
++        self.assertIn("self.large == large", VIEW)
++        for field in ("fileId: EngineMedia.Id", "resource: EngineMediaResource.Id",
++                      "previews: [EngineMediaResource.Id]", "thumbnail: Data?"):
++            self.assertIn(field, SWIFT)
++        self.assertIn("totalCostLimit", VIEW)
++        self.assertIn("countLimit", VIEW)
++        self.assertIn("cached.account === account", VIEW)
++        self.assertIn("cached.key == key", VIEW)
++
++    def test_fallback_is_stable_and_animations_respect_accessibility(self):
++        self.assertIn("CAGradientLayer", VIEW)
++        self.assertIn('systemName: "music.note"', VIEW)
++        self.assertIn("UInt64(bitPattern:", VIEW)
++        self.assertNotIn("hashValue", SWIFT)
++        self.assertNotIn("random(", SWIFT)
++        self.assertIn("theme.overallDarkAppearance", VIEW)
++        self.assertIn("theme.list.itemAccentColor", VIEW)
++        self.assertIn("UIAccessibility.isReduceMotionEnabled", VIEW)
++        self.assertIn(".beginFromCurrentState", VIEW)
++        self.assertNotIn("CADisplayLink", SWIFT)
++        self.assertNotIn("Timer(", SWIFT)
++
++    def test_reads_stop_in_background_and_large_covers_can_upgrade_once(self):
++        self.assertIn("UIApplication.didEnterBackgroundNotification", VIEW)
++        self.assertIn("UIApplication.willEnterForegroundNotification", VIEW)
++        self.assertIn("NotificationCenter.default.removeObserver(self)", VIEW)
++        background = VIEW.split("private func didEnterBackground()", 1)[1].split("\n    }", 1)[0]
++        self.assertIn("self.cancelReading()", background)
++        self.assertIn("guard !self.inBackground", VIEW)
++        self.assertIn("if large && !upgrade", SWIFT)
++        self.assertEqual(SWIFT.count("read(upgrade: true)"), 1)
++        self.assertIn("min(640, max(192,", VIEW)
++        self.assertIn("traitCollection.displayScale", VIEW)
++
++    def test_no_flash_or_residual_cover_between_accounts(self):
++        self.assertIn("sameMode && large && key != nil", VIEW)
++        self.assertIn("self.outgoing?.removeFromSuperview()", VIEW)
++        self.assertIn("self.outgoing = nil", VIEW)
++        self.assertIn("private static weak var sharedThumbnails:", VIEW)
++        self.assertNotIn("static let thumbnails:", VIEW)
++        self.assertIn("self.outgoing == nil", VIEW)
++
++    def test_return_to_player_can_replace_a_low_resolution_preview(self):
++        resume = VIEW.split("private func resumeReading()", 1)
++        self.assertEqual(len(resume), 2)
++        self.assertGreaterEqual(VIEW.count("self.resumeReading()"), 2)
++        self.assertIn("self.load(upgradeOnly: true)", resume[1])
++        self.assertIn("read(upgrade: upgradeOnly)", SWIFT)
++        self.assertIn("if upgrade || cancelled.with", SWIFT)
++        self.assertIn("self.thumbnails.removeObject(forKey: id)", VIEW)
++        self.assertIn("cached.image.cgImage", VIEW)
++
++    def test_covers_are_sampled_only_for_the_large_player(self):
++        self.assertIn("large ? xgramArtworkColor(", SWIFT)
++        self.assertIn("CGContext(", SWIFT)
++        self.assertNotIn("CGContext(", VIEW)
++        self.assertIn("if large {", VIEW)
++        self.assertIn("self.colorChanged?(", VIEW)
++        self.assertIn("self.colorChanged?(nil)", VIEW)
+diff --git a/build-system/xgram/test_music_catalog.py b/build-system/xgram/test_music_catalog.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e86cb0fcf4b474a4ce048697ee45133a2fce1072
+--- /dev/null
++++ b/build-system/xgram/test_music_catalog.py
+@@ -0,0 +1,120 @@
++"""Offline guardrails for library operations and their native playback handoff.
++
++The actual Swift fixtures run with MusicChecks on a Swift-capable host.
++"""
++from pathlib import Path
++import unittest
++
++
++ROOT = Path(__file__).resolve().parents[2]
++UI = ROOT / "submodules/TelegramUI/Sources"
++MODEL = (UI / "XGramMusicModel.swift").read_text(encoding="utf-8")
++SESSION = (UI / "XGramMusicSession.swift").read_text(encoding="utf-8")
++LIBRARY = (UI / "XGramMusicLibrary.swift").read_text(encoding="utf-8")
++FIXTURES = Path(__file__).with_name("MusicChecks.swift").read_text(encoding="utf-8")
++
++
++class MusicCatalogTests(unittest.TestCase):
++    def test_search_freezes_local_filters_before_entering_worker(self):
++        scan = LIBRARY.split("func refresh(delay:", 1)[1]
++        snapshot, worker = scan.split("self.worker.after(delay)", 1)
++        for field in ("sort", "artistOnly", "favoritesOnly", "collectionsOnly"):
++            self.assertIn("self." + field, snapshot)
++            self.assertNotIn("self." + field, worker)
++        self.assertIn("self.session.favoriteIds", snapshot)
++        self.assertIn("sort: sort", worker)
++        self.assertIn("artistOnly: artistOnly", worker)
++        self.assertIn("favorites: favorites", worker)
++        self.assertIn("self.scan === token", worker)
++        self.assertIn("if !self.favoritesOnly", LIBRARY)
++
++    def test_collection_list_uses_group_headers_and_publishes_one_complete_snapshot(self):
++        self.assertIn("else if collectionsOnly && source == 0", MODEL)
++        self.assertIn("self.groupPositions.enumerated()", MODEL)
++        self.assertIn("if !collectionsOnly,", MODEL)
++        changed = LIBRARY.split("func queryChanged(", 1)[1].split("private func readLocal", 1)[0]
++        self.assertNotIn("self.results =", changed)
++        self.assertNotIn("self.collections =", changed)
++        self.assertIn("if !collectionsOnly { self.results = result.tracks }", LIBRARY)
++        self.assertIn("if !self.filtering { self.changed?() }", LIBRARY)
++        self.assertIn("collectionsOnly: true", FIXTURES)
++
++    def test_opening_the_player_preloads_stars_and_cancels_superseded_writes(self):
++        self.assertIn("session.prepareFavorites()", LIBRARY)
++        prepare = SESSION.partition("func prepareFavorites()")[2].split("func isFavorite", 1)[0]
++        self.assertIn("Self.favoriteWriter.async", prepare)
++        self.assertIn("self.loadedFavorites == nil", prepare)
++        self.assertIn("self.pendingFavoriteWrite?.cancel()", SESSION)
++
++    def test_sorting_and_view_switches_do_not_restart_pending_telegram_pages(self):
++        body = LIBRARY.partition("func queryChanged(")[2].split("private func readLocal", 1)[0]
++        self.assertIn("if self.pageQuery == pageQuery", body)
++        local = body.partition("if self.pageQuery == pageQuery")[2].split("self.cancelQuery()", 1)[0]
++        self.assertIn("self.scan?.cancel()", local)
++        self.assertIn("self.refresh()", local)
++        self.assertIn("return", local)
++        self.assertIn("self.pageQuery = nil", LIBRARY.split("func hide()", 1)[1].split("func cancelQuery()", 1)[0])
++        self.assertIn("self.favoritesOnly && self.session.favoriteIds.isEmpty", LIBRARY)
++
++    def test_filters_exclude_other_playlists_and_sort_can_be_cancelled(self):
++        self.assertIn("enum XGramMusicSort: Equatable, CaseIterable", MODEL)
++        self.assertIn("case standard, title, artist, duration", MODEL)
++        self.assertIn("favorites == nil, !artistOnly", MODEL)
++        self.assertIn("favorites?.contains(entry.track.id) != false", MODEL)
++        self.assertIn("!artistOnly && entry.title.contains(query)", MODEL)
++        self.assertIn("throw CancellationError()", MODEL)
++        self.assertIn("self.duration = max(0, duration)", SESSION)
++
++    def test_local_stars_only_persist_ids_for_this_login(self):
++        self.assertIn("XGramMusicSession(accountId: account.id.int64)", SESSION)
++        self.assertIn("XGramMusicFavorites<ID>", SESSION)
++        self.assertIn("self.favoritesRevision &+= 1", SESSION)
++        toggle = SESSION.split("func toggleFavorite(", 1)[1].split("func lines(", 1)[0]
++        self.assertIn("self.notify(queueChanged: false)", toggle)
++        self.assertIn("favoriteWriter.async", toggle)
++        self.assertIn("UserDefaults.standard.set", toggle)
++        storage = MODEL.split("struct XGramMusicFavorites", 1)[1].split("protocol XGramMusicGrouping", 1)[0]
++        self.assertIn("self.ids.count < Self.limit", storage)
++        self.assertIn("encode(self.ids)", storage)
++        for forbidden in ("metadata", "title", "fileName", "artist", "removeFirst", "peerId"):
++            self.assertNotIn(forbidden, storage)
++
++    def test_batch_is_bounded_and_cancelled_before_starting_a_single_song(self):
++        batch = SESSION.partition("func playAll(")[2].split("func move(", 1)[0]
++        self.assertIn("Self.get(context.account) === self", batch)
++        self.assertIn("Self.batchWorker.async", batch)
++        self.assertIn("self.preparingBatch === token", batch)
++        self.assertIn("self.queueRevision == revision", batch)
++        self.assertIn("self.play(first, context: context", batch)
++        self.assertNotIn("setPlaylist(", batch)
++        cancel = SESSION.split("func cancelPending()", 1)[1].split("func movePlayback(", 1)[0]
++        self.assertIn("self.preparingBatch?.cancel()", cancel)
++        self.assertIn("self.pendingBatch = nil", cancel)
++        self.assertIn("Int.random(in:", MODEL)
++
++    def test_replacement_is_committed_only_for_the_resolved_source(self):
++        started = SESSION.split("func started(", 1)[1].split("func stopped()", 1)[0]
++        self.assertIn("batch.tracks.first?.hasSameSource(as: current) == true", started)
++        self.assertIn("batch.revision == self.queueRevision", started)
++        self.assertIn("self.queue.replace(", started)
++        self.assertLess(started.index("self.queue.replace("), started.index("if current.hasSameSource"))
++        play = SESSION.split("func play(_ track:", 1)[1].split("func xgramMusicQueueItems(", 1)[0]
++        self.assertLess(play.index("guard allowed else"), play.index("self.pendingBatch = ("))
++        self.assertIn("xgramMusicAllowed", play)
++        self.assertNotIn("self.queue.replace(", play)
++
++    def test_bulk_edits_send_one_notification_per_user_action(self):
++        enqueue = SESSION.partition("func enqueueAll(")[2].split("func shuffleNext(", 1)[0]
++        self.assertEqual(enqueue.count("self.notify()"), 1)
++        self.assertNotIn("self.enqueue(", enqueue)
++        self.assertIn("Self.batchLimit", enqueue)
++        self.assertIn("func shuffleNext()", MODEL)
++        self.assertIn("self.queue.shuffleNext()", SESSION)
++
++    def test_native_fixtures_cover_storage_order_and_cancellation(self):
++        for name in ("checkCatalogFilters", "checkFavoriteStorage", "checkBatchQueue"):
++            self.assertEqual(FIXTURES.count(name + "()"), 2)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/build-system/xgram/test_music_presentation.py b/build-system/xgram/test_music_presentation.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..05560c8c3e91e1aefac3dceca3c4b67bf81da1ee
+--- /dev/null
++++ b/build-system/xgram/test_music_presentation.py
+@@ -0,0 +1,86 @@
++"""Offline integration checks. Native behavior still needs UIKit on a device."""
++from pathlib import Path
++import unittest
++
++UI = Path(__file__).resolve().parents[2] / "submodules/TelegramUI/Sources"
++def read(name):
++    path = UI / f"XGramMusic{name}.swift"
++    return path.read_text(encoding="utf-8") if path.exists() else ""
++
++class MusicPresentation(unittest.TestCase):
++    def setUp(self):
++        self.sheet = read("Controller")
++        self.cells = read("Views")
++        self.dock = read("Transport")
++
++    def test_scrolling_does_not_fight_the_listener(self):
++        for token in ("scrollViewWillBeginDragging", "self.followLyrics = false", "self.followLyrics = true",
++                      "self.followLyrics,", "!UIAccessibility.isVoiceOverRunning", "self.followButton.isHidden"):
++            self.assertIn(token, self.sheet)
++        timer = self.sheet.split("private func updateLyricsTimer()", 1)[1].split("private func queuedTrack", 1)[0]
++        self.assertNotIn(".reloadData()", timer)
++        self.assertNotIn("reconfigureRows", timer)
++        self.assertIn("self.table.visibleCells", self.sheet)
++        self.assertIn("repeat: false", timer)
++
++    def test_lyrics_are_multiline_reusable_and_respect_reduce_motion(self):
++        self.assertIn("XGramLyricCell", self.cells)
++        for token in ("numberOfLines = 0", "UIFontMetrics", "UIAccessibility.isReduceMotionEnabled",
++                      "beginFromCurrentState", "CAGradientLayer", "prepareForReuse"):
++            self.assertIn(token, self.cells)
++        self.assertIn("self.lyricsFocus", self.sheet)
++        self.assertIn("self.transport.artwork.colorChanged", self.sheet)
++
++    def test_seeking_is_bound_to_the_source_and_ends_on_release(self):
++        for token in ("touchUpInside", "touchUpOutside", "touchCancel", "isTracking", "isFinite"):
++            self.assertIn(token, self.dock)
++        self.assertIn("self.seekPlayerIndex", self.sheet)
++        self.assertIn("self.seekTrack", self.sheet)
++        self.assertIn("self.transport.cancelScrub()", self.sheet)
++        self.assertIn("self.state?.status.duration != state.status.duration", self.sheet)
++        cancel = self.dock.split("private func touchCancelled()", 1)[1].split("\n    }", 1)[0]
++        self.assertIn("self.suppressUntilRelease = false", cancel)
++        self.assertNotIn("self.seek?(", cancel)
++        self.assertIn("self.progressTimer?.invalidate()", self.sheet)
++        self.assertNotIn("CADisplayLink", self.sheet + self.dock)
++
++    def test_actions_are_wired_to_the_current_account_and_library(self):
++        for token in ("session.playAll(", "session.enqueueAll(", "session.toggleFavorite(",
++                      "library.favoritesOnly", "library.artistOnly", "library.sort", "session.shuffleNext()",
++                      ".setLooping(", ".setBaseRate(", "self.session.favoritesRevision", "self.collectionsOnly"):
++            self.assertIn(token, self.sheet)
++        self.assertIn("self.library.filtering", self.sheet.split("private func performBatch(", 1)[-1].split("\n    }", 1)[0])
++        self.assertIn("self.artwork.reset()", self.cells)
++        self.assertNotIn("URLSession", self.sheet + self.dock + self.cells)
++
++    def test_lyrics_do_not_remain_loading_when_requests_are_paused(self):
++        body = self.sheet.split("self.lyricsTask = Task", 1)[1].split("switch result", 1)[0]
++        self.assertEqual(body.count("lyricsPhase = .paused"), 2)
++        self.assertEqual(body.count("!XGramBackgroundRequests.paused() else"), 2)
++
++    def test_return_from_a_playlist_restores_group_visibility(self):
++        body = self.sheet.split("private func leaveCollection()", 1)[1].split("\n    }", 1)[0]
++        self.assertIn("self.library.artistOnly = false", body)
++        self.assertIn("self.library.favoritesOnly = false", body)
++        self.assertIn("self.previousScope?.2", body)
++        self.assertIn("self.actions.setContentOffset(.zero", self.sheet)
++        self.assertIn("touchesShouldCancel(in view:", self.cells)
++
++    def test_transport_menu_uses_a_fresh_snapshot_only_when_opened(self):
++        bind = self.sheet.split("private func configureTransport()", 1)[1].split("private func command(", 1)[0]
++        self.assertIn("UIDeferredMenuElement.uncached", bind)
++        self.assertIn("completion(self.playerMenuItems())", bind)
++        menu = self.sheet.split("private func playerMenuItems()", 1)[1].split("private func updateControls()", 1)[0]
++        self.assertIn("self.state?.playerIndex == playerIndex", menu)
++        self.assertIn("track?.hasSameSource(as: self.nowPlaying)", menu)
++        controls = self.sheet.split("private func updateControls()", 1)[1].split("private func configureActions()", 1)[0]
++        self.assertNotIn(".menu.menu =", controls)
++
++    def test_initial_render_never_waits_for_persistent_favorites(self):
++        session = read("Session")
++        self.assertNotIn("favoriteWriter.sync", session)
++        self.assertIn("self.session.favoritesReady", self.sheet)
++        prepare = session.split("func prepareFavorites()", 1)[1].split("func isFavorite", 1)[0]
++        self.assertIn("self.notify(queueChanged: false)", prepare)
++        self.assertIn("guard self.favoritesReady", session)
++        self.assertNotIn("let next = UIButton", self.dock)
 diff --git a/build-system/xgram/test_player_lifetime.py b/build-system/xgram/test_player_lifetime.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..0bb65e3a60dc238e01c408920ffd8ea9b5b9044b
@@ -36281,7 +36735,7 @@ index 254ca438519ad1dcc40037a8a44dff8e4752a443..56b09045fc52453581240114dc66dd4f
 +    }
 +}
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Resources/TelegramEngineResources.swift b/submodules/TelegramCore/Sources/TelegramEngine/Resources/TelegramEngineResources.swift
-index 93b93e43bd165dbb1be02f0cb2ee035c1a360db9..a1770823255858e7afe15e94a9c6e5efd16ccfcb 100644
+index 93b93e43bd165dbb1be02f0cb2ee035c1a360db9..2e6a88c9fd9eda32f5954715e83fa00a6d9615b1 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Resources/TelegramEngineResources.swift
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Resources/TelegramEngineResources.swift
 @@ -395,15 +395,54 @@ public extension TelegramEngine {
@@ -36341,7 +36795,7 @@ index 93b93e43bd165dbb1be02f0cb2ee035c1a360db9..a1770823255858e7afe15e94a9c6e5ef
                          preferBackgroundReferenceRevalidation: false,
                          continueInBackground: false
                      ),
-@@ -638,6 +677,26 @@ public extension TelegramEngine {
+@@ -638,6 +677,41 @@ public extension TelegramEngine {
              self.account.postbox.mediaBox.copyResourceData(MediaResourceId(id.stringRepresentation), fromTempPath: fromTempPath)
          }
  
@@ -36351,6 +36805,21 @@ index 93b93e43bd165dbb1be02f0cb2ee035c1a360db9..a1770823255858e7afe15e94a9c6e5ef
 +            guard let path = self.completedResourceStoragePath(id: id),
 +                  let reader = MediaBoxContent.reader(path: path) else { return nil }
 +            return EngineMediaResource.ResourceData(path: path, availableSize: reader.contentSize, isComplete: true)
++        }
++
++        /// Synchronous, cache-only preview read for worker queues. The size
++        /// check and the read use the same handle, including on encrypted media.
++        public func cachedPreviewBytes(id: EngineMediaResource.Id, representation: EngineMediaResourceRepresentation? = nil, maxBytes: Int64) -> Data? {
++            let path: String
++            if let representation {
++                path = self.cachedRepresentationStoragePath(id: id, representation: representation)
++            } else {
++                guard let local = self.completedResourceStoragePath(id: id) else { return nil }
++                path = local
++            }
++            guard let reader = MediaBoxContent.reader(path: path),
++                  reader.contentSize > 0, reader.contentSize <= maxBytes else { return nil }
++            return reader.readAll()
 +        }
 +
 +        /// Import a temporary plaintext file through the receiving media box's own
@@ -58814,12 +59283,387 @@ index 0000000000000000000000000000000000000000..54d42ba2d92d79cc34f374a4a31a3347
 +        return XGramMusicText.parse(Data(synced.utf8))
 +    }
 +}
+diff --git a/submodules/TelegramUI/Sources/XGramMusicArtwork.swift b/submodules/TelegramUI/Sources/XGramMusicArtwork.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..9edef03819682baa8dca1256d026aefa3c3ca211
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/XGramMusicArtwork.swift
+@@ -0,0 +1,369 @@
++import UIKit
++import AccountContext
++import Display
++import MediaResources
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import TinyThumbnail
++
++private let xgramArtworkQueue = Queue(name: "XGram.MusicArtwork", qos: .userInitiated)
++
++/// Telegram can replace the preview without changing the document id.
++private struct XGramArtworkKey: Equatable {
++    let fileId: EngineMedia.Id
++    let resource: EngineMediaResource.Id
++    let previews: [EngineMediaResource.Id]
++    let thumbnail: Data?
++
++    init(_ file: TelegramMediaFile) {
++        self.fileId = file.fileId
++        self.resource = EngineMediaResource(file.resource).id
++        var previews: [EngineMediaResource.Id] = []
++        for preview in file.previewRepresentations.reversed().prefix(4) {
++            let id = EngineMediaResource(preview.resource).id
++            if id != self.resource && !previews.contains(id) { previews.append(id) }
++        }
++        self.previews = previews
++        if let data = file.immediateThumbnailData, data.startIndex == 0, data.count > 3, data.count <= 16 * 1024, data.first == 1 {
++            self.thumbnail = data
++        } else {
++            self.thumbnail = nil
++        }
++    }
++
++    /// The audio resource is only an identifier for the two derived images.
++    /// Use MediaBox's reader for both plaintext and encrypted preview caches.
++    func image(resources: TelegramEngine.Resources, side: CGFloat, upgrade: Bool, cancelled: Atomic<Bool>) -> CGImage? {
++        let target = CGSize(width: side, height: side)
++        func decode(_ id: EngineMediaResource.Id, representation: CachedAlbumArtworkRepresentation? = nil) -> CGImage? {
++            guard representation != nil || id != self.resource, !cancelled.with({ $0 }),
++                  let bytes = resources.cachedPreviewBytes(id: id, representation: representation, maxBytes: 1024 * 1024),
++                  !cancelled.with({ $0 }) else { return nil }
++            return decodeUntrustedImage(bytes, fittingPixelSize: target)
++        }
++        func artwork(_ side: CGFloat) -> CGImage? {
++            let representation = CachedAlbumArtworkRepresentation(size: CGSize(width: side, height: side))
++            return decode(self.resource, representation: representation)
++        }
++
++        if let image = artwork(320) { return image }
++        for preview in self.previews {
++            guard !cancelled.with({ $0 }) else { return nil }
++            if let image = decode(preview) {
++                return image
++            }
++        }
++        if upgrade || cancelled.with({ $0 }) { return nil }
++        if let image = artwork(48) { return image }
++        if let thumbnail = self.thumbnail, let data = decodeTinyThumbnail(data: thumbnail) {
++            return decodeUntrustedImage(data, fittingPixelSize: target)
++        }
++        return nil
++    }
++}
++
++/// A small histogram of the visible square favors a distinct color over the
++/// muddy gray an average can produce on covers with complementary colors.
++private func xgramArtworkColor(_ image: CGImage) -> UIColor? {
++    let side = 12
++    var rgba = [UInt8](repeating: 0, count: side * side * 4)
++    let drawn = rgba.withUnsafeMutableBytes { bytes -> Bool in
++        let info = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
++        guard let context = CGContext(data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8,
++                                      bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info) else { return false }
++        let edge = CGFloat(side)
++        let scale = edge / CGFloat(min(image.width, image.height))
++        let width = CGFloat(image.width) * scale
++        let height = CGFloat(image.height) * scale
++        context.interpolationQuality = .medium
++        context.draw(image, in: CGRect(x: (edge - width) / 2, y: (edge - height) / 2, width: width, height: height))
++        return true
++    }
++    guard drawn else { return nil }
++
++    struct Bucket {
++        var red = 0, green = 0, blue = 0, weight = 0
++    }
++    var buckets = [Bucket](repeating: Bucket(), count: 64)
++    for offset in stride(from: 0, to: rgba.count, by: 4) {
++        let alpha = Int(rgba[offset + 3])
++        guard alpha > 64 else { continue }
++        let r = min(255, Int(rgba[offset]) * 255 / alpha)
++        let g = min(255, Int(rgba[offset + 1]) * 255 / alpha)
++        let b = min(255, Int(rgba[offset + 2]) * 255 / alpha)
++        let index = (r / 64) * 16 + (g / 64) * 4 + b / 64
++        let weight = (24 + max(r, g, b) - min(r, g, b)) * alpha / 255
++        buckets[index].red += r * weight
++        buckets[index].green += g * weight
++        buckets[index].blue += b * weight
++        buckets[index].weight += weight
++    }
++    guard let best = buckets.max(by: { $0.weight < $1.weight }), best.weight > 0 else { return nil }
++    let divisor = CGFloat(best.weight) * 255
++    return UIColor(red: CGFloat(best.red) / divisor, green: CGFloat(best.green) / divisor, blue: CGFloat(best.blue) / divisor, alpha: 1)
++}
++
++private struct XGramArtworkSample {
++    let image: CGImage
++    let color: UIColor?
++}
++
++private func xgramReadMusicArtwork(resources: TelegramEngine.Resources, key: XGramArtworkKey, large: Bool, side: CGFloat, upgradeOnly: Bool) -> Signal<XGramArtworkSample, NoError> {
++    return Signal { [weak resources] subscriber in
++        let cancelled = Atomic<Bool>(value: false)
++        func read(upgrade: Bool) {
++            guard !cancelled.with({ $0 }) else { return }
++            guard let resources else { subscriber.putCompletion(); return }
++            let image = autoreleasepool {
++                key.image(resources: resources, side: side, upgrade: upgrade, cancelled: cancelled)
++            }
++            guard !cancelled.with({ $0 }) else { return }
++            if let image, !upgrade || image.width > 64 {
++                subscriber.putNext(XGramArtworkSample(image: image, color: large ? xgramArtworkColor(image) : nil))
++            }
++            // The native player may still be writing the cover when playback
++            // starts. Recheck just once for a visible, low-resolution player.
++            if large && !upgrade && (image?.width ?? 0) <= 64 {
++                xgramArtworkQueue.after(1.25) { read(upgrade: true) }
++            } else {
++                subscriber.putCompletion()
++            }
++        }
++        xgramArtworkQueue.justDispatch { read(upgrade: upgradeOnly) }
++        return ActionDisposable { _ = cancelled.swap(true) }
++    }
++}
++
++@MainActor
++final class XGramMusicArtwork: UIView {
++    private final class Thumbnail {
++        weak var account: Account?
++        let key: XGramArtworkKey
++        let image: UIImage
++
++        init(account: Account, key: XGramArtworkKey, image: UIImage) {
++            self.account = account
++            self.key = key
++            self.image = image
++        }
++    }
++
++    // Keep thumbnails only while the music screen has live artwork views.
++    private static weak var sharedThumbnails: NSCache<NSString, Thumbnail>?
++    private let thumbnails: NSCache<NSString, Thumbnail>
++
++    var colorChanged: ((UIColor?) -> Void)?
++
++    private let note = UIImageView(image: UIImage(systemName: "music.note", withConfiguration: UIImage.SymbolConfiguration(pointSize: 72, weight: .semibold)))
++    private let photo = UIImageView()
++    private var outgoing: UIImageView?
++    private var inBackground = false
++    private let reading = MetaDisposable()
++    private var generation: UInt64 = 0
++    private weak var account: Account?
++    private weak var resources: TelegramEngine.Resources?
++    private weak var file: TelegramMediaFile?
++    private var key: XGramArtworkKey?
++    private var large = false
++    private var theme: PresentationTheme?
++
++    override class var layerClass: AnyClass { CAGradientLayer.self }
++
++    override init(frame: CGRect = .zero) {
++        if let cache = Self.sharedThumbnails {
++            self.thumbnails = cache
++        } else {
++            let cache = NSCache<NSString, Thumbnail>()
++            cache.countLimit = 48
++            cache.totalCostLimit = 4 * 1024 * 1024
++            Self.sharedThumbnails = cache
++            self.thumbnails = cache
++        }
++        super.init(frame: frame)
++        NotificationCenter.default.addObserver(self, selector: #selector(self.didEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
++        NotificationCenter.default.addObserver(self, selector: #selector(self.willEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
++        self.isUserInteractionEnabled = false
++        self.accessibilityElementsHidden = true
++        self.note.contentMode = .scaleAspectFit
++        self.note.tintColor = .white
++        self.photo.contentMode = .scaleAspectFill
++        self.photo.clipsToBounds = true
++        self.addSubview(self.note)
++        self.addSubview(self.photo)
++        if let gradient = self.layer as? CAGradientLayer {
++            gradient.startPoint = CGPoint(x: 0.1, y: 0)
++            gradient.endPoint = CGPoint(x: 0.9, y: 1)
++        }
++    }
++
++    required init?(coder: NSCoder) { return nil }
++
++    deinit {
++        NotificationCenter.default.removeObserver(self)
++        self.reading.dispose()
++    }
++
++    override func layoutSubviews() {
++        super.layoutSubviews()
++        self.photo.frame = self.bounds
++        self.outgoing?.frame = self.bounds
++        let side = min(self.bounds.width, self.bounds.height) * 0.42
++        self.note.bounds = CGRect(x: 0, y: 0, width: side, height: side)
++        self.note.center = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
++    }
++
++    @objc private func didEnterBackground() {
++        self.inBackground = true
++        self.cancelReading()
++        if self.large { self.thumbnails.removeAllObjects() }
++    }
++
++    @objc private func willEnterForeground() {
++        self.inBackground = false
++        self.resumeReading()
++    }
++
++    override func didMoveToWindow() {
++        super.didMoveToWindow()
++        self.cancelReading()
++        if self.window != nil { self.resumeReading() }
++    }
++
++    private func resumeReading() {
++        if self.photo.image == nil {
++            self.load()
++        } else if self.large, let image = self.photo.image?.cgImage, image.width <= 64 {
++            self.load(upgradeOnly: true)
++        }
++    }
++
++    private func cancelReading() {
++        self.generation &+= 1
++        self.reading.set(nil)
++        self.photo.layer.removeAllAnimations()
++        self.note.layer.removeAllAnimations()
++        self.outgoing?.removeFromSuperview()
++        self.outgoing = nil
++    }
++
++    func reset() {
++        let notify = self.large && self.key != nil
++        self.cancelReading()
++        self.account = nil
++        self.resources = nil
++        self.file = nil
++        self.theme = nil
++        self.key = nil
++        self.large = false
++        self.photo.image = nil
++        self.note.alpha = 0
++        (self.layer as? CAGradientLayer)?.colors = nil
++        if notify { self.colorChanged?(nil) }
++    }
++
++    private func gradient(theme: PresentationTheme) -> UIColor {
++        let accent = theme.list.itemAccentColor
++        // Golden-ratio spacing also gives adjacent ids visibly different hues.
++        let seed = UInt64(bitPattern: self.key?.fileId.id ?? 0) &* 0x9e3779b97f4a7c15
++        let hue = self.key == nil ? accent.hsb.h : CGFloat(seed >> 48) / 65536
++        let dark = theme.overallDarkAppearance
++        let start = UIColor(hue: hue, saturation: 0.61, brightness: dark ? 0.76 : 0.92, alpha: 1)
++        let middle = UIColor(hue: (hue + 0.065).truncatingRemainder(dividingBy: 1), saturation: 0.75, brightness: dark ? 0.55 : 0.65, alpha: 1).mixedWith(accent, alpha: 0.15)
++        let end = UIColor(hue: (hue + 0.14).truncatingRemainder(dividingBy: 1), saturation: 0.83, brightness: dark ? 0.29 : 0.44, alpha: 1)
++        (self.layer as? CAGradientLayer)?.colors = [start.cgColor, middle.cgColor, end.cgColor]
++        return middle
++    }
++
++    func setTrack(_ track: XGramMusicTrack?, context: AccountContext, theme: PresentationTheme, large: Bool) {
++        let sameMode = self.account === context.account && self.large == large
++        if sameMode && self.theme === theme && self.file === track?.file && (track == nil) == (self.key == nil) { return }
++        let key = track.map { XGramArtworkKey($0.file) }
++        self.file = track?.file
++        if sameMode && self.key == key {
++            if self.theme !== theme {
++                self.theme = theme
++                let color = self.gradient(theme: theme)
++                if large && key != nil && self.photo.image == nil { self.colorChanged?(color) }
++            }
++            return
++        }
++
++        self.cancelReading()
++        if sameMode && large && key != nil && self.window != nil && !self.inBackground && !UIAccessibility.isReduceMotionEnabled, let previous = self.photo.image {
++            // Fade above the new cover so a fast local hit never flashes the
++            // placeholder. Never carry a picture between rows or accounts.
++            let outgoing = UIImageView(image: previous)
++            outgoing.contentMode = .scaleAspectFill
++            outgoing.clipsToBounds = true
++            outgoing.frame = self.bounds
++            self.addSubview(outgoing)
++            self.outgoing = outgoing
++            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
++                outgoing.alpha = 0
++            }, completion: { [weak self, weak outgoing] _ in
++                outgoing?.removeFromSuperview()
++                if self?.outgoing === outgoing { self?.outgoing = nil }
++            })
++        }
++        self.account = context.account
++        self.resources = context.engine.resources
++        self.key = key
++        self.large = large
++        self.theme = theme
++        self.photo.image = nil
++        self.note.alpha = 1
++        let color = self.gradient(theme: theme)
++        self.load()
++        if large { self.colorChanged?(key == nil ? nil : color) }
++    }
++
++    private func load(upgradeOnly: Bool = false) {
++        guard !self.inBackground, self.window != nil, let key = self.key, let account = self.account, let resources = self.resources else { return }
++        let id = key.fileId.description as NSString
++        let large = self.large
++        if !large, let cached = self.thumbnails.object(forKey: id), cached.account === account, cached.key == key {
++            self.photo.image = cached.image
++            self.note.alpha = 0
++            return
++        }
++        let generation = self.generation
++        let pixels = max(self.bounds.width, self.bounds.height) * self.traitCollection.displayScale
++        let side: CGFloat = large ? min(640, max(192, ceil(pixels))) : 144
++        self.reading.set((xgramReadMusicArtwork(resources: resources, key: key, large: large, side: side, upgradeOnly: upgradeOnly)
++        |> deliverOnMainQueue).start(next: { [weak self, weak account] sample in
++            guard let self, let account, self.account === account, self.generation == generation, self.window != nil else { return }
++            let image = UIImage(cgImage: sample.image)
++            if !large {
++                let cost = sample.image.bytesPerRow * sample.image.height
++                self.thumbnails.setObject(Thumbnail(account: account, key: key, image: image), forKey: id, cost: cost)
++            } else if sample.image.width > 64, let cached = self.thumbnails.object(forKey: id),
++                      cached.account === account, cached.key == key, let preview = cached.image.cgImage, preview.width <= 64 {
++                self.thumbnails.removeObject(forKey: id)
++            }
++            self.show(image)
++            if large, let color = sample.color { self.colorChanged?(color) }
++        }))
++    }
++
++    private func show(_ image: UIImage) {
++        if UIAccessibility.isReduceMotionEnabled {
++            self.photo.image = image
++            self.note.alpha = 0
++        } else if self.photo.image != nil {
++            UIView.transition(with: self.photo, duration: 0.24, options: [.transitionCrossDissolve, .beginFromCurrentState, .allowUserInteraction], animations: {
++                self.photo.image = image
++            })
++        } else if self.outgoing == nil {
++            self.photo.image = image
++            self.photo.alpha = 0
++            UIView.animate(withDuration: self.large ? 0.25 : 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
++                self.note.alpha = 0
++                self.photo.alpha = 1
++            }
++        } else {
++            self.photo.image = image
++            self.note.alpha = 0
++        }
++    }
++}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicController.swift b/submodules/TelegramUI/Sources/XGramMusicController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5c8799fa1
+index 0000000000000000000000000000000000000000..0e51f02eacad33aaa2d6f644ea009c64695b0336
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicController.swift
-@@ -0,0 +1,930 @@
+@@ -0,0 +1,1530 @@
 +import UIKit
 +import AccountContext
 +import LocalizedPeerData
@@ -58887,6 +59731,28 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +    private let sources = UISegmentedControl()
 +    private let scope = UIButton(type: .system)
 +    private let table = UITableView(frame: .zero, style: .insetGrouped)
++    private let lyricSurface = XGramLyricSurface()
++    private let followButton = UIButton(type: .system)
++    private let stage = UIView()
++    private let content = UIStackView()
++    private let feedback = UILabel()
++    private var feedbackWork: DispatchWorkItem?
++    private lazy var transport = XGramMusicTransport(theme: self.data.theme, ru: self.data.strings.baseLanguageCode.hasPrefix("ru"))
++    private lazy var actions = XGramMusicActions(theme: self.data.theme, ru: self.data.strings.baseLanguageCode.hasPrefix("ru"))
++    private var collectionsOnly = false {
++        didSet { self.library.collectionsOnly = self.collectionsOnly }
++    }
++    private var displayedCollectionsOnly = false
++    private var favoritesRevision: UInt64 = 0
++    private var progressTimer: SwiftSignalKit.Timer?
++    private var seekPlayerIndex: Int32?
++    private var seekTrack: XGramMusicTrack?
++    private var followLyrics = true
++    private var lyricsFocus = false
++    private var lyricSize: CGFloat = 27
++    private var searchEditing = false
++    private var condensed = false
++    private var previousOrder: MusicPlaybackSettingsOrder = .regular
 +    private var offsets: [Tab: CGFloat] = [:]
 +    private var renderedTab: Tab?
 +    private var renderedUnavailable = false
@@ -58895,7 +59761,7 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +    private var visible = false
 +    private var foreground = true
 +    private let foregroundStatus = MetaDisposable()
-+    private var previousScope: (String, CGFloat)?
++    private var previousScope: (String, CGFloat, Bool)?
 +    private var restoreAfterSearch: CGFloat?
 +    private var catalogRevision: UInt64 = 0
 +    private var selectedMusicTab: Tab = .queue
@@ -58934,6 +59800,8 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        self.lyricsCheck.dispose()
 +        self.lyricsTask?.cancel()
 +        self.lineTimer?.invalidate()
++        self.progressTimer?.invalidate()
++        self.feedbackWork?.cancel()
 +        for observer in self.observers { NotificationCenter.default.removeObserver(observer) }
 +    }
 +
@@ -58946,7 +59814,7 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        let theme = self.data.theme
 +        self.navigationController?.overrideUserInterfaceStyle = theme.overallDarkAppearance ? .dark : .light
 +        self.navigationController?.view.tintColor = theme.list.itemAccentColor
-+        self.navigationController?.setToolbarHidden(false, animated: false)
++        self.navigationController?.setToolbarHidden(true, animated: false)
 +        self.view.backgroundColor = theme.list.modalBlocksBackgroundColor
 +        self.navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(self.close))
 +        self.pages.addTarget(self, action: #selector(self.pageChanged), for: .valueChanged)
@@ -58975,6 +59843,9 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        self.scope.titleLabel?.font = .preferredFont(forTextStyle: .headline)
 +
 +        self.table.register(UITableViewCell.self, forCellReuseIdentifier: "music")
++        self.table.register(XGramMusicRowCell.self, forCellReuseIdentifier: "track")
++        self.table.register(XGramMusicHeroCell.self, forCellReuseIdentifier: "currentTrack")
++        self.table.register(XGramLyricCell.self, forCellReuseIdentifier: "lyric")
 +        self.table.dataSource = self
 +        self.table.delegate = self
 +        self.table.allowsSelectionDuringEditing = true
@@ -58991,15 +59862,25 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +            height.isActive = true
 +            return row
 +        }
-+        let content = UIStackView(arrangedSubviews: [segmentRow(self.pages), self.scope, self.search, segmentRow(self.sources), self.table])
-+        content.axis = .vertical
-+        content.translatesAutoresizingMaskIntoConstraints = false
-+        self.view.addSubview(content)
++        self.configureStage()
++        self.configureTransport()
++        self.configureActions()
++        self.content.axis = .vertical
++        self.content.translatesAutoresizingMaskIntoConstraints = false
++        self.view.addSubview(self.content)
++        for row in [segmentRow(self.pages), self.scope, self.search, segmentRow(self.sources), self.actions, self.stage, self.transport] as [UIView] {
++            self.content.addArrangedSubview(row)
++        }
++        self.stage.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
++        self.stage.setContentHuggingPriority(.defaultLow, for: .vertical)
++        let stageHeight = self.stage.heightAnchor.constraint(greaterThanOrEqualToConstant: 80)
++        stageHeight.priority = UILayoutPriority(998)
 +        NSLayoutConstraint.activate([
-+            content.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor),
-+            content.leadingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.leadingAnchor),
-+            content.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor),
-+            content.bottomAnchor.constraint(equalTo: self.view.keyboardLayoutGuide.topAnchor)
++            self.content.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor),
++            self.content.leadingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.leadingAnchor),
++            self.content.trailingAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.trailingAnchor),
++            self.content.bottomAnchor.constraint(equalTo: self.view.keyboardLayoutGuide.topAnchor),
++            stageHeight
 +        ])
 +        self.table.contentInsetAdjustmentBehavior = .never
 +        self.library.changed = { [weak self] in
@@ -59034,7 +59915,12 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +            guard let self, self.visible, self.foreground, (note.object as? XGramMusicSession) === self.session, !self.moving else { return }
 +            let changed = self.queueRevision != self.session.queueRevision
 +            self.queueRevision = self.session.queueRevision
-+            if changed { self.library.refresh() }
++            let favoritesChanged = self.favoritesRevision != self.session.favoritesRevision
++            self.favoritesRevision = self.session.favoritesRevision
++            if favoritesChanged, self.library.favoritesOnly {
++                self.library.queryChanged()
++            } else if changed { self.library.refresh() }
++            if favoritesChanged { self.refreshVisibleTracks() }
 +            if (changed && self.selectedMusicTab == .queue) || self.renderedUnavailable != self.session.unavailable {
 +                self.reload()
 +            } else {
@@ -59042,6 +59928,7 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +            }
 +        })
 +        self.queueRevision = self.session.queueRevision
++        self.favoritesRevision = self.session.favoritesRevision
 +        self.pageChanged()
 +        self.foregroundStatus.set((self.context.sharedContext.applicationBindings.applicationInForeground
 +        |> distinctUntilChanged
@@ -59067,7 +59954,13 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +            let changed = self.state?.playerIndex != state.playerIndex ||
 +                !areSharedMediaPlaylistItemIdsEqual(self.state?.item.id, state.item.id) ||
 +                XGramMusicTrack.mediaChanged(from: self.state?.item, to: state.item)
-+            let timingChanged = self.state?.status.status != state.status.status || self.state?.status.seekId != state.status.seekId || self.state?.status.baseRate != state.status.baseRate || (self.state?.status.generationTimestamp == 0 && state.status.generationTimestamp > 0)
++            let timingChanged = self.state?.status.status != state.status.status ||
++                self.state?.status.seekId != state.status.seekId ||
++                self.state?.status.baseRate != state.status.baseRate ||
++                self.state?.status.duration != state.status.duration ||
++                (!self.playing && self.state?.status.timestamp != state.status.timestamp) ||
++                (self.state?.status.generationTimestamp == 0 && state.status.generationTimestamp > 0)
++            let modeChanged = self.state?.looping != state.looping || self.state?.order != state.order || self.state?.status.baseRate != state.status.baseRate
 +            self.state = state
 +            if changed { self.nowPlaying = XGramMusicTrack.from(state.item) }
 +            let playing: Bool
@@ -59078,8 +59971,10 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +            if self.playing != playing || changed {
 +                self.playing = playing
 +                self.updatePlayback(itemChanged: changed)
-+            } else if timingChanged && self.selectedMusicTab == .lyrics {
-+                self.updateLyricsTimer()
++            } else {
++                if modeChanged { self.updateControls() }
++                else if timingChanged { self.refreshProgress() }
++                if timingChanged && self.selectedMusicTab == .lyrics { self.updateLyricsTimer() }
 +            }
 +        }))
 +    }
@@ -59098,6 +59993,7 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +
 +    private func updateActivity() {
 +        guard self.visible, self.foreground else {
++            self.stopProgress()
 +            self.status.set(nil)
 +            self.library.hide()
 +            self.pauseLyrics()
@@ -59106,6 +60002,8 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        // The player continues while the sheet sleeps. Resume from its current
 +        // state and catch up on queue and timer changes missed while hidden.
 +        let queueChanged = self.queueRevision != self.session.queueRevision
++        let favoritesChanged = self.favoritesRevision != self.session.favoritesRevision
++        self.favoritesRevision = self.session.favoritesRevision
 +        self.queueRevision = self.session.queueRevision
 +        self.observePlayback()
 +        if self.selectedMusicTab == .music && !self.library.active { self.library.show() }
@@ -59114,18 +60012,23 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +            self.reload()
 +        } else {
 +            self.updateControls()
++            if favoritesChanged { self.refreshVisibleTracks() }
 +            if self.canShowLyrics { self.updateLyricsTimer() }
 +        }
 +    }
 +
 +    private func updatePlayback(itemChanged: Bool) {
++        if itemChanged { self.stopProgress() }
 +        if itemChanged { self.resetLyrics() }
 +        if itemChanged && self.selectedMusicTab != .music {
 +            self.reload()
 +        } else {
 +            self.updateControls()
-+            if itemChanged, let paths = self.table.indexPathsForVisibleRows {
-+                let visible = paths.filter { self.isRenderedRow($0) }
++            if self.selectedMusicTab != .lyrics, let paths = self.table.indexPathsForVisibleRows {
++                let visible = paths.filter { path in
++                    guard self.isRenderedRow(path), case .track? = self.row(at: path) else { return false }
++                    return true
++                }
 +                if !visible.isEmpty { self.table.reconfigureRows(at: visible) }
 +            }
 +            self.updateLyricsTimer()
@@ -59134,6 +60037,7 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +
 +    @objc private func close() {
 +        self.visible = false
++        self.stopProgress()
 +        self.originalPrimary = nil
 +        self.accounts.set(nil)
 +        self.status.set(nil)
@@ -59144,10 +60048,17 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +
 +    @objc private func pageChanged() {
 +        guard let next = Tab(rawValue: self.pages.selectedSegmentIndex) else { return }
++        let animate = self.visible && next != self.selectedMusicTab && !UIAccessibility.isReduceMotionEnabled
++        if next != self.selectedMusicTab {
++            self.feedbackWork?.cancel()
++            self.feedback.isHidden = true
++            self.stopProgress()
++        }
 +        if let tab = self.renderedTab, tab != next {
 +            self.offsets[tab] = self.table.contentOffset.y
 +            if tab == .lyrics {
 +                self.pauseLyrics()
++                self.lyricsFocus = false
 +                self.highlighted = nil
 +            }
 +        }
@@ -59155,38 +60066,280 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        self.view.endEditing(true)
 +        self.table.setEditing(false, animated: false)
 +        self.selectedMusicTab = next
-+        self.search.isHidden = next != .music
-+        self.sources.superview?.isHidden = next != .music || self.library.scope != nil
-+        self.scope.isHidden = next != .music || self.library.scope == nil
 +        if next == .music && self.visible && self.foreground {
 +            self.library.show()
 +        } else {
 +            self.library.hide()
 +        }
-+        self.reload()
++        if animate {
++            UIView.transition(with: self.content, duration: 0.22, options: [.transitionCrossDissolve, .beginFromCurrentState, .allowUserInteraction], animations: {
++                self.reload()
++                self.content.layoutIfNeeded()
++            })
++        } else {
++            self.reload()
++        }
++    }
++
++    private func configureStage() {
++        self.lyricSurface.layer.cornerRadius = 26
++        self.lyricSurface.layer.cornerCurve = .continuous
++        self.lyricSurface.clipsToBounds = true
++        self.lyricSurface.setTint(self.data.theme.list.itemAccentColor, animated: false)
++        self.stage.clipsToBounds = true
++        self.transport.artwork.colorChanged = { [weak self] color in
++            guard let self else { return }
++            self.lyricSurface.setTint(color ?? self.data.theme.list.itemAccentColor, animated: self.selectedMusicTab == .lyrics)
++        }
++        var config = UIButton.Configuration.filled()
++        config.cornerStyle = .capsule
++        config.title = self.tr("К текущей строке", "Back to current line")
++        config.image = UIImage(systemName: "waveform")
++        config.imagePadding = 7
++        config.baseBackgroundColor = .white
++        config.baseForegroundColor = .black
++        self.followButton.configuration = config
++        self.followButton.isHidden = true
++        self.followButton.addTarget(self, action: #selector(self.resumeFollow), for: .touchUpInside)
++        self.feedback.font = .preferredFont(forTextStyle: .subheadline)
++        self.feedback.textAlignment = .center
++        self.feedback.numberOfLines = 0
++        self.feedback.textColor = .white
++        self.feedback.backgroundColor = UIColor.black.withAlphaComponent(0.82)
++        self.feedback.clipsToBounds = true
++        self.feedback.isUserInteractionEnabled = false
++        self.feedback.layer.cornerRadius = 14
++        self.feedback.isHidden = true
++        for view in [self.lyricSurface, self.table, self.followButton, self.feedback] as [UIView] {
++            self.stage.addSubview(view)
++            view.translatesAutoresizingMaskIntoConstraints = false
++        }
++        NSLayoutConstraint.activate([
++            self.lyricSurface.leadingAnchor.constraint(equalTo: self.stage.leadingAnchor, constant: 10),
++            self.lyricSurface.trailingAnchor.constraint(equalTo: self.stage.trailingAnchor, constant: -10),
++            self.lyricSurface.topAnchor.constraint(equalTo: self.stage.topAnchor),
++            self.lyricSurface.bottomAnchor.constraint(equalTo: self.stage.bottomAnchor),
++            self.table.leadingAnchor.constraint(equalTo: self.stage.leadingAnchor),
++            self.table.trailingAnchor.constraint(equalTo: self.stage.trailingAnchor),
++            self.table.topAnchor.constraint(equalTo: self.stage.topAnchor),
++            self.table.bottomAnchor.constraint(equalTo: self.stage.bottomAnchor),
++            self.followButton.centerXAnchor.constraint(equalTo: self.stage.centerXAnchor),
++            self.followButton.widthAnchor.constraint(lessThanOrEqualTo: self.stage.widthAnchor, constant: -40),
++            self.followButton.bottomAnchor.constraint(equalTo: self.stage.bottomAnchor, constant: -12),
++            self.followButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
++            self.feedback.centerXAnchor.constraint(equalTo: self.stage.centerXAnchor),
++            self.feedback.widthAnchor.constraint(lessThanOrEqualTo: self.stage.widthAnchor, constant: -40),
++            self.feedback.bottomAnchor.constraint(equalTo: self.stage.bottomAnchor, constant: -12),
++            self.feedback.heightAnchor.constraint(greaterThanOrEqualToConstant: 40)
++        ])
++    }
++
++    override func viewDidLayoutSubviews() {
++        super.viewDidLayoutSubviews()
++        let short = self.view.bounds.height - self.view.safeAreaInsets.top - self.view.safeAreaInsets.bottom < 460
++        if short != self.condensed {
++            self.condensed = short
++            self.updateLayoutMode()
++            self.refreshProgress()
++        }
++        self.updateLyricInsets()
++    }
++
++    private func updateLyricInsets() {
++        let synced = self.selectedMusicTab == .lyrics && self.lyricsPhase == .ready && (self.lines.first?.time ?? -1) >= 0
++        let space = synced ? max(0, floor(self.table.bounds.height * 0.43) - 24) : 0
++        let next = UIEdgeInsets(top: space, left: 0, bottom: space, right: 0)
++        if self.table.contentInset != next {
++            self.table.contentInset = next
++            if synced, self.followLyrics, !UIAccessibility.isVoiceOverRunning, let index = self.highlighted {
++                self.centerLyric(index, animated: false)
++            }
++        }
++    }
++
++    private func updateLayoutMode() {
++        let music = self.selectedMusicTab == .music
++        let lyrics = self.selectedMusicTab == .lyrics
++        let typing = music && self.searchEditing
++        self.pages.superview?.isHidden = (lyrics && self.lyricsFocus) || (typing && self.condensed)
++        self.scope.isHidden = !music || self.library.scope == nil || typing
++        self.search.isHidden = !music
++        self.actions.isHidden = !music || typing
++        self.sources.superview?.isHidden = !music || self.library.scope != nil || typing
++        let compact = music || self.condensed || self.lyricsFocus
++        if compact != self.transport.compact { self.transport.setCompact(compact) }
++        self.transport.isHidden = typing || (self.condensed && music) || (self.state == nil && !self.session.hasNext && self.session.sleep == nil)
++        let immersive = lyrics && self.lyricsPhase == .ready && !self.lines.isEmpty
++        self.lyricSurface.isHidden = !immersive
++        self.followButton.isHidden = !immersive || self.followLyrics || (self.lines.first?.time ?? -1) < 0
++        let separator: UITableViewCell.SeparatorStyle = immersive ? .none : .singleLine
++        if self.table.separatorStyle != separator { self.table.separatorStyle = separator }
++        self.table.showsVerticalScrollIndicator = !immersive
++        self.table.layer.cornerCurve = .continuous
++        self.table.layer.cornerRadius = immersive ? 26 : 0
++    }
++
++    private func configureTransport() {
++        // A catalog page can arrive while a menu is open. Build the choices
++        // on demand and leave the presented menu alone during list updates.
++        self.transport.menu.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
++            guard let self, self.visible, self.foreground else { completion([]); return }
++            completion(self.playerMenuItems())
++        }])
++        func bind(_ button: UIButton, _ action: @escaping (XGramMusicController) -> Void) {
++            button.addAction(UIAction { [weak self] _ in
++                guard let self, self.visible, self.foreground else { return }
++                action(self)
++            }, for: .touchUpInside)
++        }
++        bind(self.transport.details) { owner in
++            owner.pages.selectedSegmentIndex = Tab.queue.rawValue
++            owner.pageChanged()
++            owner.table.setContentOffset(.zero, animated: !UIAccessibility.isReduceMotionEnabled)
++        }
++        for button in [self.transport.play, self.transport.compactPlay] {
++            bind(button) { owner in
++                if owner.state != nil { owner.command(.playback(.togglePlayPause)) }
++                else if let track = owner.session.firstNext { owner.session.play(track, context: owner.context) }
++            }
++        }
++        for button in [self.transport.nextButton, self.transport.compactNext] {
++            bind(button) { $0.command(.next) }
++        }
++        bind(self.transport.previous) { $0.command(.previous) }
++        bind(self.transport.favorite) { owner in
++            if let track = owner.nowPlaying ?? owner.session.firstNext { owner.toggleFavorite(track) }
++        }
++        bind(self.transport.looping) { owner in
++            guard let state = owner.state else { return }
++            let looping: MusicPlaybackSettingsLooping
++            switch state.looping {
++            case .none: looping = .all
++            case .all: looping = .item
++            case .item: looping = .none
++            }
++            let _ = updateMusicPlaybackSettingsInteractively(accountManager: owner.context.sharedContext.accountManager, {
++                $0.withUpdatedLooping(looping)
++            }).startStandalone()
++            owner.command(.setLooping(looping))
++        }
++        bind(self.transport.shuffle) { owner in
++            if owner.session.edited {
++                owner.session.shuffleNext()
++                owner.notify(owner.tr("Очередь перемешана", "Queue shuffled"))
++            } else if let state = owner.state {
++                if state.order != .random { owner.previousOrder = state.order }
++                let order: MusicPlaybackSettingsOrder = state.order == .random ? owner.previousOrder : .random
++                let _ = updateMusicPlaybackSettingsInteractively(accountManager: owner.context.sharedContext.accountManager, {
++                    $0.withUpdatedOrder(order)
++                }).startStandalone()
++                owner.command(.setOrder(order))
++            }
++        }
++        self.transport.began = { [weak self] in
++            guard let self, self.visible, self.foreground else { return }
++            self.seekPlayerIndex = self.state?.playerIndex
++            self.seekTrack = self.nowPlaying
++        }
++        self.transport.seek = { [weak self] seconds in
++            guard let self else { return }
++            defer { self.seekTrack = nil; self.seekPlayerIndex = nil }
++            guard let state = self.state, state.playerIndex == self.seekPlayerIndex,
++                  self.seekTrack?.hasSameSource(as: self.nowPlaying) == true, seconds.isFinite, seconds >= 0,
++                  state.status.duration > 0 else { return }
++            self.command(.seek(min(seconds, state.status.duration)))
++        }
++    }
++
++    private func command(_ action: SharedMediaPlayerControlAction) {
++        guard self.visible, self.foreground, self.state != nil else { return }
++        self.context.sharedContext.mediaManager.playlistControl(action, type: .music)
++    }
++
++    private func stopProgress() {
++        self.progressTimer?.invalidate()
++        self.progressTimer = nil
++        self.seekTrack = nil
++        self.seekPlayerIndex = nil
++        self.transport.cancelScrub()
++    }
++
++    private func playbackPosition(_ state: SharedMediaPlayerItemPlaybackState) -> Double {
++        let status = state.status
++        var position = status.timestamp
++        if case .playing = status.status, status.generationTimestamp > 0 {
++            position += max(0, CACurrentMediaTime() - status.generationTimestamp) * status.baseRate
++        }
++        return position.isFinite ? max(0, position) : 0
++    }
++
++    private func refreshProgress() {
++        self.progressTimer?.invalidate()
++        self.progressTimer = nil
++        guard self.visible, self.foreground, !self.transport.isHidden, !self.transport.compact else { return }
++        guard let state = self.state, self.nowPlaying != nil else {
++            self.transport.progress(position: 0, duration: 0)
++            return
++        }
++        self.transport.progress(position: self.playbackPosition(state), duration: state.status.duration)
++        guard case .playing = state.status.status, state.status.generationTimestamp > 0 else { return }
++        let timer = SwiftSignalKit.Timer(timeout: 0.5, repeat: false, completion: { [weak self] in
++            self?.refreshProgress()
++        }, queue: .mainQueue())
++        self.progressTimer = timer
++        timer.start()
++    }
++
++    private func playerMenuItems() -> [UIMenuElement] {
++        var items: [UIMenuElement] = []
++        let playerIndex = self.state?.playerIndex
++        let track = self.nowPlaying
++        if let state = self.state {
++            let speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map { speed in
++                UIAction(title: "\(speed)×", state: abs(speed - state.status.baseRate) < 0.01 ? .on : .off) { [weak self] _ in
++                    guard let self, self.state?.playerIndex == playerIndex else { return }
++                    self.command(.setBaseRate(AudioPlaybackRate(speed)))
++                }
++            }
++            items.append(UIMenu(title: self.tr("Скорость", "Playback Speed"), image: UIImage(systemName: "speedometer"), children: speeds))
++        }
++        if self.state != nil || self.session.sleep != nil {
++            let options = self.sleepChoices.map { minutes in
++                UIAction(title: self.sleepTitle(minutes)) { [weak self] _ in
++                    guard let self, self.visible, self.foreground else { return }
++                    if minutes == 0 {
++                        guard self.state?.playerIndex == playerIndex, track?.hasSameSource(as: self.nowPlaying) == true else { return }
++                    }
++                    self.setSleep(minutes)
++                }
++            }
++            items.append(UIMenu(title: self.sleepStatus, image: UIImage(systemName: "moon"), children: options))
++        }
++        return items
 +    }
 +
 +    private func updateControls() {
-+        self.navigationItem.title = self.nowPlaying.flatMap { $0.metadata.title.isEmpty ? nil : $0.metadata.title } ?? self.tr("Музыка", "Music")
-+        func control(_ item: UIBarButtonItem.SystemItem, _ action: SharedMediaPlayerControlAction) -> UIBarButtonItem {
-+            let button = UIBarButtonItem(systemItem: item, primaryAction: UIAction { [weak self] _ in
-+                guard let self else { return }
-+                if self.state != nil {
-+                    self.context.sharedContext.mediaManager.playlistControl(action, type: .music)
-+                } else if item == .play, let first = self.session.firstNext {
-+                    self.session.play(first, context: self.context)
-+                }
-+            })
-+            button.isEnabled = self.state != nil || (item == .play && self.session.hasNext)
-+            return button
++        self.updateLayoutMode()
++        switch self.selectedMusicTab {
++        case .lyrics: self.navigationItem.title = self.nowPlaying?.metadata.title ?? self.tr("Текст", "Lyrics")
++        case .queue: self.navigationItem.title = self.tr("Плеер", "Player")
++        case .music:
++            let count = self.collectionsOnly ? self.library.collections.count : self.library.results.count
++            let name = self.collectionsOnly ? self.tr("Плейлисты", "Playlists") : self.tr("Музыка", "Music")
++            self.navigationItem.title = count == 0 ? name : "\(name) · \(count)"
 +        }
-+        func space() -> UIBarButtonItem {
-+            return UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
-+        }
-+        var buttons = [space(), control(.rewind, .previous), space(), control(self.playing ? .pause : .play, .playback(.togglePlayPause)), space(), control(.fastForward, .next), space()]
-+        self.navigationItem.rightBarButtonItem = nil
-+        if self.selectedMusicTab == .queue {
-+            self.navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .search, target: self, action: #selector(self.openSearch))
++        let current = self.nowPlaying ?? self.session.firstNext
++        self.transport.update(track: current, context: self.context, playing: self.playing, active: self.state != nil,
++            favorite: current.map { self.session.isFavorite($0) } ?? false, shuffled: !self.session.edited && self.state?.order == .random,
++            canShuffle: self.session.edited ? self.session.nextCount > 1 : self.state != nil, looping: self.state?.looping ?? .none, timer: self.session.sleep != nil)
++        self.transport.favorite.isEnabled = current != nil && self.session.favoritesReady
++        self.transport.menu.isEnabled = self.state != nil || self.session.sleep != nil
++        self.refreshProgress()
++        let more = UIImage(systemName: "ellipsis.circle")
++        var buttons: [UIBarButtonItem] = []
++        switch self.selectedMusicTab {
++        case .queue:
++            buttons.append(UIBarButtonItem(barButtonSystemItem: .search, target: self, action: #selector(self.openSearch)))
 +            var options: [UIMenuElement] = []
 +            let editing = self.table.isEditing
 +            if self.session.hasNext {
@@ -59204,25 +60357,195 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +                })
 +            }
 +            if !options.isEmpty {
-+                let menu = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: options))
++                let menu = UIBarButtonItem(image: more, menu: UIMenu(children: options))
 +                menu.accessibilityLabel = self.tr("Управление очередью", "Manage Queue")
-+                buttons.append(menu)
++                buttons.insert(menu, at: 0)
++            }
++        case .music:
++            self.updateActions()
++            let sort = UIBarButtonItem(image: UIImage(systemName: "arrow.up.arrow.down.circle"), menu: self.sortMenu())
++            sort.accessibilityLabel = self.tr("Сортировка", "Sort")
++            if self.searchEditing {
++                buttons.append(UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(self.finishSearch)))
++            } else { buttons.append(sort) }
++        case .lyrics:
++            let focus = UIBarButtonItem(image: UIImage(systemName: self.lyricsFocus ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"),
++                style: .plain, target: self, action: #selector(self.toggleLyricsFocus))
++            focus.accessibilityLabel = self.lyricsFocus ? self.tr("Свернуть", "Collapse") : self.tr("Развернуть", "Expand")
++            let font = UIBarButtonItem(image: UIImage(systemName: "textformat.size"), menu: self.sizeMenu())
++            font.accessibilityLabel = self.tr("Размер текста", "Text Size")
++            if self.lyricsPhase == .ready || self.lyricsFocus { buttons = [focus, font] }
++        }
++        self.navigationItem.rightBarButtonItems = buttons
++    }
++
++    private func configureActions() {
++        func bind(_ button: UIButton, _ action: @escaping (XGramMusicController) -> Void) {
++            button.addAction(UIAction { [weak self] _ in
++                guard let self, self.visible, self.foreground, self.selectedMusicTab == .music else { return }
++                action(self)
++            }, for: .touchUpInside)
++        }
++        bind(self.actions.play) { $0.performBatch(.play) }
++        bind(self.actions.random) { $0.performBatch(.shuffle) }
++        bind(self.actions.append) { $0.performBatch(.append) }
++        bind(self.actions.favorites) { owner in
++            owner.collectionsOnly = false
++            owner.library.favoritesOnly.toggle()
++            owner.refilter()
++        }
++        bind(self.actions.artist) { owner in
++            owner.collectionsOnly = false
++            owner.library.artistOnly.toggle()
++            owner.refilter()
++            if owner.library.artistOnly { owner.search.becomeFirstResponder() }
++        }
++        bind(self.actions.collections) { owner in
++            guard owner.library.scope == nil else { return }
++            owner.collectionsOnly.toggle()
++            if owner.collectionsOnly { owner.library.artistOnly = false; owner.library.favoritesOnly = false }
++            owner.refilter()
++        }
++    }
++
++    private func updateActions() {
++        let playable = !self.library.filtering && !self.collectionsOnly && !self.library.results.isEmpty
++        if self.actions.play.isHidden != self.collectionsOnly || self.actions.collections.isHidden != (self.library.scope != nil) {
++            self.actions.setContentOffset(.zero, animated: false)
++        }
++        self.actions.play.isEnabled = playable
++        self.actions.random.isEnabled = playable && self.library.results.count > 1
++        self.actions.append.isEnabled = playable
++        self.actions.favorites.isEnabled = self.session.favoritesReady
++        self.actions.play.isHidden = self.collectionsOnly
++        self.actions.random.isHidden = self.collectionsOnly
++        self.actions.append.isHidden = self.collectionsOnly
++        self.actions.collections.isHidden = self.library.scope != nil
++        self.actions.select(self.actions.favorites, active: self.library.favoritesOnly, theme: self.data.theme)
++        self.actions.select(self.actions.artist, active: self.library.artistOnly, theme: self.data.theme)
++        self.actions.select(self.actions.collections, active: self.collectionsOnly, theme: self.data.theme)
++        self.actions.favorites.configuration?.image = UIImage(systemName: self.library.favoritesOnly ? "heart.fill" : "heart")
++        self.search.placeholder = self.collectionsOnly ? self.tr("Название чата или плейлиста", "Chat or playlist name") :
++            (self.library.artistOnly ? self.tr("Исполнитель", "Artist") : self.tr("Название или исполнитель", "Title or artist"))
++    }
++
++    private func refilter() {
++        self.restoreAfterSearch = 0
++        self.library.queryChanged()
++        self.updateActions()
++        self.table.setContentOffset(.zero, animated: false)
++    }
++
++    private func sortMenu() -> UIMenu {
++        let choices = XGramMusicSort.allCases.map { order -> UIAction in
++            let title: String
++            switch order {
++            case .standard: title = self.tr("По умолчанию", "Default")
++            case .artist: title = self.tr("По исполнителю", "Artist")
++            case .title: title = self.tr("По названию", "Title")
++            case .duration: title = self.tr("По длительности", "Duration")
++            }
++            return UIAction(title: title, state: self.library.sort == order ? .on : .off) { [weak self] _ in
++                guard let self, self.selectedMusicTab == .music else { return }
++                self.library.sort = order
++                self.collectionsOnly = false
++                self.refilter()
 +            }
 +        }
-+        if self.state != nil || self.session.sleep != nil {
-+            let options: [UIMenuElement] = self.sleepChoices.map { minutes in
-+                return UIAction(title: self.sleepTitle(minutes)) { [weak self] _ in self?.setSleep(minutes) }
++        return UIMenu(title: self.tr("Сортировка треков", "Sort Tracks"), children: choices)
++    }
++
++    private enum Batch { case play, shuffle, append }
++
++    private func performBatch(_ action: Batch) {
++        guard self.visible, self.foreground, self.selectedMusicTab == .music, self.library.active,
++              !self.library.filtering, !self.collectionsOnly, !self.library.results.isEmpty else { return }
++        let tracks = self.library.results
++        let limit = XGramMusicSession.batchLimit
++        if action == .append {
++            let added = self.session.enqueueAll(tracks)
++            if added > 0 {
++                self.notify(self.tr("Добавлено в очередь · \(added)", "Added to queue · \(added)"))
++            } else if self.session.nextCount >= limit {
++                self.notify(self.tr("В очереди уже \(limit) треков", "Queue limit reached · \(limit)"))
++            } else { self.notify(self.tr("Уже в очереди", "Already queued")) }
++        } else {
++            self.session.playAll(tracks, shuffled: action == .shuffle, context: self.context)
++            if tracks.count > limit {
++                self.notify(self.tr("Для очереди выбрано \(limit) треков", "Selected \(limit) tracks for the queue"))
 +            }
-+            let menu = UIMenu(title: self.sleepStatus, children: options)
-+            let timer = UIBarButtonItem(image: UIImage(systemName: self.session.sleep == nil ? "moon" : "moon.fill"), menu: menu)
-+            timer.accessibilityLabel = self.sleepStatus
-+            timer.isEnabled = self.state != nil || self.session.sleep != nil
-+            buttons.insert(timer, at: 0)
 +        }
-+        self.toolbarItems = buttons
++    }
++
++    private func notify(_ text: String) {
++        self.feedbackWork?.cancel()
++        self.feedback.text = "    " + text + "    "
++        self.feedback.isHidden = false
++        self.feedback.alpha = 1
++        UIAccessibility.post(notification: .announcement, argument: text)
++        let hide = DispatchWorkItem { [weak self] in
++            guard let self else { return }
++            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.18, animations: {
++                self.feedback.alpha = 0
++            }, completion: { [weak self] finished in
++                if finished, self?.feedback.alpha == 0 { self?.feedback.isHidden = true }
++            })
++        }
++        self.feedbackWork = hide
++        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: hide)
++    }
++
++    private func toggleFavorite(_ track: XGramMusicTrack) {
++        let previous = self.session.isFavorite(track)
++        let active = self.session.toggleFavorite(track)
++        if previous == active {
++            self.notify(self.tr("Не удалось изменить избранное", "Could not update favorites"))
++        } else {
++            UISelectionFeedbackGenerator().selectionChanged()
++        }
++    }
++
++    private func refreshVisibleTracks() {
++        guard self.renderedTab == self.selectedMusicTab, self.selectedMusicTab != .lyrics,
++              let paths = self.table.indexPathsForVisibleRows else { return }
++        let visible = paths.filter { self.isRenderedRow($0) && self.table.cellForRow(at: $0) is XGramMusicRowCell }
++        if !visible.isEmpty { self.table.reconfigureRows(at: visible) }
++    }
++
++    private func findArtist(_ artist: String) {
++        guard !artist.isEmpty else { return }
++        self.previousScope = nil
++        self.library.scope = nil
++        self.library.source = 0
++        self.sources.selectedSegmentIndex = 0
++        self.library.artistOnly = true
++        self.library.favoritesOnly = false
++        self.collectionsOnly = false
++        self.library.text = artist
++        self.search.text = artist
++        self.offsets[.music] = 0
++        self.pages.selectedSegmentIndex = Tab.music.rawValue
++        self.pageChanged()
++    }
++
++    @objc private func finishSearch() {
++        self.search.resignFirstResponder()
++    }
++
++    func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
++        self.searchEditing = true
++        self.updateControls()
++    }
++
++    func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
++        self.searchEditing = false
++        self.updateControls()
 +    }
 +
 +    @objc private func openSearch() {
++        self.collectionsOnly = false
++        self.library.favoritesOnly = false
++        self.library.artistOnly = false
 +        self.previousScope = nil
 +        self.library.scope = nil
 +        self.library.source = 0
@@ -59233,10 +60556,8 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +    }
 +
 +    @objc private func filterChanged() {
-+        self.restoreAfterSearch = nil
 +        self.library.source = self.sources.selectedSegmentIndex
-+        self.library.queryChanged()
-+        self.table.setContentOffset(.zero, animated: false)
++        self.refilter()
 +    }
 +
 +    @objc private func leaveCollection() {
@@ -59244,6 +60565,11 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        self.library.text = self.previousScope?.0 ?? ""
 +        self.search.text = self.library.text
 +        self.offsets[.music] = self.previousScope?.1 ?? 0
++        self.collectionsOnly = self.previousScope?.2 ?? false
++        // Group rows are only shown in the unfiltered and playlists views.
++        // Filters chosen inside a playlist must not hide that playlist on Back.
++        self.library.artistOnly = false
++        self.library.favoritesOnly = false
 +        self.previousScope = nil
 +        self.pageChanged()
 +    }
@@ -59257,6 +60583,7 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        self.restoreAfterSearch = nil
 +        self.library.text = searchText
 +        self.library.queryChanged(typing: true)
++        self.updateActions()
 +        self.table.setContentOffset(.zero, animated: false)
 +    }
 +
@@ -59271,18 +60598,20 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +            let next = self.session.next
 +            let history = self.session.history
 +            if self.table.isEditing && next.isEmpty { self.table.setEditing(false, animated: false) }
-+            self.sections.append(Section(title: self.tr("Сейчас играет", "Now Playing"), rows: current.map { [.track($0)] } ?? []))
++            self.sections.append(Section(title: nil, rows: current.map { [.track($0)] } ?? []))
 +            self.sections.append(Section(title: self.tr("Далее", "Up Next"), rows: next.map(Row.track)))
 +            self.sections.append(Section(title: self.tr("Ранее", "Previously Played"), rows: history.map(Row.track)))
 +            if current == nil && next.isEmpty && history.isEmpty {
 +                self.sections.append(Section(title: nil, rows: [.status(self.tr("Очередь пуста. Выберите трек в библиотеке или добавьте его из меню сообщения.", "The queue is empty. Choose a song in Music or add it from a message menu.")), .openMusic]))
 +            }
 +        case .music:
-+            if !tabChanged && previous.count >= 2 && self.catalogRevision == self.library.revision {
++            if !tabChanged && previous.count >= 2 && self.catalogRevision == self.library.revision && (self.library.filtering || self.displayedCollectionsOnly == self.collectionsOnly) {
 +                self.sections.append(contentsOf: previous.prefix(2))
 +            } else {
 +                self.catalogRevision = self.library.revision
-+                self.sections.append(Section(title: self.tr("Треки", "Tracks"), rows: self.library.results.map(Row.track)))
++                self.displayedCollectionsOnly = self.collectionsOnly
++                let heading = self.library.favoritesOnly ? self.tr("Любимые", "Favorites") : self.tr("Треки", "Tracks")
++                self.sections.append(Section(title: heading, rows: self.collectionsOnly ? [] : self.library.results.map(Row.track)))
 +                self.sections.append(Section(title: self.tr("Чаты и плейлисты", "Chats and Playlists"), rows: self.library.collections.map(Row.collection)))
 +            }
 +            var footer: [Row] = []
@@ -59291,13 +60620,20 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +            case .retry: footer.append(.more(self.tr("Ошибка сети. Повторить", "Network error. Retry")))
 +            case .search: footer.append(.more(self.tr("Искать в Telegram", "Search Telegram")))
 +            case .more: footer.append(.more(self.tr("Загрузить ещё", "Load More")))
-+            case .empty: footer.append(.status(self.tr("Ничего не найдено", "No results")))
-+            case .finished: break
++            case .empty:
++                let empty = self.library.favoritesOnly && self.library.text.isEmpty ?
++                    self.tr("Добавляйте любимые треки через ♡ в плеере или меню трека.", "Use the heart in the player or a track’s menu to add favorites.") :
++                    self.tr("Ничего не найдено", "No results")
++                footer.append(.status(empty))
++            case .finished:
++                if self.collectionsOnly && self.library.collections.isEmpty {
++                    footer.append(.status(self.tr("Плейлисты не найдены", "No playlists found")))
++                }
 +            }
 +            self.sections.append(Section(title: nil, rows: footer))
 +        case .lyrics:
 +            if let track = self.nowPlaying {
-+                self.sections.append(Section(title: track.metadata.title, rows: self.lyricsRows(for: track)))
++                self.sections.append(Section(title: nil, rows: self.lyricsRows(for: track)))
 +            } else {
 +                self.lines.removeAll()
 +                self.sections.append(Section(title: nil, rows: [.status(self.tr("Включите доступный трек", "Play an available track"))]))
@@ -59308,12 +60644,13 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +            self.sections.append(Section(title: nil, rows: [.status(self.tr("Трек недоступен. Проверьте подключение и доступ к сообщению.", "Track unavailable. Check your connection and access to the message."))]))
 +        }
 +        self.renderedTab = self.selectedMusicTab
-+        self.apply(previous: previous, tabChanged: tabChanged)
 +        self.updateControls()
++        self.apply(previous: previous, tabChanged: tabChanged)
 +        self.updateLyricsTimer()
 +    }
 +
 +    private func apply(previous: [Section], tabChanged: Bool) {
++        if tabChanged { self.table.contentInset = .zero }
 +        if tabChanged || previous.count != self.sections.count || self.table.window == nil {
 +            self.table.reloadData()
 +        } else {
@@ -59350,6 +60687,7 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +            let maximum = max(0, self.table.contentSize.height - self.table.bounds.height)
 +            self.table.setContentOffset(CGPoint(x: 0, y: min(maximum, max(0, offset))), animated: false)
 +        }
++        self.updateLyricInsets()
 +    }
 +
 +    private func row(at path: IndexPath) -> Row? {
@@ -59376,23 +60714,87 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        return self.sections[section].rows.isEmpty ? nil : self.sections[section].title
 +    }
 +
-+    private func trackActions(_ track: XGramMusicTrack) -> [UIMenuElement] {
-+        guard self.session.current?.id != track.id else { return [] }
++    private func trackActions(_ track: XGramMusicTrack, tab: Tab) -> [UIMenuElement] {
 +        let revision = self.library.revision
-+        return [true, false].map { first -> UIMenuElement in
-+            let title = first ? self.tr("Воспроизвести следующим", "Play Next") : self.tr("В конец очереди", "Add to End of Queue")
-+            return UIAction(title: title, image: UIImage(systemName: first ? "text.line.first.and.arrowtriangle.forward" : "text.append")) { [weak self] _ in
-+                // A menu may outlive its search results. Pagination also changes
-+                // the revision, so keep accepting a row that is still present.
-+                guard let self, self.visible, self.foreground, self.selectedMusicTab == .music,
-+                      !self.library.filtering, self.library.revision == revision ||
-+                      self.library.results.contains(where: { Row.track($0) == .track(track) }) else { return }
-+                self.session.enqueue(track, first: first)
++        @MainActor func available(_ owner: XGramMusicController) -> Bool {
++            guard owner.visible, owner.foreground, owner.selectedMusicTab == tab else { return false }
++            if tab == .queue {
++                return owner.sections.contains { section in section.rows.contains(.track(track)) }
 +            }
++            return tab == .music && !owner.library.filtering && !owner.collectionsOnly &&
++                (owner.library.revision == revision || owner.library.results.contains { Row.track($0) == .track(track) })
++        }
++        let favorite = self.session.isFavorite(track)
++        var actions: [UIMenuElement] = [
++            UIAction(title: favorite ? self.tr("Убрать из любимых", "Remove Favorite") : self.tr("В любимые", "Add Favorite"),
++                     image: UIImage(systemName: favorite ? "heart.slash" : "heart"),
++                     attributes: self.session.favoritesReady ? [] : .disabled) { [weak self] _ in
++                guard let self, available(self), self.session.isFavorite(track) == favorite else { return }
++                self.toggleFavorite(track)
++            }
++        ]
++        if tab == .music && self.session.current?.id != track.id {
++            for first in [true, false] {
++                let title = first ? self.tr("Воспроизвести следующим", "Play Next") : self.tr("В конец очереди", "Add to End of Queue")
++                actions.append(UIAction(title: title, image: UIImage(systemName: first ? "text.line.first.and.arrowtriangle.forward" : "text.append")) { [weak self] _ in
++                    guard let self, self.visible, self.foreground, self.selectedMusicTab == .music,
++                          !self.library.filtering, !self.collectionsOnly, self.library.revision == revision ||
++                          self.library.results.contains(where: { Row.track($0) == .track(track) }) else { return }
++                    self.session.enqueue(track, first: first)
++                })
++            }
++        }
++        if !track.metadata.artist.isEmpty {
++            actions.append(UIAction(title: self.tr("Ещё от исполнителя", "More by Artist"), image: UIImage(systemName: "music.mic")) { [weak self] _ in
++                guard let self, available(self) else { return }
++                self.findArtist(track.metadata.artist)
++            })
++        }
++        return actions
++    }
++
++    private func trackMenu(_ track: XGramMusicTrack) -> UIMenu {
++        let tab = self.selectedMusicTab
++        return UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] completion in
++            guard let self, self.visible, self.foreground, self.selectedMusicTab == tab else { completion([]); return }
++            completion(self.trackActions(track, tab: tab))
++        }])
++    }
++
++    func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
++        guard !tableView.isEditing, case let .track(track)? = self.row(at: indexPath),
++              self.selectedMusicTab != .music || !self.library.filtering else { return nil }
++        let tab = self.selectedMusicTab
++        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
++            guard let self, self.selectedMusicTab == tab else { return nil }
++            return UIMenu(title: track.metadata.title, children: self.trackActions(track, tab: tab))
 +        }
 +    }
 +
 +    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
++        let row = self.row(at: indexPath)
++        if case let .track(track)? = row {
++            if self.selectedMusicTab == .queue && indexPath.section == 0 {
++                let cell = tableView.dequeueReusableCell(withIdentifier: "currentTrack", for: indexPath)
++                (cell as? XGramMusicHeroCell)?.configure(track: track, context: self.context, data: self.data, playing: self.playing)
++                return cell
++            }
++            let cell = tableView.dequeueReusableCell(withIdentifier: "track", for: indexPath)
++            if let cell = cell as? XGramMusicRowCell {
++                cell.showsReorderControl = self.selectedMusicTab == .queue && indexPath.section == 1
++                cell.configure(track: track, context: self.context, data: self.data, active: track.hasSameSource(as: self.nowPlaying),
++                    isPlaying: self.playing, favorite: self.session.isFavorite(track), menu: self.trackMenu(track),
++                    menuTitle: self.tr("Действия", "Actions") + " · " + track.metadata.title)
++            }
++            return cell
++        } else if case let .line(index)? = row {
++            let cell = tableView.dequeueReusableCell(withIdentifier: "lyric", for: indexPath)
++            if let cell = cell as? XGramLyricCell, self.lines.indices.contains(index) {
++                cell.configure(self.lines[index], index: index, current: self.highlighted, size: self.lyricSize,
++                    hint: self.tr("Перейти к этой строке", "Seek to this line"))
++            }
++            return cell
++        }
 +        let cell = tableView.dequeueReusableCell(withIdentifier: "music", for: indexPath)
 +        var label = UIListContentConfiguration.subtitleCell()
 +        let colors = self.data.theme.list
@@ -59403,35 +60805,15 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        cell.backgroundColor = colors.itemModalBlocksBackgroundColor
 +        cell.accessoryView = nil
 +        cell.accessoryType = .none
-+        cell.showsReorderControl = self.selectedMusicTab == .queue && indexPath.section == 1
 +        cell.selectionStyle = .default
-+        guard let row = self.row(at: indexPath) else {
-+            cell.contentConfiguration = nil
-+            cell.showsReorderControl = false
-+            cell.accessibilityTraits = []
-+            return cell
-+        }
++        guard let row else { cell.contentConfiguration = nil; return cell }
 +        cell.accessibilityTraits = [.button]
 +        switch row {
-+        case let .track(track):
-+            label.text = track.metadata.title.isEmpty ? self.data.strings.MediaPlayer_UnknownTrack : track.metadata.title
-+            label.secondaryText = [track.metadata.artist, track.peer.compactDisplayTitle].filter { !$0.isEmpty }.joined(separator: " · ")
-+            if track.hasSameSource(as: self.nowPlaying) {
-+                cell.accessibilityTraits.insert(.selected)
-+                label.textProperties.color = colors.itemAccentColor
-+                label.image = UIImage(systemName: "waveform")
-+            }
-+            let items = self.selectedMusicTab == .music ? self.trackActions(track) : []
-+            if !items.isEmpty {
-+                let button = UIButton(type: .system)
-+                button.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
-+                button.setImage(UIImage(systemName: "ellipsis"), for: .normal)
-+                button.menu = UIMenu(children: items)
-+                button.showsMenuAsPrimaryAction = true
-+                button.accessibilityLabel = self.tr("В очередь", "Add to Queue") + " · " + track.metadata.title
-+                cell.accessoryView = button
-+            }
++        case .track, .line:
++            return cell
 +        case let .collection(name):
++            label.image = UIImage(systemName: name.profile ? "person.crop.circle" : "music.note.list")
++            label.imageProperties.tintColor = colors.itemAccentColor
 +            label.text = name.title
 +            label.secondaryText = name.profile ? self.tr("Плейлист профиля", "Profile Playlist") : self.tr("Музыка чата", "Chat Music")
 +            cell.accessoryType = .disclosureIndicator
@@ -59448,21 +60830,6 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +            label.textProperties.color = colors.itemSecondaryTextColor
 +            cell.selectionStyle = .none
 +            cell.accessibilityTraits = [.staticText]
-+        case let .line(index):
-+            guard self.lines.indices.contains(index) else { cell.contentConfiguration = nil; return cell }
-+            if self.highlighted == index { cell.accessibilityTraits.insert(.selected) }
-+            label.text = self.lines[index].text
-+            label.textProperties.numberOfLines = 0
-+            label.textProperties.font = .preferredFont(forTextStyle: .title3)
-+            label.textProperties.color = self.highlighted == index ? colors.itemAccentColor : colors.itemSecondaryTextColor
-+            if self.lines[index].time >= 0 {
-+                let seconds = Int(self.lines[index].time)
-+                label.secondaryText = String(format: "%d:%02d", seconds / 60, seconds % 60)
-+            } else {
-+                cell.accessibilityTraits = [.staticText]
-+                cell.selectionStyle = .none
-+                label.textProperties.color = colors.itemPrimaryTextColor
-+            }
 +        case .enableLyrics:
 +            label.text = self.tr("Включить поиск текстов", "Enable Lyrics Lookup")
 +            label.textProperties.color = colors.itemAccentColor
@@ -59486,7 +60853,8 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +                self.session.play(track, context: self.context)
 +            }
 +        case let .collection(name):
-+            self.previousScope = (self.library.text, self.table.contentOffset.y)
++            self.previousScope = (self.library.text, self.table.contentOffset.y, self.collectionsOnly)
++            self.collectionsOnly = false
 +            self.offsets[.music] = 0
 +            self.library.scope = name
 +            self.library.text = ""
@@ -59501,9 +60869,12 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        case let .line(index):
 +            guard let state = self.state, self.lines.indices.contains(index) else { return }
 +            let time = self.lines[index].time
-+            guard time >= 0 else { return }
++            guard time >= 0, time.isFinite else { return }
 +            if state.status.duration > 0 && time > state.status.duration { return }
-+            self.context.sharedContext.mediaManager.playlistControl(.seek(time), type: .music)
++            self.followLyrics = true
++            self.followButton.isHidden = true
++            self.centerLyric(index, animated: true)
++            self.command(.seek(time))
 +        case .enableLyrics:
 +            guard self.canShowLyrics, self.nowPlaying != nil else { return }
 +            XGramPreferences.set(self.lyricsKey, true)
@@ -59568,6 +60939,8 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +    }
 +
 +    private func resetLyrics() {
++        self.followLyrics = true
++        self.followButton.isHidden = true
 +        self.lyricsGeneration &+= 1
 +        self.lyricsCheck.set(nil)
 +        self.lyricsTask?.cancel()
@@ -59654,12 +61027,23 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        let length = duration
 +        let key = self.lyricsKey
 +        self.lyricsTask = Task { @MainActor [weak self] in
-+            guard !Task.isCancelled, self?.acceptsLyrics(generation, id: id) == true, !XGramBackgroundRequests.paused() else { return }
++            guard !Task.isCancelled, self?.acceptsLyrics(generation, id: id) == true else { return }
++            guard !XGramBackgroundRequests.paused() else {
++                self?.lyricsTask = nil
++                self?.lyricsPhase = .paused
++                self?.reload()
++                return
++            }
 +            let result = await XGramLyricsLookup().lookup(title: metadata.title, artist: metadata.artist, duration: length, permitsRequest: {
 +                XGramPreferences.enabled(key) && !XGramBackgroundRequests.paused()
 +            })
-+            guard !Task.isCancelled, let self, self.acceptsLyrics(generation, id: id), !XGramBackgroundRequests.paused() else { return }
++            guard !Task.isCancelled, let self, self.acceptsLyrics(generation, id: id) else { return }
 +            self.lyricsTask = nil
++            guard !XGramBackgroundRequests.paused() else {
++                self.lyricsPhase = .paused
++                self.reload()
++                return
++            }
 +            switch result {
 +            case let .found(lines):
 +                self.lines = lines
@@ -59674,31 +61058,91 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +        }
 +    }
 +
++    private func sizeMenu() -> UIMenu {
++        let options: [(CGFloat, String)] = [
++            (21, self.tr("Мелкий", "Small")),
++            (27, self.tr("Средний", "Medium")),
++            (34, self.tr("Крупный", "Large"))
++        ]
++        return UIMenu(title: self.tr("Размер текста", "Text Size"), children: options.map { size, name in
++            UIAction(title: name, state: size == self.lyricSize ? .on : .off) { [weak self] _ in
++                guard let self, self.selectedMusicTab == .lyrics, self.lyricSize != size else { return }
++                let anchor = self.table.indexPathsForVisibleRows?.min()
++                self.lyricSize = size
++                self.reload()
++                if self.followLyrics, let index = self.highlighted {
++                    self.centerLyric(index, animated: false)
++                } else if let anchor, self.isRenderedRow(anchor) {
++                    self.table.scrollToRow(at: anchor, at: .top, animated: false)
++                }
++            }
++        })
++    }
++
++    @objc private func toggleLyricsFocus() {
++        guard self.selectedMusicTab == .lyrics else { return }
++        self.lyricsFocus.toggle()
++        self.view.layoutIfNeeded()
++        let changes = {
++            self.updateControls()
++            self.view.layoutIfNeeded()
++        }
++        if UIAccessibility.isReduceMotionEnabled {
++            changes()
++        } else {
++            UIView.animate(withDuration: 0.32, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0,
++                           options: [.allowUserInteraction, .beginFromCurrentState], animations: changes)
++        }
++    }
++
++    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
++        guard scrollView === self.table, self.selectedMusicTab == .lyrics, self.lyricsPhase == .ready,
++              let first = self.lines.first, first.time >= 0 else { return }
++        self.followLyrics = false
++        self.followButton.isHidden = false
++    }
++
++    @objc private func resumeFollow() {
++        self.followLyrics = true
++        self.followButton.isHidden = true
++        if let index = self.highlighted {
++            self.centerLyric(index, animated: true)
++        } else {
++            self.centerLyric(0, animated: true)
++        }
++    }
++
++    private func centerLyric(_ index: Int, animated: Bool) {
++        let path = IndexPath(row: index, section: 0)
++        guard self.selectedMusicTab == .lyrics, self.isRenderedRow(path),
++              case .line? = self.row(at: path), !self.table.isDragging else { return }
++        self.table.scrollToRow(at: path, at: .middle, animated: animated && !UIAccessibility.isReduceMotionEnabled)
++    }
++
 +    private func updateLyricsTimer() {
 +        self.lineTimer?.invalidate()
 +        self.lineTimer = nil
 +        guard self.visible, self.foreground, self.selectedMusicTab == .lyrics, self.renderedTab == .lyrics, self.lyricsPhase == .ready,
-+              let first = self.lines.first, first.time >= 0,
-+              let status = self.state?.status else { return }
-+        var position = status.timestamp
-+        if case .playing = status.status, status.generationTimestamp > 0 {
-+            position += max(0, CACurrentMediaTime() - status.generationTimestamp) * status.baseRate
-+        }
++              let first = self.lines.first, first.time >= 0, let state = self.state else { return }
++        let status = state.status
++        let position = self.playbackPosition(state)
 +        let selected = XGramMusicText.index(in: self.lines, at: position)
 +        if selected != self.highlighted {
-+            let paths = [self.highlighted, selected].compactMap { $0 }.filter { self.lines.indices.contains($0) }
-+                .map { IndexPath(row: $0, section: 0) }.filter { self.isRenderedRow($0) }
++            let previous = self.highlighted
 +            self.highlighted = selected
-+            if !paths.isEmpty { self.table.reconfigureRows(at: paths) }
-+            if let selected, let target = paths.first(where: { $0.row == selected }),
-+               !self.table.isDragging, !self.table.isDecelerating, !UIAccessibility.isVoiceOverRunning {
-+                self.table.scrollToRow(at: target, at: .middle, animated: !UIAccessibility.isReduceMotionEnabled)
++            for case let cell as XGramLyricCell in self.table.visibleCells {
++                guard self.isRenderedRow(IndexPath(row: cell.lineIndex, section: 0)) else { continue }
++                cell.emphasize(current: selected, animated: previous != nil)
++            }
++            if self.followLyrics, !self.table.isDragging, !self.table.isDecelerating, !UIAccessibility.isVoiceOverRunning {
++                self.centerLyric(selected ?? 0, animated: previous != nil && abs((previous ?? 0) - (selected ?? 0)) <= 4)
 +            }
 +        }
 +        // Wake once for the next timestamp. Rate, seek, buffering and foreground
 +        // changes all reschedule from the native player's current clock.
 +        guard case .playing = status.status, status.generationTimestamp > 0,
-+              let delay = XGramMusicText.nextDelay(in: self.lines, after: position, rate: status.baseRate) else { return }
++              let delay = XGramMusicText.nextDelay(in: self.lines, after: position, rate: status.baseRate),
++              delay.isFinite, delay < 86_400 else { return }
 +        let timer = SwiftSignalKit.Timer(timeout: delay, repeat: false, completion: { [weak self] in
 +            self?.updateLyricsTimer()
 +        }, queue: .mainQueue())
@@ -59752,10 +61196,10 @@ index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicLibrary.swift b/submodules/TelegramUI/Sources/XGramMusicLibrary.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a25b2bde3d
+index 0000000000000000000000000000000000000000..d49851592b7b6d3836bf6b1dae347c548645ec96
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicLibrary.swift
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,335 @@
 +import Foundation
 +import AccountContext
 +import LocalizedPeerData
@@ -59797,6 +61241,14 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +        var offset: Int32? = 0
 +    }
 +
++    private struct PageQuery: Equatable {
++        let text: String
++        let source: Int
++        let scope: XGramMusicCollection?
++        let favoritesOnly: Bool
++        let paused: Bool
++    }
++
 +    private let context: AccountContext
 +    private let session: XGramMusicSession
 +    private let local = MetaDisposable()
@@ -59810,6 +61262,7 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +    private let worker = Queue(name: "XGram.musicIndex", qos: .userInitiated)
 +    private let index = XGramMusicIndex<XGramMusicTrack>()
 +    private let query = XGramMusicQueryGate()
++    private var pageQuery: PageQuery?
 +    private var localGeneration: UInt64 = 0
 +    private var scan: XGramMusicSearchToken?
 +    private var needsRefresh = false
@@ -59825,6 +61278,10 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +
 +    var text = ""
 +    var source = 0
++    var sort: XGramMusicSort = .standard
++    var favoritesOnly = false
++    var artistOnly = false
++    var collectionsOnly = false
 +    var scope: XGramMusicCollection?
 +    var changed: (() -> Void)?
 +    private(set) var results: [XGramMusicTrack] = []
@@ -59833,6 +61290,7 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +    init(context: AccountContext, session: XGramMusicSession) {
 +        self.context = context
 +        self.session = session
++        session.prepareFavorites()
 +    }
 +
 +    deinit {
@@ -59859,10 +61317,15 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +    private var busy: Bool {
 +        return !self.localComplete || self.cloudLoading || self.profileLoading || self.scan != nil || self.automaticPending
 +    }
-+    private var more: Bool { return self.hasCloud || self.hasProfile }
++    private var more: Bool {
++        if self.favoritesOnly && self.results.count >= self.session.favoriteIds.count { return false }
++        return self.hasCloud || self.hasProfile
++    }
 +    var footer: XGramMusicFooter {
-+        let manual = XGramPreferences.enabled("A22") && self.page == nil && self.offsets[self.profileId] == nil
-+        return XGramMusicFooter(busy: self.busy, failed: !self.failures.isEmpty, more: self.more, manual: manual, empty: self.results.isEmpty && self.collections.isEmpty)
++        if self.favoritesOnly && self.session.favoriteIds.isEmpty { return .empty }
++        let manual = (self.favoritesOnly || XGramPreferences.enabled("A22")) && self.page == nil && self.offsets[self.profileId] == nil
++        let empty = (self.collectionsOnly || self.results.isEmpty) && self.collections.isEmpty
++        return XGramMusicFooter(busy: self.busy, failed: !self.failures.isEmpty, more: self.more, manual: manual, empty: empty)
 +    }
 +
 +    func show() {
@@ -59878,6 +61341,7 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +    func hide() {
 +        guard self.active else { return }
 +        self.active = false
++        self.pageQuery = nil
 +        self.indexedQueue = []
 +        self.indexedQueueRevision = nil
 +        self.localGeneration &+= 1
@@ -59899,11 +61363,23 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +
 +    func queryChanged(typing: Bool = false) {
 +        guard self.active else { return }
-+        self.cancelQuery()
 +        self.filtering = true
++        let pageQuery = PageQuery(text: self.text, source: self.source, scope: self.scope,
++                                  favoritesOnly: self.favoritesOnly, paused: XGramBackgroundRequests.paused())
++        if self.pageQuery == pageQuery {
++            // Sorting, narrowing by artist and browsing headers only change
++            // the local result. Let an in-flight metadata page finish once.
++            self.scan?.cancel()
++            self.scan = nil
++            self.needsRefresh = false
++            self.refresh()
++            return
++        }
++        self.pageQuery = pageQuery
++        self.cancelQuery()
 +        self.failures.removeAll()
 +        self.refresh(delay: typing ? 0.045 : 0)
-+        if !XGramPreferences.enabled("A22") && (self.more || !self.localComplete) {
++        if !self.favoritesOnly && !pageQuery.paused && (self.more || !self.localComplete) {
 +            self.automaticPending = true
 +            self.query.schedule { [weak self] in
 +                guard let self, self.active else { return }
@@ -59933,7 +61409,7 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +            for peer in peers { self.profiles[peer.id] = peer }
 +            self.cursor = next
 +            self.localComplete = next == nil
-+            if first && !self.automaticPending && self.hasProfile && !self.profileLoading && self.offsets[self.profileId] == nil && !XGramPreferences.enabled("A22"),
++            if first && !self.favoritesOnly && !self.automaticPending && self.hasProfile && !self.profileLoading && self.offsets[self.profileId] == nil && !XGramPreferences.enabled("A22"),
 +               let peer = self.profiles[self.profileId] {
 +                self.loadProfile(peer, remaining: 2)
 +            }
@@ -59949,7 +61425,7 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +
 +    func loadMore(automatic: Bool = false) {
 +        guard self.active else { return }
-+        if !automatic || !XGramPreferences.enabled("A22") {
++        if !automatic || (!self.favoritesOnly && !XGramPreferences.enabled("A22")) {
 +            if self.hasCloud && !self.cloudLoading && (!automatic || self.page == nil || !self.text.isEmpty) {
 +                self.loadMessages(remaining: 2)
 +            }
@@ -59958,7 +61434,7 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +                self.loadProfile(peer, remaining: 2)
 +            }
 +        }
-+        self.changed?()
++        if !self.filtering { self.changed?() }
 +    }
 +
 +    private func loadMessages(remaining: Int) {
@@ -59973,7 +61449,7 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +            self.cloudLoading = false
 +            guard let page else {
 +                self.failures.insert(0)
-+                self.changed?()
++                if !self.filtering { self.changed?() }
 +                return
 +            }
 +            self.page = page
@@ -60000,7 +61476,7 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +            self.profileLoading = false
 +            guard let (files, next) = page else {
 +                self.failures.insert(1)
-+                self.changed?()
++                if !self.filtering { self.changed?() }
 +                return
 +            }
 +            self.offsets[peer.id] = ProfileCursor(offset: next)
@@ -60034,14 +61510,21 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +        let text = self.text
 +        let source = self.source
 +        let scope = self.scope
++        let sort = self.sort
++        let favorites = self.favoritesOnly ? self.session.favoriteIds : nil
++        let artistOnly = self.artistOnly
++        let collectionsOnly = self.collectionsOnly
 +        self.worker.after(delay) { [weak self] in
-+            guard !token.cancelled, let result = index.search(queue: queue, text: text, source: source, scope: scope, cancelled: { token.cancelled }) else { return }
++            guard !token.cancelled, let result = index.search(queue: queue, text: text, source: source, scope: scope,
++                sort: sort, favorites: favorites, artistOnly: artistOnly, collectionsOnly: collectionsOnly, cancelled: { token.cancelled }) else { return }
 +            Queue.mainQueue().async { [weak self] in
 +                guard let self, self.active, self.scan === token else { return }
 +                self.scan = nil
 +                self.filtering = false
 +                self.revision &+= 1
-+                self.results = result.tracks
++                // While browsing group headers keep the last song snapshot
++                // for transitions. A new search owns both arrays on completion.
++                if !collectionsOnly { self.results = result.tracks }
 +                self.collections = result.groups
 +                if self.needsRefresh {
 +                    self.needsRefresh = false
@@ -60054,10 +61537,10 @@ index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a2
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicModel.swift b/submodules/TelegramUI/Sources/XGramMusicModel.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd1fba6e33
+index 0000000000000000000000000000000000000000..c308f7c29844269389483e9161d69c262edbdc1e
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicModel.swift
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,446 @@
 +import Foundation
 +
 +struct XGramTrackMetadata {
@@ -60092,6 +61575,45 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +    }
 +}
 +
++enum XGramMusicSort: Equatable, CaseIterable {
++    case standard, title, artist, duration
++}
++
++/// Persist only complete media identifiers, including the namespace. Never
++/// evict an older star or overwrite data we cannot decode.
++struct XGramMusicFavorites<ID: Hashable & Codable> {
++    static var limit: Int { 2_000 }
++    static func storageKey(accountId: Int64) -> String {
++        return "XGram.music.favorites.v1.\(accountId)"
++    }
++
++    private(set) var ids: Set<ID> = []
++    private var writable = true
++
++    init(data: Data?) {
++        guard let data else { return }
++        guard data.count <= 256 * 1024, let saved = try? JSONDecoder().decode(Set<ID>.self, from: data),
++              saved.count <= Self.limit else {
++            self.writable = false
++            return
++        }
++        self.ids = saved
++    }
++
++    mutating func toggle(_ id: ID) -> Bool {
++        guard self.writable else { return false }
++        if self.ids.remove(id) != nil { return false }
++        guard self.ids.count < Self.limit else { return false }
++        self.ids.insert(id)
++        return true
++    }
++
++    var encoded: Data? {
++        guard self.writable else { return nil }
++        return try? JSONEncoder().encode(self.ids)
++    }
++}
++
 +protocol XGramMusicGrouping: Hashable {
 +    var title: String { get }
 +}
@@ -60103,6 +61625,39 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +    var metadata: XGramTrackMetadata { get }
 +    var group: Group { get }
 +    var sourceIndex: Int { get }
++    var duration: Int { get }
++}
++
++enum XGramMusicBatch {
++    static let limit = 2_000
++
++    /// Sample without replacement across the entire result set. A partial
++    /// Fisher-Yates shuffle only touches as many slots as the queue needs.
++    static func prepare<Track: XGramIndexedTrack>(_ tracks: [Track], shuffled: Bool, cancelled: () -> Bool) -> [Track]? {
++        var result: [Track] = []
++        var seen = Set<Track.ID>()
++        var positions: [Int: Int] = [:]
++        var remaining = tracks.count
++        while remaining > 0 && result.count < Self.limit {
++            if remaining % 64 == 0 && cancelled() { return nil }
++            let index: Int
++            if shuffled {
++                let slot = Int.random(in: 0 ..< remaining)
++                index = positions.removeValue(forKey: slot) ?? slot
++                let last = remaining - 1
++                if last != slot {
++                    let replacement = positions.removeValue(forKey: last) ?? last
++                    positions[slot] = replacement
++                }
++            } else {
++                index = tracks.count - remaining
++            }
++            remaining -= 1
++            let track = tracks[index]
++            if seen.insert(track.id).inserted { result.append(track) }
++        }
++        return cancelled() ? nil : result
++    }
 +}
 +
 +/// A single serial worker owns the catalog. Keep a song in each originating
@@ -60125,6 +61680,7 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +    private var entries: [Entry] = []
 +    private var seen: [Track.Group: Set<Track.ID>] = [:]
 +    private var positions: [Track.Group: [Int]] = [:]
++    private var groupPositions: [Int] = []
 +
 +    @discardableResult
 +    func append(_ tracks: [Track]) -> Bool {
@@ -60132,6 +61688,7 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +        for track in tracks {
 +            let group = track.group
 +            if self.seen[group, default: []].insert(track.id).inserted {
++                if self.positions[group] == nil { self.groupPositions.append(self.entries.count) }
 +                self.positions[group, default: []].append(self.entries.count)
 +                self.entries.append(Entry(track, group: group))
 +            }
@@ -60139,19 +61696,26 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +        return self.entries.count != previousCount
 +    }
 +
-+    func search(queue: [Track], text: String, source: Int, scope: Track.Group?, cancelled: () -> Bool) -> (tracks: [Track], groups: [Track.Group])? {
++    func search(queue: [Track], text: String, source: Int, scope: Track.Group?, sort: XGramMusicSort = .standard, favorites: Set<Track.ID>? = nil, artistOnly: Bool = false, collectionsOnly: Bool = false, cancelled: () -> Bool) -> (tracks: [Track], groups: [Track.Group])? {
++        if favorites?.isEmpty == true { return cancelled() ? nil : ([], []) }
 +        let query = XGramTrackMetadata.normalize(text)
 +        var matches: [Track] = []
++        var ordered: [Entry] = []
 +        var groups: [Track.Group] = []
 +        var unique = Set<Track.ID>()
 +        var names = Set<Track.Group>()
 +
 +        func visit(_ entry: Entry) {
-+            guard source == 0 || source == entry.track.sourceIndex, scope == nil || entry.group == scope else { return }
-+            if (query.isEmpty || entry.title.contains(query) || entry.artist.contains(query)), unique.insert(entry.track.id).inserted {
-+                matches.append(entry.track)
++            guard source == 0 || source == entry.track.sourceIndex, scope == nil || entry.group == scope,
++                  favorites?.contains(entry.track.id) != false, !artistOnly || !entry.artist.isEmpty else { return }
++            if !collectionsOnly, (query.isEmpty || (!artistOnly && entry.title.contains(query)) || entry.artist.contains(query)), unique.insert(entry.track.id).inserted {
++                if sort == .standard {
++                    matches.append(entry.track)
++                } else {
++                    ordered.append(entry)
++                }
 +            }
-+            if scope == nil, names.insert(entry.group).inserted, !entry.group.title.isEmpty,
++            if scope == nil, favorites == nil, !artistOnly, names.insert(entry.group).inserted, !entry.group.title.isEmpty,
 +               query.isEmpty || XGramTrackMetadata.normalize(entry.group.title).contains(query) {
 +                groups.append(entry.group)
 +            }
@@ -60166,11 +61730,43 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +                if offset % 64 == 0 && cancelled() { return nil }
 +                visit(self.entries[position])
 +            }
++        } else if collectionsOnly && source == 0 {
++            for (offset, position) in self.groupPositions.enumerated() {
++                if offset % 64 == 0 && cancelled() { return nil }
++                visit(self.entries[position])
++            }
 +        } else {
 +            for (index, entry) in self.entries.enumerated() {
 +                if index % 64 == 0 && cancelled() { return nil }
 +                visit(entry)
 +            }
++        }
++        if !ordered.isEmpty {
++            // Unknown artist/duration goes last. Use the already folded keys
++            // and stop a large sort promptly when another query wins.
++            func precedes(_ a: String, _ b: String) -> Bool {
++                if a.isEmpty || b.isEmpty { return !a.isEmpty }
++                let comparison = a.compare(b, options: .numeric)
++                return comparison == .orderedSame ? a < b : comparison == .orderedAscending
++            }
++            var comparisons = 0
++            do {
++                try ordered.sort { lhs, rhs in
++                    comparisons += 1
++                    if comparisons % 256 == 0 && cancelled() { throw CancellationError() }
++                    if sort == .duration, lhs.track.duration != rhs.track.duration {
++                        if lhs.track.duration == 0 { return false }
++                        if rhs.track.duration == 0 { return true }
++                        return lhs.track.duration < rhs.track.duration
++                    }
++                    if sort == .artist, lhs.artist != rhs.artist { return precedes(lhs.artist, rhs.artist) }
++                    if lhs.title != rhs.title { return precedes(lhs.title, rhs.title) }
++                    return precedes(lhs.artist, rhs.artist)
++                }
++            } catch {
++                return nil
++            }
++            matches = ordered.map(\.track)
 +        }
 +        return cancelled() ? nil : (matches, groups)
 +    }
@@ -60223,13 +61819,76 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +
 +/// Until the user edits Up Next, Telegram owns navigation, including random order.
 +/// A manual queue is finite. Clearing it must suppress the implicit next track too.
-+struct XGramMusicQueue<Key: Equatable> {
++struct XGramMusicQueue<Key: Hashable> {
 +    enum Wrap { case forward, backward }
 +
 +    private(set) var current: Key?
 +    private(set) var history: [Key] = []
 +    private(set) var next: [Key] = []
 +    private(set) var edited = false
++    // Keep earlier playback available to Back but outside Repeat All when
++    // the user starts a fresh list. Native playback keeps its 200-item cap.
++    private var batchStart: Int?
++    var atBatchStart: Bool { self.batchStart == self.history.count }
++    var cycleFirst: Key? { self.history.dropFirst(self.batchStart ?? 0).first }
++
++    private mutating func trimHistory() {
++        let start = self.batchStart ?? 0
++        let limit = self.batchStart == nil ? 200 : XGramMusicBatch.limit
++        if self.history.count - start > limit {
++            self.history.removeSubrange(start ..< (self.history.count - limit))
++        }
++    }
++
++    private mutating func removeFromHistory(_ key: Key) {
++        guard let index = self.history.firstIndex(of: key) else { return }
++        if let start = self.batchStart, index < start { self.batchStart = start - 1 }
++        self.history.remove(at: index)
++    }
++
++    mutating func replace(_ order: [Key]) {
++        guard let first = order.first else { return }
++        var seen = Set<Key>()
++        let keys = order.prefix(XGramMusicBatch.limit).filter { seen.insert($0).inserted }
++        if let current = self.current { self.history.append(current) }
++        self.history.removeAll { seen.contains($0) }
++        self.history = Array(self.history.suffix(200))
++        self.batchStart = self.history.count
++        self.current = first
++        self.next = Array(keys.dropFirst())
++        self.edited = true
++    }
++
++    /// Keep the original queued copy (including its source permissions)
++    /// and never restart or enqueue the currently playing document.
++    mutating func append<Track: XGramIndexedTrack>(_ tracks: [Track], limit: Int) -> [Track] where Track.ID == Key {
++        guard self.next.count < limit else { return [] }
++        let capacity = limit - self.next.count
++        var occupied = Set(self.next)
++        if let current = self.current { occupied.insert(current) }
++        var added: [Track] = []
++        for track in tracks where occupied.insert(track.id).inserted {
++            added.append(track)
++            if added.count == capacity { break }
++        }
++        guard !added.isEmpty else { return [] }
++        if let start = self.batchStart {
++            self.batchStart = self.history.prefix(start).filter { !occupied.contains($0) }.count
++        }
++        self.history.removeAll { occupied.contains($0) }
++        if self.batchStart == nil { self.batchStart = 0 }
++        self.edited = true
++        self.next.append(contentsOf: added.map(\.id))
++        return added
++    }
++
++    mutating func shuffleNext() {
++        guard self.next.count > 1 else { return }
++        let original = self.next
++        self.next.shuffle()
++        if self.next == original { self.next.swapAt(0, 1) }
++        self.edited = true
++    }
 +
 +    mutating func started(_ key: Key, suggested: Key?, wrap: Wrap? = nil) {
 +        if self.current != key {
@@ -60237,14 +61896,15 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +            // upcoming track by hand must remain a regular jump.
 +            if self.edited, let previous = self.current, let wrap {
 +                switch wrap {
-+                case .backward where self.history.isEmpty && self.next.last == key:
++                case .backward where (self.history.isEmpty || self.atBatchStart) && self.next.last == key:
 +                    self.next.removeLast()
 +                    self.next.insert(previous, at: 0)
 +                    self.current = key
 +                    return
-+                case .forward where self.next.isEmpty && self.history.first == key:
-+                    self.next = Array(self.history.dropFirst()) + [previous]
-+                    self.history.removeAll()
++                case .forward where self.next.isEmpty && self.cycleFirst == key:
++                    let start = self.batchStart ?? 0
++                    self.next = Array(self.history.dropFirst(start + 1)) + [previous]
++                    self.history.removeSubrange(start...)
 +                    self.current = key
 +                    return
 +                default:
@@ -60253,13 +61913,13 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +            }
 +            self.next.removeAll { $0 == key }
 +            let goingBack = self.edited && self.history.last == key
-+            self.history.removeAll { $0 == key }
++            self.removeFromHistory(key)
 +            if let previous = self.current {
 +                if goingBack {
 +                    self.next.insert(previous, at: 0)
 +                } else {
 +                    self.history.append(previous)
-+                    if self.history.count > 200 { self.history.removeFirst() }
++                    self.trimHistory()
 +                }
 +            }
 +            self.current = key
@@ -60272,11 +61932,14 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +    mutating func stopped() {
 +        if let current = self.current {
 +            self.history.append(current)
-+            if self.history.count > 200 { self.history.removeFirst() }
 +        }
 +        self.current = nil
 +        if !self.edited { self.next.removeAll() }
-+        if self.next.isEmpty { self.edited = false }
++        if self.next.isEmpty {
++            self.edited = false
++            self.batchStart = nil
++        }
++        self.trimHistory()
 +    }
 +
 +    mutating func enqueue(_ key: Key, first: Bool) {
@@ -60287,7 +61950,7 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +            self.history.removeAll { $0 == suggested }
 +        }
 +        self.edited = true
-+        self.history.removeAll { $0 == key }
++        self.removeFromHistory(key)
 +        self.next.removeAll { $0 == key }
 +        self.next.insert(key, at: first ? 0 : self.next.count)
 +    }
@@ -60296,12 +61959,18 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +        guard self.next.contains(key) else { return }
 +        self.next.removeAll { $0 == key }
 +        self.edited = self.current != nil || !self.next.isEmpty
++        if !self.edited {
++            self.batchStart = nil
++            self.trimHistory()
++        }
 +    }
 +
 +    mutating func clearNext() {
 +        // Only a playing playlist needs an explicit stop after the current song.
 +        self.edited = self.current != nil
 +        self.next.removeAll()
++        self.batchStart = nil
++        self.trimHistory()
 +    }
 +
 +    mutating func move(from: Int, to: Int) {
@@ -60314,14 +61983,16 @@ index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd
 +    mutating func resumePlaylist() {
 +        self.edited = false
 +        self.next.removeAll()
++        self.batchStart = nil
++        self.trimHistory()
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicSession.swift b/submodules/TelegramUI/Sources/XGramMusicSession.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb65f40ae5
+index 0000000000000000000000000000000000000000..b47634844e2d21daa6b04f5916cdf1d22a1c3df7
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicSession.swift
-@@ -0,0 +1,398 @@
+@@ -0,0 +1,524 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -60344,6 +62015,7 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +    let messageId: EngineMessage.Id?
 +    let source: Source
 +    let metadata: XGramTrackMetadata
++    let duration: Int
 +
 +    init?(message: EngineRawMessage, profile: Bool = false) {
 +        guard let file = xgramMusicFile(message, profile: profile), let peer = message.peers[message.id.peerId] else { return nil }
@@ -60353,7 +62025,8 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +    init?(file: TelegramMediaFile, peer: EnginePeer, messageId: EngineMessage.Id? = nil) {
 +        guard file.isMusic, !peer.isCopyProtectionEnabled else { return nil }
 +        for attribute in file.attributes {
-+            guard case let .Audio(false, _, title, artist, _) = attribute else { continue }
++            guard case let .Audio(false, duration, title, artist, _) = attribute else { continue }
++            self.duration = max(0, duration)
 +            self.metadata = XGramTrackMetadata(title: title, artist: artist, fileName: file.fileName)
 +            self.file = file
 +            self.peer = peer
@@ -60396,11 +62069,14 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +final class XGramMusicSession {
 +    private static let sessions = NSMapTable<Account, XGramMusicSession>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
 +    static let changed = Notification.Name("XGram.musicQueue")
++    static let batchLimit = XGramMusicBatch.limit
++    private static let batchWorker = Queue(name: "XGram.musicBatch", qos: .userInitiated)
++    private static let favoriteWriter = DispatchQueue(label: "XGram.musicFavorites", qos: .utility)
 +
 +    static func get(_ account: Account) -> XGramMusicSession {
 +        assert(Thread.isMainThread)
 +        if let current = self.sessions.object(forKey: account) { return current }
-+        let result = XGramMusicSession()
++        let result = XGramMusicSession(accountId: account.id.int64)
 +        self.sessions.setObject(result, forKey: account)
 +        return result
 +    }
@@ -60411,6 +62087,15 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +    private let queueMode = ValuePromise<Bool>(false, ignoreRepeated: true)
 +    var manualQueueMode: Signal<Bool, NoError> { self.queueMode.get() }
 +    private var pendingWrap: (target: XGramMusicTrack, revision: UInt64, direction: XGramMusicQueue<ID>.Wrap)?
++    private var preparingBatch: XGramMusicSearchToken?
++    private var pendingBatch: (tracks: [XGramMusicTrack], revision: UInt64)?
++    private let favoritesKey: String
++    private var loadedFavorites: XGramMusicFavorites<ID>?
++    private var pendingFavoriteWrite: DispatchWorkItem?
++    private var loadingFavorites = false
++    var favoritesReady: Bool { self.loadedFavorites != nil }
++    var favoriteIds: Set<ID> { self.loadedFavorites?.ids ?? [] }
++    private(set) var favoritesRevision: UInt64 = 0
 +    private var suggested: XGramMusicTrack?
 +    private let loading = MetaDisposable()
 +    // The shared manager has one playback destination. A pending resolution in
@@ -60426,7 +62111,9 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +    private var sleepTimer: SwiftSignalKit.Timer?
 +    private(set) var sleep: XGramSleep?
 +
-+    private init() {}
++    private init(accountId: Int64) {
++        self.favoritesKey = XGramMusicFavorites<ID>.storageKey(accountId: accountId)
++    }
 +
 +    static func cancelPendingPlayback() {
 +        self.resolving?.cancelPending()
@@ -60447,8 +62134,51 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +    }
 +
 +    deinit {
++        self.preparingBatch?.cancel()
 +        self.loading.dispose()
 +        self.sleepTimer?.invalidate()
++    }
++
++    private static func readFavorites(_ key: String) -> XGramMusicFavorites<ID> {
++        return XGramMusicFavorites<ID>(data: UserDefaults.standard.data(forKey: key))
++    }
++
++    func prepareFavorites() {
++        guard self.loadedFavorites == nil, !self.loadingFavorites else { return }
++        self.loadingFavorites = true
++        let key = self.favoritesKey
++        Self.favoriteWriter.async { [weak self] in
++            let loaded = Self.readFavorites(key)
++            DispatchQueue.main.async { [weak self] in
++                guard let self, self.loadedFavorites == nil else { return }
++                self.loadingFavorites = false
++                self.loadedFavorites = loaded
++                self.favoritesRevision &+= 1
++                self.notify(queueChanged: false)
++            }
++        }
++    }
++
++    func isFavorite(_ track: XGramMusicTrack) -> Bool {
++        return self.loadedFavorites?.ids.contains(track.id) == true
++    }
++
++    @discardableResult
++    func toggleFavorite(_ track: XGramMusicTrack) -> Bool {
++        guard self.favoritesReady else { self.prepareFavorites(); return false }
++        let wasFavorite = self.isFavorite(track)
++        guard let selected = self.loadedFavorites?.toggle(track.id),
++              let snapshot = self.loadedFavorites, wasFavorite != selected else { return wasFavorite }
++        let key = self.favoritesKey
++        self.pendingFavoriteWrite?.cancel()
++        let write = DispatchWorkItem {
++            if let data = snapshot.encoded { UserDefaults.standard.set(data, forKey: key) }
++        }
++        self.pendingFavoriteWrite = write
++        Self.favoriteWriter.async(execute: write)
++        self.favoritesRevision &+= 1
++        self.notify(queueChanged: false)
++        return selected
 +    }
 +
 +    func lines(for id: ID) -> [XGramMusicText.Line] {
@@ -60522,6 +62252,7 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +    var current: XGramMusicTrack? { self.queue.current.flatMap { self.tracks[$0] } }
 +    var firstNext: XGramMusicTrack? { self.queue.next.first.flatMap { self.tracks[$0] } }
 +    var hasNext: Bool { !self.queue.next.isEmpty }
++    var nextCount: Int { self.queue.next.count }
 +    var next: [XGramMusicTrack] { self.queue.next.compactMap { self.tracks[$0] } }
 +    func nextTrack(at index: Int) -> XGramMusicTrack? {
 +        guard self.queue.next.indices.contains(index) else { return nil }
@@ -60532,6 +62263,7 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +
 +    private func notify(queueChanged: Bool = true) {
 +        if queueChanged {
++            if self.preparingBatch != nil || self.pendingBatch != nil { self.cancelPending() }
 +            self.queueRevision &+= 1
 +            self.queueMode.set(self.queue.edited)
 +            if self.tracks.count > self.queue.history.count + self.queue.next.count + (self.queue.current == nil ? 0 : 1) {
@@ -60545,9 +62277,24 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +    func started(_ item: SharedMediaPlaylistItem?, suggested: SharedMediaPlaylistItem?) {
 +        guard let current = XGramMusicTrack.from(item) else {
 +            if self.current != nil { self.stopped() }
++            else if self.pendingBatch != nil && self.installing == nil { self.cancelPending() }
 +            return
 +        }
 +        let suggestion = XGramMusicTrack.from(suggested)
++        // Keep the existing queue intact on refusal, cancellation or a late
++        // player switch. Even a repeat of the current file can start a new list.
++        if let batch = self.pendingBatch, self.installing == nil {
++            self.pendingBatch = nil
++            if batch.revision == self.queueRevision, batch.tracks.first?.hasSameSource(as: current) == true {
++                self.suggested = suggestion
++                self.queue.replace(batch.tracks.map(\.id))
++                for track in batch.tracks { self.tracks[track.id] = track }
++                self.tracks[current.id] = current
++                self.unavailable = false
++                self.notify()
++                return
++            }
++        }
 +        if current.hasSameSource(as: self.current), self.suggested?.id == suggestion?.id,
 +           self.suggested?.peer.id == suggestion?.peer.id,
 +           self.suggested?.messageId == suggestion?.messageId, !self.unavailable { return }
@@ -60581,6 +62328,44 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +        UINotificationFeedbackGenerator().notificationOccurred(.success)
 +    }
 +
++    @discardableResult
++    func enqueueAll(_ tracks: [XGramMusicTrack]) -> Int {
++        let added = self.queue.append(tracks, limit: Self.batchLimit)
++        guard !added.isEmpty else { return 0 }
++        for track in added { self.tracks[track.id] = track }
++        self.notify()
++        UINotificationFeedbackGenerator().notificationOccurred(.success)
++        return added.count
++    }
++
++    func shuffleNext() {
++        guard self.nextCount > 1 else { return }
++        self.cancelPending()
++        self.queue.shuffleNext()
++        self.notify()
++    }
++
++    func playAll(_ tracks: [XGramMusicTrack], shuffled: Bool, context: AccountContext) {
++        guard !tracks.isEmpty, Self.get(context.account) === self else { return }
++        Self.cancelPendingPlayback()
++        self.pendingBatch = nil
++        self.pendingWrap = nil
++        let revision = self.queueRevision
++        let token = XGramMusicSearchToken()
++        self.preparingBatch = token
++        Self.resolving = self
++        Self.batchWorker.async { [weak self, weak context] in
++            guard !token.cancelled, let batch = XGramMusicBatch.prepare(tracks, shuffled: shuffled, cancelled: { token.cancelled }) else { return }
++            Queue.mainQueue().async { [weak self, weak context] in
++                guard let self, self.preparingBatch === token, Self.resolving === self else { return }
++                self.preparingBatch = nil
++                Self.resolving = nil
++                guard let context, self.queueRevision == revision, let first = batch.first else { return }
++                self.play(first, context: context, replacement: batch)
++            }
++        }
++    }
++
 +    func move(from: Int, to: Int) {
 +        self.queue.move(from: from, to: to)
 +        self.notify()
@@ -60610,6 +62395,9 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +
 +    func cancelPending() {
 +        self.request &+= 1
++        self.preparingBatch?.cancel()
++        self.preparingBatch = nil
++        self.pendingBatch = nil
 +        self.installing = nil
 +        self.pendingWrap = nil
 +        self.loading.set(nil)
@@ -60618,15 +62406,20 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +
 +    func movePlayback(_ action: SharedMediaPlaylistControlAction, context: AccountContext, item: SharedMediaPlaylistItem?, loop: Bool) -> Bool {
 +        guard self.edited, let track = XGramMusicTrack.from(item), track.hasSameSource(as: self.current) else { return false }
++        if loop && self.queue.atBatchStart && self.queue.next.isEmpty {
++            self.play(track, context: context)
++            return true
++        }
 +        let id: ID?
 +        let wrap: XGramMusicQueue<ID>.Wrap?
 +        switch action {
 +        case .next:
-+            id = self.queue.next.first ?? (loop ? self.queue.history.first : nil)
++            id = self.queue.next.first ?? (loop ? self.queue.cycleFirst : nil)
 +            wrap = loop && self.queue.next.isEmpty ? .forward : nil
 +        case .previous:
-+            id = self.queue.history.last ?? (loop ? self.queue.next.last : nil)
-+            wrap = loop && self.queue.history.isEmpty ? .backward : nil
++            let atStart = loop && (self.queue.history.isEmpty || self.queue.atBatchStart)
++            id = atStart ? self.queue.next.last : self.queue.history.last
++            wrap = atStart ? .backward : nil
 +        }
 +        if let id, let next = self.tracks[id] {
 +            self.play(next, context: context, wrap: wrap)
@@ -60638,10 +62431,11 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +
 +    /// Resolve just the selected message, with its current permissions. Searching
 +    /// itself never installs a playlist or asks the media box for an audio resource.
-+    func play(_ track: XGramMusicTrack, context: AccountContext, wrap: XGramMusicQueue<ID>.Wrap? = nil) {
++    func play(_ track: XGramMusicTrack, context: AccountContext, wrap: XGramMusicQueue<ID>.Wrap? = nil, replacement: [XGramMusicTrack]? = nil) {
 +        guard Self.get(context.account) === self else { return }
 +        Self.cancelPendingPlayback()
 +        self.pendingWrap = nil
++        self.pendingBatch = nil
 +        Self.resolving = self
 +        let request = self.request
 +        let revision = self.queueRevision
@@ -60665,7 +62459,7 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +        |> take(1)
 +        |> deliverOnMainQueue).startStrict(next: { [weak self, weak context] allowed in
 +            guard let self, self.request == request, Self.resolving === self else { return }
-+            guard let context else {
++            guard let context, replacement == nil || self.queueRevision == revision else {
 +                self.cancelPending()
 +                return
 +            }
@@ -60691,6 +62485,9 @@ index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb
 +            let playlist = PeerMessagesMediaPlaylist(context: context, location: location, chatLocationContextHolder: nil)
 +            if let wrap, revision == self.queueRevision {
 +                self.pendingWrap = (track, revision, wrap)
++            }
++            if let replacement {
++                self.pendingBatch = (replacement, revision)
 +            }
 +            self.installing = playlist
 +            context.sharedContext.mediaManager.setPlaylist((context, playlist), type: .music, control: .playback(.play))
@@ -60827,6 +62624,692 @@ index 0000000000000000000000000000000000000000..43fea30d3604a540cf15f8b400b28af2
 +            if lines[middle].time <= time { low = middle + 1 } else { high = middle }
 +        }
 +        return low == 0 ? nil : low - 1
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/XGramMusicTransport.swift b/submodules/TelegramUI/Sources/XGramMusicTransport.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..272c327c7684e2e4d6f2a49c0311b84ee9a984fd
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/XGramMusicTransport.swift
+@@ -0,0 +1,273 @@
++import UIKit
++import AccountContext
++import TelegramPresentationData
++import TelegramUIPreferences
++
++/// The panel just renders the Telegram playback clock. Playback ownership stays
++/// with MediaManager, including Control Center, wired headphones and AirPlay.
++final class XGramMusicTransport: UIView {
++    let artwork = XGramMusicArtwork()
++    let play = UIButton(type: .system)
++    let compactPlay = UIButton(type: .system)
++    let previous = UIButton(type: .system)
++    let nextButton = UIButton(type: .system)
++    let compactNext = UIButton(type: .system)
++    let shuffle = UIButton(type: .system)
++    let looping = UIButton(type: .system)
++    let favorite = UIButton(type: .system)
++    let menu = UIButton(type: .system)
++    let details = UIButton(type: .system)
++    private let title = UILabel()
++    private let artist = UILabel()
++    private let elapsed = UILabel()
++    private let remaining = UILabel()
++    private let slider = UISlider()
++    private let timeline = UIStackView()
++    private let controls = UIStackView()
++    private let stack = UIStackView()
++    private var duration: Double = 0
++    private var position: Double = 0
++    private var tracking = false
++    private var suppressUntilRelease = false
++    private var playing: Bool?
++    private let theme: PresentationTheme
++    private let ru: Bool
++    var began: (() -> Void)?
++    var seek: ((Double) -> Void)?
++    private(set) var compact = false
++
++    init(theme: PresentationTheme, ru: Bool) {
++        self.theme = theme
++        self.ru = ru
++        super.init(frame: .zero)
++        let colors = theme.list
++        self.stack.axis = .vertical
++        self.stack.translatesAutoresizingMaskIntoConstraints = false
++        self.addSubview(self.stack)
++        let width = self.stack.widthAnchor.constraint(equalTo: self.widthAnchor, constant: -32)
++        width.priority = .defaultHigh
++        let height = self.stack.bottomAnchor.constraint(equalTo: self.bottomAnchor, constant: -5)
++        height.priority = UILayoutPriority(999)
++        NSLayoutConstraint.activate([
++            self.stack.topAnchor.constraint(equalTo: self.topAnchor, constant: 7),
++            self.stack.centerXAnchor.constraint(equalTo: self.centerXAnchor),
++            self.stack.widthAnchor.constraint(lessThanOrEqualToConstant: 540),
++            self.stack.widthAnchor.constraint(lessThanOrEqualTo: self.widthAnchor, constant: -24),
++            width, height
++        ])
++
++        self.artwork.layer.cornerRadius = 12
++        self.artwork.layer.cornerCurve = .continuous
++        self.artwork.clipsToBounds = true
++        self.title.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 17, weight: .semibold), maximumPointSize: 23)
++        self.title.adjustsFontForContentSizeCategory = true
++        self.title.textColor = colors.itemPrimaryTextColor
++        self.artist.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14), maximumPointSize: 20)
++        self.artist.adjustsFontForContentSizeCategory = true
++        self.artist.textColor = colors.itemSecondaryTextColor
++        let names = UIStackView(arrangedSubviews: [self.title, self.artist])
++        names.axis = .vertical
++        names.isUserInteractionEnabled = false
++        names.spacing = 2
++        names.translatesAutoresizingMaskIntoConstraints = false
++        self.details.addSubview(names)
++        for label in [self.title, self.artist] {
++            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++        }
++        let info = UIStackView(arrangedSubviews: [self.artwork, self.details, self.favorite, self.compactPlay, self.compactNext, self.menu])
++        info.alignment = .center
++        info.setCustomSpacing(12, after: self.artwork)
++        NSLayoutConstraint.activate([
++            self.artwork.heightAnchor.constraint(equalToConstant: 50),
++            self.artwork.widthAnchor.constraint(equalToConstant: 50),
++            self.details.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
++            names.leadingAnchor.constraint(equalTo: self.details.leadingAnchor),
++            names.trailingAnchor.constraint(equalTo: self.details.trailingAnchor),
++            names.centerYAnchor.constraint(equalTo: self.details.centerYAnchor),
++            names.heightAnchor.constraint(lessThanOrEqualTo: self.details.heightAnchor)
++        ])
++        self.stack.addArrangedSubview(info)
++        self.menu.showsMenuAsPrimaryAction = true
++        self.menu.accessibilityLabel = ru ? "Скорость и таймер" : "Speed and timer"
++        for label in [self.elapsed, self.remaining] {
++            label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
++            label.textColor = colors.itemSecondaryTextColor
++            label.setContentCompressionResistancePriority(.required, for: .horizontal)
++        }
++        self.timeline.alignment = .center
++        self.timeline.spacing = 12
++        self.timeline.addArrangedSubview(self.elapsed)
++        self.timeline.addArrangedSubview(self.slider)
++        self.timeline.addArrangedSubview(self.remaining)
++        self.slider.minimumTrackTintColor = colors.itemAccentColor
++        self.slider.maximumTrackTintColor = colors.itemSecondaryTextColor.withAlphaComponent(0.25)
++        let dot = UIImage(systemName: "circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13))?.withTintColor(colors.itemAccentColor, renderingMode: .alwaysOriginal)
++        self.slider.setThumbImage(dot, for: .normal)
++        self.slider.accessibilityLabel = ru ? "Позиция в треке" : "Playback position"
++        self.slider.addTarget(self, action: #selector(self.startScrub), for: .touchDown)
++        self.slider.addTarget(self, action: #selector(self.scrub), for: .valueChanged)
++        self.slider.addTarget(self, action: #selector(self.endScrub), for: [.touchUpInside, .touchUpOutside])
++        self.slider.addTarget(self, action: #selector(self.touchCancelled), for: .touchCancel)
++        let timelineHeight = self.timeline.heightAnchor.constraint(equalToConstant: 44)
++        timelineHeight.priority = UILayoutPriority(999)
++        timelineHeight.isActive = true
++        self.stack.addArrangedSubview(self.timeline)
++        for button in [self.shuffle, self.previous, self.play, self.nextButton, self.looping] {
++            self.controls.addArrangedSubview(button)
++        }
++        self.controls.alignment = .center
++        self.controls.distribution = .equalSpacing
++        self.stack.addArrangedSubview(self.controls)
++        for button in [self.previous, self.nextButton, self.shuffle, self.looping, self.favorite, self.menu, self.play, self.compactPlay, self.compactNext] {
++            button.tintColor = colors.itemPrimaryTextColor
++            let primary = button === self.play
++            let small = button === self.shuffle || button === self.looping
++            button.setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(pointSize: primary ? 23 : small ? 18 : 20, weight: .semibold), forImageIn: .normal)
++            let width = button.widthAnchor.constraint(equalToConstant: primary ? 54 : 44)
++            width.priority = UILayoutPriority(999)
++            width.isActive = true
++            let height = button.heightAnchor.constraint(equalToConstant: primary ? 54 : 44)
++            height.priority = UILayoutPriority(999)
++            height.isActive = true
++        }
++        self.play.backgroundColor = colors.itemCheckColors.fillColor
++        self.play.tintColor = colors.itemCheckColors.foregroundColor
++        self.play.layer.cornerRadius = 27
++        self.previous.setImage(UIImage(systemName: "backward.fill"), for: .normal)
++        self.previous.accessibilityLabel = ru ? "Предыдущий трек" : "Previous track"
++        for button in [self.nextButton, self.compactNext] {
++            button.setImage(UIImage(systemName: "forward.fill"), for: .normal)
++            button.accessibilityLabel = ru ? "Следующий трек" : "Next track"
++        }
++        self.shuffle.setImage(UIImage(systemName: "shuffle"), for: .normal)
++        self.shuffle.accessibilityLabel = ru ? "Перемешать" : "Shuffle"
++        self.setCompact(false)
++    }
++
++    required init?(coder: NSCoder) { return nil }
++
++    func setCompact(_ compact: Bool) {
++        self.compact = compact
++        self.timeline.isHidden = compact
++        self.controls.isHidden = compact
++        self.favorite.isHidden = compact
++        self.compactPlay.isHidden = !compact
++        self.compactNext.isHidden = !compact
++        if compact { self.cancelScrub() }
++    }
++
++    func update(track: XGramMusicTrack?, context: AccountContext, playing: Bool, active: Bool,
++                favorite: Bool, shuffled: Bool, canShuffle: Bool, looping: MusicPlaybackSettingsLooping, timer: Bool) {
++        let colors = self.theme.list
++        self.artwork.setTrack(track, context: context, theme: self.theme, large: true)
++        let name = track?.metadata.title ?? ""
++        self.title.text = name.isEmpty ? (self.ru ? "Музыка" : "Music") : name
++        self.artist.text = track?.metadata.artist
++        self.artist.isHidden = self.artist.text?.isEmpty != false
++        self.details.accessibilityLabel = [self.title.text, self.artist.text].compactMap { $0 }.joined(separator: ", ")
++        self.details.accessibilityHint = self.ru ? "Открыть очередь" : "Open queue"
++        self.favorite.isEnabled = track != nil
++        self.favorite.tintColor = favorite ? colors.itemAccentColor : colors.itemPrimaryTextColor
++        self.favorite.setImage(UIImage(systemName: favorite ? "heart.fill" : "heart"), for: .normal)
++        self.favorite.accessibilityLabel = favorite ? (self.ru ? "Убрать из любимых" : "Remove favorite") : (self.ru ? "В любимые" : "Add favorite")
++        self.menu.setImage(UIImage(systemName: timer ? "moon.fill" : "ellipsis.circle"), for: .normal)
++        self.menu.tintColor = timer ? colors.itemAccentColor : colors.itemPrimaryTextColor
++        self.looping.tintColor = looping == .none ? colors.itemSecondaryTextColor : colors.itemAccentColor
++        self.looping.setImage(UIImage(systemName: looping == .item ? "repeat.1" : "repeat"), for: .normal)
++        self.looping.accessibilityLabel = self.ru ? "Повтор" : "Repeat"
++        switch looping {
++        case .none: self.looping.accessibilityValue = self.ru ? "Выключен" : "Off"
++        case .all: self.looping.accessibilityValue = self.ru ? "Все треки" : "All"
++        case .item: self.looping.accessibilityValue = self.ru ? "Один трек" : "One"
++        }
++        self.shuffle.isEnabled = canShuffle
++        self.shuffle.tintColor = shuffled ? colors.itemAccentColor : colors.itemSecondaryTextColor
++        self.shuffle.accessibilityTraits = shuffled ? [.button, .selected] : [.button]
++        for button in [self.previous, self.nextButton, self.compactNext, self.looping] { button.isEnabled = active }
++        for button in [self.play, self.compactPlay] {
++            button.isEnabled = active || track != nil
++            button.accessibilityLabel = playing ? (self.ru ? "Пауза" : "Pause") : (self.ru ? "Слушать" : "Play")
++            guard self.playing != playing else { continue }
++            let image = UIImage(systemName: playing ? "pause.fill" : "play.fill")
++            if self.playing != nil, button.window != nil, !button.isHidden, !UIAccessibility.isReduceMotionEnabled {
++                UIView.transition(with: button, duration: 0.16, options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState], animations: {
++                    button.setImage(image, for: .normal)
++                })
++            } else {
++                button.setImage(image, for: .normal)
++            }
++        }
++        self.playing = playing
++    }
++
++    static func time(_ seconds: Double) -> String {
++        guard seconds.isFinite, seconds >= 0, let whole = Int(exactly: seconds.rounded(.down)) else { return "–:––" }
++        if whole >= 3600 { return String(format: "%ld:%02ld:%02ld", whole / 3600, whole / 60 % 60, whole % 60) }
++        return String(format: "%ld:%02ld", whole / 60, whole % 60)
++    }
++
++    func progress(position: Double, duration: Double) {
++        self.duration = duration.isFinite && duration > 0 ? duration : 0
++        self.position = position.isFinite ? min(self.duration, max(0, position)) : 0
++        self.slider.isEnabled = self.duration > 0
++        if !self.tracking && !self.slider.isTracking { self.renderProgress() }
++    }
++
++    private func renderProgress() {
++        let fraction = self.duration > 0 ? self.position / self.duration : 0
++        self.slider.value = Float(fraction)
++        self.showTimes(self.position)
++    }
++
++    private func showTimes(_ value: Double) {
++        let start = Self.time(value)
++        let end = "−" + Self.time(max(0, self.duration - value))
++        if self.elapsed.text != start { self.elapsed.text = start }
++        if self.remaining.text != end { self.remaining.text = end }
++        self.slider.accessibilityValue = start + " / " + Self.time(self.duration)
++    }
++
++    @objc private func startScrub() {
++        guard self.duration > 0 else { return }
++        self.suppressUntilRelease = false
++        self.tracking = true
++        self.began?()
++    }
++
++    @objc private func scrub() {
++        if self.tracking {
++            self.showTimes(Double(self.slider.value) * self.duration)
++        } else if !self.slider.isTracking && !self.suppressUntilRelease {
++            // VoiceOver adjusts the control without sending touch events.
++            self.began?()
++            self.endScrub()
++        }
++    }
++
++    @objc private func endScrub() {
++        self.tracking = false
++        if self.suppressUntilRelease {
++            self.suppressUntilRelease = false
++            self.renderProgress()
++            return
++        }
++        let value = Double(self.slider.value) * self.duration
++        guard self.duration > 0, value.isFinite else { return }
++        self.showTimes(value)
++        self.seek?(value)
++    }
++
++    @objc private func touchCancelled() {
++        // UIKit will not send a release after .touchCancel. Keep subsequent
++        // accessibility adjustments independent of the cancelled gesture.
++        self.suppressUntilRelease = false
++        self.tracking = false
++        self.renderProgress()
++    }
++
++    func cancelScrub() {
++        self.suppressUntilRelease = self.slider.isTracking
++        self.tracking = false
++        self.renderProgress()
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/XGramMusicViews.swift b/submodules/TelegramUI/Sources/XGramMusicViews.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..75b09f8f98c6842e5608ebb386d4e3e6d9dcac6c
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/XGramMusicViews.swift
+@@ -0,0 +1,401 @@
++import UIKit
++import AccountContext
++import LocalizedPeerData
++import TelegramCore
++import TelegramPresentationData
++
++/// The upper colour comes from the current cover. Limit its luminance even
++/// on a white album so bright lyrics remain legible on a light system theme.
++final class XGramLyricSurface: UIView {
++    override class var layerClass: AnyClass { CAGradientLayer.self }
++
++    func setTint(_ color: UIColor, animated: Bool) {
++        guard let gradient = self.layer as? CAGradientLayer else { return }
++        var hue: CGFloat = 0
++        var saturation: CGFloat = 0
++        var brightness: CGFloat = 0
++        color.resolvedColor(with: self.traitCollection).getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
++        let top = UIColor(hue: hue, saturation: min(0.92, max(0.28, saturation)), brightness: min(0.46, max(0.30, brightness * 0.6)), alpha: 1)
++        let bottom = UIColor(hue: hue, saturation: min(0.9, saturation + 0.18), brightness: 0.15, alpha: 1)
++        let previous = gradient.presentation()?.colors ?? gradient.colors
++        let colors = [top.cgColor, bottom.cgColor]
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        gradient.colors = colors
++        gradient.startPoint = CGPoint(x: 0.12, y: 0)
++        gradient.endPoint = CGPoint(x: 0.86, y: 1)
++        CATransaction.commit()
++        if animated, let previous, self.window != nil, !UIAccessibility.isReduceMotionEnabled {
++            let fade = CABasicAnimation(keyPath: "colors")
++            fade.fromValue = previous
++            fade.toValue = colors
++            fade.duration = 0.42
++            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
++            gradient.add(fade, forKey: "cover")
++        }
++    }
++}
++
++final class XGramLyricCell: UITableViewCell {
++    private let words = UILabel()
++    private(set) var lineIndex = -1
++    private enum Emphasis { case plain, previous, current, upcoming }
++    private var emphasis: Emphasis?
++    private var timed = false
++
++    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
++        super.init(style: style, reuseIdentifier: reuseIdentifier)
++        self.selectionStyle = .none
++        self.backgroundConfiguration = .clear()
++        self.isAccessibilityElement = true
++        self.words.numberOfLines = 0
++        self.words.adjustsFontForContentSizeCategory = true
++        self.words.lineBreakMode = .byWordWrapping
++        self.words.textColor = .white
++        self.words.translatesAutoresizingMaskIntoConstraints = false
++        self.contentView.addSubview(self.words)
++        NSLayoutConstraint.activate([
++            self.words.leadingAnchor.constraint(equalTo: self.contentView.leadingAnchor, constant: 8),
++            self.words.trailingAnchor.constraint(equalTo: self.contentView.trailingAnchor, constant: -8),
++            self.words.topAnchor.constraint(equalTo: self.contentView.topAnchor, constant: 8),
++            self.words.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor, constant: -8)
++        ])
++    }
++
++    required init?(coder: NSCoder) { return nil }
++
++    override func prepareForReuse() {
++        super.prepareForReuse()
++        self.words.layer.removeAllAnimations()
++        self.words.transform = .identity
++        self.words.text = nil
++        self.emphasis = nil
++        self.lineIndex = -1
++    }
++
++    func configure(_ line: XGramMusicText.Line, index: Int, current: Int?, size: CGFloat, hint: String) {
++        self.lineIndex = index
++        self.timed = line.time >= 0
++        self.words.text = line.text
++        let font = UIFont.systemFont(ofSize: size, weight: .bold)
++        let rounded = font.fontDescriptor.withDesign(.rounded).map { UIFont(descriptor: $0, size: size) } ?? font
++        self.words.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: rounded)
++        self.accessibilityLabel = line.text
++        self.accessibilityHint = self.timed ? hint : nil
++        self.accessibilityValue = self.timed ? XGramMusicTransport.time(line.time) : nil
++        self.emphasis = nil
++        self.emphasize(current: current, animated: false)
++    }
++
++    override func layoutSubviews() {
++        super.layoutSubviews()
++        // Transforms don't change the measured row height. Keep the leading
++        // edge fixed even after rotation and with right-to-left labels.
++        if self.words.layer.animationKeys()?.isEmpty != false {
++            self.words.transform = self.lineTransform
++        }
++    }
++
++    private var lineTransform: CGAffineTransform {
++        guard self.emphasis == .previous || self.emphasis == .upcoming, !UIAccessibility.isReduceMotionEnabled else { return .identity }
++        let direction: CGFloat = self.effectiveUserInterfaceLayoutDirection == .rightToLeft ? 1 : -1
++        let scale: CGFloat = 0.94
++        return CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: direction * self.words.bounds.width * (1 - scale) * 0.5, ty: 0)
++    }
++
++    func emphasize(current: Int?, animated: Bool) {
++        let next: Emphasis
++        if !self.timed { next = .plain }
++        else if current == self.lineIndex { next = .current }
++        else if let current, self.lineIndex < current { next = .previous }
++        else { next = .upcoming }
++        guard self.emphasis != next else { return }
++        self.emphasis = next
++        self.accessibilityTraits = self.timed ? [.button] : [.staticText]
++        if next == .current { self.accessibilityTraits.insert(.selected) }
++        let changes = {
++            self.words.transform = self.lineTransform
++            switch next {
++            case .plain, .current: self.words.alpha = 1.0
++            case .previous: self.words.alpha = 0.83
++            case .upcoming: self.words.alpha = UIAccessibility.isDarkerSystemColorsEnabled ? 0.82 : 0.62
++            }
++        }
++        if animated && !UIAccessibility.isReduceMotionEnabled {
++            UIView.animate(withDuration: 0.28, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut], animations: changes)
++        } else {
++            self.words.layer.removeAllAnimations()
++            changes()
++        }
++    }
++}
++
++/// A separate reuse pool keeps the large cover out of scrolling library rows.
++final class XGramMusicHeroCell: UITableViewCell {
++    private let surface = XGramLyricSurface()
++    private let artwork = XGramMusicArtwork()
++    private let title = UILabel()
++    private let artist = UILabel()
++    private let status = UILabel()
++    private var playing: Bool?
++    private var fallback: UIColor = .systemBlue
++
++    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
++        super.init(style: style, reuseIdentifier: reuseIdentifier)
++        self.selectionStyle = .none
++        self.backgroundConfiguration = .clear()
++        self.isAccessibilityElement = true
++        self.surface.layer.cornerRadius = 21
++        self.surface.layer.cornerCurve = .continuous
++        self.surface.clipsToBounds = true
++        self.surface.isUserInteractionEnabled = false
++        self.surface.translatesAutoresizingMaskIntoConstraints = false
++        self.contentView.addSubview(self.surface)
++        self.artwork.colorChanged = { [weak self] color in
++            guard let self else { return }
++            self.surface.setTint(color ?? self.fallback, animated: self.window != nil)
++        }
++        self.artwork.layer.cornerRadius = 14
++        self.artwork.layer.cornerCurve = .continuous
++        self.artwork.clipsToBounds = true
++        self.status.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .systemFont(ofSize: 12, weight: .semibold))
++        self.title.font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: .systemFont(ofSize: 21, weight: .bold))
++        self.artist.font = .preferredFont(forTextStyle: .subheadline)
++        for label in [self.status, self.title, self.artist] {
++            label.adjustsFontForContentSizeCategory = true
++            label.textColor = label === self.title ? .white : UIColor.white.withAlphaComponent(0.85)
++            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++        }
++        let labels = UIStackView(arrangedSubviews: [self.status, self.title, self.artist])
++        labels.axis = .vertical
++        labels.spacing = 4
++        let row = UIStackView(arrangedSubviews: [self.artwork, labels])
++        row.translatesAutoresizingMaskIntoConstraints = false
++        row.spacing = 15
++        row.alignment = .center
++        self.surface.addSubview(row)
++        let width = self.artwork.widthAnchor.constraint(equalTo: self.surface.widthAnchor, multiplier: 0.30)
++        width.priority = UILayoutPriority(999)
++        NSLayoutConstraint.activate([
++            self.surface.topAnchor.constraint(equalTo: self.contentView.topAnchor),
++            self.surface.leadingAnchor.constraint(equalTo: self.contentView.leadingAnchor),
++            self.surface.trailingAnchor.constraint(equalTo: self.contentView.trailingAnchor),
++            self.surface.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor),
++            row.topAnchor.constraint(equalTo: self.surface.topAnchor, constant: 16),
++            row.leadingAnchor.constraint(equalTo: self.surface.leadingAnchor, constant: 16),
++            row.trailingAnchor.constraint(equalTo: self.surface.trailingAnchor, constant: -16),
++            row.bottomAnchor.constraint(equalTo: self.surface.bottomAnchor, constant: -16),
++            self.artwork.heightAnchor.constraint(equalTo: self.artwork.widthAnchor),
++            self.artwork.widthAnchor.constraint(lessThanOrEqualToConstant: 144),
++            width
++        ])
++    }
++
++    required init?(coder: NSCoder) { return nil }
++
++    override func prepareForReuse() {
++        super.prepareForReuse()
++        self.playing = nil
++        self.artwork.reset()
++        self.artwork.layer.removeAllAnimations()
++        self.artwork.transform = .identity
++    }
++
++    func configure(track: XGramMusicTrack, context: AccountContext, data: PresentationData, playing: Bool) {
++        let ru = data.strings.baseLanguageCode.hasPrefix("ru")
++        self.status.text = playing ? (ru ? "Сейчас играет" : "Now Playing") : (ru ? "На паузе" : "Paused")
++        self.title.text = track.metadata.title.isEmpty ? data.strings.MediaPlayer_UnknownTrack : track.metadata.title
++        self.artist.text = track.metadata.artist.isEmpty ? track.peer.compactDisplayTitle : track.metadata.artist
++        self.title.numberOfLines = self.traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
++        self.artist.numberOfLines = self.title.numberOfLines
++        self.accessibilityLabel = [self.title.text, self.artist.text, self.status.text].compactMap { $0 }.joined(separator: ", ")
++        self.accessibilityTraits = [.button, .selected]
++        self.fallback = data.theme.list.itemAccentColor
++        self.artwork.setTrack(track, context: context, theme: data.theme, large: true)
++        let previous = self.playing
++        self.playing = playing
++        let scale: CGFloat = playing || UIAccessibility.isReduceMotionEnabled ? 1 : 0.89
++        let changes = { self.artwork.transform = CGAffineTransform(scaleX: scale, y: scale) }
++        if previous != nil, previous != playing, !UIAccessibility.isReduceMotionEnabled {
++            UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 0.84, initialSpringVelocity: 0,
++                           options: [.allowUserInteraction, .beginFromCurrentState], animations: changes)
++        } else {
++            changes()
++        }
++    }
++}
++
++final class XGramMusicRowCell: UITableViewCell {
++    let artwork = XGramMusicArtwork()
++    private let title = UILabel()
++    private let subtitle = UILabel()
++    private let duration = UILabel()
++    private let heart = UIImageView(image: UIImage(systemName: "heart.fill"))
++    private let playing = UIImageView()
++    private let menuButton = UIButton(type: .system)
++
++    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
++        super.init(style: style, reuseIdentifier: reuseIdentifier)
++        self.artwork.layer.cornerRadius = 11
++        self.artwork.layer.cornerCurve = .continuous
++        self.artwork.clipsToBounds = true
++        self.playing.tintColor = .white
++        self.playing.backgroundColor = UIColor.black.withAlphaComponent(0.42)
++        self.playing.contentMode = .center
++        self.playing.layer.cornerRadius = 11
++        self.playing.layer.cornerCurve = .continuous
++        self.playing.clipsToBounds = true
++        self.playing.translatesAutoresizingMaskIntoConstraints = false
++        self.title.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 16, weight: .semibold))
++        self.subtitle.font = .preferredFont(forTextStyle: .subheadline)
++        self.title.adjustsFontForContentSizeCategory = true
++        self.subtitle.adjustsFontForContentSizeCategory = true
++        self.duration.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
++        self.duration.setContentCompressionResistancePriority(UILayoutPriority(999), for: .horizontal)
++        self.heart.contentMode = .scaleAspectFit
++        self.menuButton.showsMenuAsPrimaryAction = true
++        self.menuButton.setImage(UIImage(systemName: "ellipsis"), for: .normal)
++        self.title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++        self.subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
++        let labels = UIStackView(arrangedSubviews: [self.title, self.subtitle])
++        labels.axis = .vertical
++        labels.spacing = 2
++        let items = UIStackView(arrangedSubviews: [self.artwork, labels, self.heart, self.duration, self.menuButton])
++        items.alignment = .center
++        items.spacing = 7
++        items.setCustomSpacing(11, after: self.artwork)
++        items.setCustomSpacing(1, after: self.duration)
++        items.translatesAutoresizingMaskIntoConstraints = false
++        self.contentView.addSubview(items)
++        self.contentView.addSubview(self.playing)
++        self.separatorInset = UIEdgeInsets(top: 0, left: 71, bottom: 0, right: 0)
++        NSLayoutConstraint.activate([
++            items.leadingAnchor.constraint(equalTo: self.contentView.leadingAnchor, constant: 12),
++            items.trailingAnchor.constraint(equalTo: self.contentView.trailingAnchor, constant: -6),
++            items.topAnchor.constraint(equalTo: self.contentView.topAnchor, constant: 8),
++            items.bottomAnchor.constraint(equalTo: self.contentView.bottomAnchor, constant: -8),
++            self.artwork.widthAnchor.constraint(equalToConstant: 48),
++            self.artwork.heightAnchor.constraint(equalToConstant: 48),
++            self.playing.leadingAnchor.constraint(equalTo: self.artwork.leadingAnchor),
++            self.playing.trailingAnchor.constraint(equalTo: self.artwork.trailingAnchor),
++            self.playing.topAnchor.constraint(equalTo: self.artwork.topAnchor),
++            self.playing.bottomAnchor.constraint(equalTo: self.artwork.bottomAnchor),
++            self.heart.heightAnchor.constraint(equalToConstant: 14),
++            self.menuButton.heightAnchor.constraint(equalToConstant: 44)
++        ])
++        let menuWidth = self.menuButton.widthAnchor.constraint(equalToConstant: 44)
++        menuWidth.priority = UILayoutPriority(999)
++        menuWidth.isActive = true
++        let width = self.heart.widthAnchor.constraint(equalToConstant: 14)
++        width.priority = .defaultHigh
++        width.isActive = true
++    }
++
++    required init?(coder: NSCoder) { return nil }
++
++    override func prepareForReuse() {
++        super.prepareForReuse()
++        self.artwork.reset()
++        self.menuButton.menu = nil
++    }
++
++    func configure(track: XGramMusicTrack, context: AccountContext, data: PresentationData, active: Bool, isPlaying: Bool, favorite: Bool, menu: UIMenu, menuTitle: String) {
++        let colors = data.theme.list
++        self.backgroundConfiguration = .listGroupedCell()
++        self.backgroundConfiguration?.backgroundColor = colors.itemModalBlocksBackgroundColor
++        self.artwork.setTrack(track, context: context, theme: data.theme, large: false)
++        self.title.text = track.metadata.title.isEmpty ? data.strings.MediaPlayer_UnknownTrack : track.metadata.title
++        self.subtitle.text = [track.metadata.artist, track.peer.compactDisplayTitle].filter { !$0.isEmpty }.joined(separator: " · ")
++        let accessible = self.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
++        self.title.numberOfLines = accessible ? 0 : 1
++        self.subtitle.numberOfLines = accessible ? 0 : 1
++        self.title.textColor = active ? colors.itemAccentColor : colors.itemPrimaryTextColor
++        self.subtitle.textColor = colors.itemSecondaryTextColor
++        self.duration.text = track.duration > 0 && !accessible ? XGramMusicTransport.time(Double(track.duration)) : nil
++        self.duration.isHidden = self.isEditing || self.duration.text == nil
++        self.menuButton.isHidden = self.isEditing
++        self.duration.textColor = colors.itemSecondaryTextColor
++        self.playing.isHidden = !active
++        self.playing.image = active ? UIImage(systemName: isPlaying ? "waveform" : "pause.fill") : nil
++        self.heart.tintColor = colors.itemAccentColor
++        self.heart.isHidden = !favorite
++        self.menuButton.tintColor = colors.itemSecondaryTextColor
++        self.menuButton.menu = menu
++        self.menuButton.accessibilityLabel = menuTitle
++        self.accessibilityTraits = active ? [.button, .selected] : [.button]
++    }
++
++    override func setEditing(_ editing: Bool, animated: Bool) {
++        super.setEditing(editing, animated: animated)
++        self.menuButton.isHidden = editing
++        self.duration.isHidden = editing || self.duration.text == nil
++    }
++}
++
++/// Horizontal scrolling preserves the actual button hit areas at larger text sizes.
++final class XGramMusicActions: UIScrollView {
++    let play = UIButton(type: .system)
++    let random = UIButton(type: .system)
++    let favorites = UIButton(type: .system)
++    let collections = UIButton(type: .system)
++    let append = UIButton(type: .system)
++    let artist = UIButton(type: .system)
++
++    init(theme: PresentationTheme, ru: Bool) {
++        super.init(frame: .zero)
++        self.showsHorizontalScrollIndicator = false
++        self.scrollsToTop = false
++        self.alwaysBounceHorizontal = true
++        self.delaysContentTouches = false
++        let row = UIStackView()
++        row.spacing = 7
++        row.alignment = .center
++        row.translatesAutoresizingMaskIntoConstraints = false
++        self.addSubview(row)
++        func add(_ button: UIButton, _ symbol: String, _ text: String, prominent: Bool = false) {
++            var config = prominent ? UIButton.Configuration.filled() : .tinted()
++            config.title = text
++            config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
++            config.imagePadding = 6
++            config.cornerStyle = .capsule
++            config.baseBackgroundColor = theme.list.itemAccentColor
++            config.baseForegroundColor = prominent ? theme.list.itemCheckColors.foregroundColor : theme.list.itemAccentColor
++            config.buttonSize = .small
++            config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
++            button.configuration = config
++            button.titleLabel?.numberOfLines = 1
++            button.setContentCompressionResistancePriority(UILayoutPriority(999), for: .horizontal)
++            button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
++            row.addArrangedSubview(button)
++        }
++        add(self.play, "play.fill", ru ? "Слушать" : "Play All", prominent: true)
++        add(self.random, "shuffle", ru ? "Вперемешку" : "Shuffle")
++        add(self.favorites, "heart", ru ? "Любимые" : "Favorites")
++        add(self.collections, "music.note.list", ru ? "Плейлисты" : "Playlists")
++        add(self.append, "text.append", ru ? "В очередь" : "Queue All")
++        add(self.artist, "music.mic", ru ? "Исполнитель" : "Artist")
++        let height = self.heightAnchor.constraint(equalTo: row.heightAnchor, constant: 8)
++        height.priority = UILayoutPriority(999)
++        NSLayoutConstraint.activate([
++            row.leadingAnchor.constraint(equalTo: self.contentLayoutGuide.leadingAnchor, constant: 16),
++            row.trailingAnchor.constraint(equalTo: self.contentLayoutGuide.trailingAnchor, constant: -16),
++            row.topAnchor.constraint(equalTo: self.contentLayoutGuide.topAnchor, constant: 4),
++            row.bottomAnchor.constraint(equalTo: self.contentLayoutGuide.bottomAnchor, constant: -4),
++            height
++        ])
++    }
++
++    required init?(coder: NSCoder) { return nil }
++
++    override func touchesShouldCancel(in view: UIView) -> Bool {
++        // A horizontal swipe often starts on a chip, not in the gap between chips.
++        return view is UIControl || super.touchesShouldCancel(in: view)
++    }
++
++    func select(_ button: UIButton, active: Bool, theme: PresentationTheme) {
++        button.accessibilityTraits = active ? [.button, .selected] : [.button]
++        button.configuration?.baseForegroundColor = active ? theme.list.itemCheckColors.foregroundColor : theme.list.itemAccentColor
++        button.configuration?.baseBackgroundColor = theme.list.itemAccentColor
++        button.configuration?.background.backgroundColor = active ? theme.list.itemAccentColor : theme.list.itemAccentColor.withAlphaComponent(0.12)
 +    }
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramStreamerSession.swift b/submodules/TelegramUI/Sources/XGramStreamerSession.swift
