@@ -16867,10 +16867,10 @@ index 0000000000000000000000000000000000000000..fe03dfdc64f26c813ddca3df405c46df
 +        self.assertIn("self.indexedQueue = []", LIBRARY.split("func hide()", 1)[1].split("func cancelQuery()", 1)[0])
 diff --git a/build-system/xgram/test_xgram_thread_storage.py b/build-system/xgram/test_xgram_thread_storage.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..4e2105cc4612a6ca62fece64faeedc78a8a8c496
+index 0000000000000000000000000000000000000000..544a18202d486860266b965005e2eeed88b0952f
 --- /dev/null
 +++ b/build-system/xgram/test_xgram_thread_storage.py
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,29 @@
 +"""Wiring for Postbox tests in XGramThreadInfoTests.swift."""
 +from pathlib import Path
 +import unittest
@@ -16886,6 +16886,12 @@ index 0000000000000000000000000000000000000000..4e2105cc4612a6ca62fece64faeedc78
 +        self.assertEqual(coding.count("self.readNestedObject()"), 11)
 +        byte_array = coding.split("func decodeOptionalDataArrayForKey", 1)[1].split("func decodeObjectArrayForKey", 1)[0]
 +        self.assertIn("self.hasBytes", byte_array)
++
++    def test_untyped_object_reads_check_the_header_and_body(self):
++        coding = (ROOT / "submodules/Postbox/Sources/Coding.swift").read_text(encoding="utf-8")
++        match = coding.split("if !consumeKey {", 1)[1].split("actualValueType = readValueType", 1)[0]
++        self.assertIn("!fits(readValueType,", match)
++        self.assertIn("return false", match)
 +
 +    def test_incomplete_thread_rows_are_skipped_before_display(self):
 +        self.assertNotIn('decodeDataForKey("d")!', THREAD)
@@ -24360,7 +24366,7 @@ index c994f559392667ba68dcd317a4ea00ca09327bc0..9ecc941eef992199f27f255353290dee
                      
                      let isRemovedFromTotalUnreadCount = resolvedIsRemovedFromTotalUnreadCount(globalSettings: globalNotificationSettings, peer: peer, peerSettings: postbox.peerNotificationSettingsTable.getEffective(messageIndex.id.peerId))
 diff --git a/submodules/Postbox/Sources/Coding.swift b/submodules/Postbox/Sources/Coding.swift
-index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922cb1de25fa 100644
+index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..38144b748c146184054f8c972e26e678c5c87e55 100644
 --- a/submodules/Postbox/Sources/Coding.swift
 +++ b/submodules/Postbox/Sources/Coding.swift
 @@ -706,6 +706,7 @@ public final class PostboxEncoder {
@@ -24480,7 +24486,19 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                          actualValueType = valueType
                          return true
                      } else if readValueType == .Nil {
-@@ -1041,7 +1100,7 @@ public final class PostboxDecoder {
+@@ -1009,6 +1068,11 @@ public final class PostboxDecoder {
+                 } else {
+                     if !consumeKey {
+                         offset = keyOffset
++                    } else if !fits(readValueType, bytes: bytes, offset: offset, length: length) {
++                        // The untyped object reader consumes the hash and length
++                        // directly from this offset before copying the body.
++                        offset = 0
++                        return false
+                     }
+                     actualValueType = readValueType
+                     return true
+@@ -1041,7 +1105,7 @@ public final class PostboxDecoder {
              let keyLength: Int = keyData.count
              while (offset < maxOffset) {
                  let readKeyLength = bytes[offset]
@@ -24489,7 +24507,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                  offset += 1
                  offset += Int(readKeyLength)
                  
-@@ -1053,6 +1112,7 @@ public final class PostboxDecoder {
+@@ -1053,6 +1117,7 @@ public final class PostboxDecoder {
                  
                  if keyLength == Int(readKeyLength) && memcmp(bytes + (offset - Int(readKeyLength) - 1), keyBytes, keyLength) == 0 {
                      if readValueType == valueType {
@@ -24497,7 +24515,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                          return true
                      } else if readValueType == .Nil {
                          return false
-@@ -1086,6 +1146,7 @@ public final class PostboxDecoder {
+@@ -1086,6 +1151,7 @@ public final class PostboxDecoder {
          while (offset < maxOffset)
          {
              let readKeyLength = bytes[offset]
@@ -24505,7 +24523,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
              offset += 1
              offset += Int(readKeyLength)
              
-@@ -1100,6 +1161,7 @@ public final class PostboxDecoder {
+@@ -1100,6 +1166,7 @@ public final class PostboxDecoder {
                      return false
                  }
              } else {
@@ -24513,7 +24531,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                  return true
              }
          }
-@@ -1445,6 +1507,16 @@ public final class PostboxDecoder {
+@@ -1445,6 +1512,16 @@ public final class PostboxDecoder {
          return array
      }
      
@@ -24530,7 +24548,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
      public func decodeObjectArrayWithDecoderForKey<T>(_ key: String) -> [T] where T: PostboxCoding {
          if PostboxDecoder.positionOnKey(self.buffer.memory, offset: &self.offset, maxOffset: self.buffer.length, length: self.buffer.length, key: key, valueType: .ObjectArray) {
              var length: Int32 = 0
-@@ -1456,15 +1528,7 @@ public final class PostboxDecoder {
+@@ -1456,15 +1533,7 @@ public final class PostboxDecoder {
              
              var i: Int32 = 0
              while i < length {
@@ -24547,7 +24565,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                  
                  array.append(T(decoder: innerDecoder))
                  
-@@ -1488,15 +1552,7 @@ public final class PostboxDecoder {
+@@ -1488,15 +1557,7 @@ public final class PostboxDecoder {
              
              var i: Int32 = 0
              while i < length {
@@ -24564,7 +24582,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                  
                  array.append(T(decoder: innerDecoder))
                  
-@@ -1529,15 +1585,7 @@ public final class PostboxDecoder {
+@@ -1529,15 +1590,7 @@ public final class PostboxDecoder {
              
              var i: Int32 = 0
              while i < length {
@@ -24581,7 +24599,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                  
                  let value = try decoder(innerDecoder)
                  array.append(value)
-@@ -1681,10 +1729,12 @@ public final class PostboxDecoder {
+@@ -1681,10 +1734,12 @@ public final class PostboxDecoder {
              
              var i: Int32 = 0
              while i < length {
@@ -24598,7 +24616,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                  
                  i += 1
              }
-@@ -1707,15 +1757,7 @@ public final class PostboxDecoder {
+@@ -1707,15 +1762,7 @@ public final class PostboxDecoder {
              var failed = false
              var i: Int32 = 0
              while i < length {
@@ -24615,7 +24633,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                  
                  if !failed {
                      if let object = typeStore.decode(typeHash, decoder: innerDecoder) as? T {
-@@ -1750,15 +1792,7 @@ public final class PostboxDecoder {
+@@ -1750,15 +1797,7 @@ public final class PostboxDecoder {
              var failed = false
              var i: Int32 = 0
              while i < length {
@@ -24632,7 +24650,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                  
                  if !failed {
                      if let object = typeStore.decode(typeHash, decoder: innerDecoder) {
-@@ -1792,29 +1826,13 @@ public final class PostboxDecoder {
+@@ -1792,29 +1831,13 @@ public final class PostboxDecoder {
              var failed = false
              var i: Int32 = 0
              while i < length {
@@ -24665,7 +24683,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                  
                  if let key = key, let value = value {
                      dictionary[key] = value
-@@ -1846,32 +1864,16 @@ public final class PostboxDecoder {
+@@ -1846,32 +1869,16 @@ public final class PostboxDecoder {
              var failed = false
              var i: Int32 = 0
              while i < length {
@@ -24701,7 +24719,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                  
                  if let key = key, let value = value {
                      dictionary[key] = value
-@@ -1903,32 +1905,16 @@ public final class PostboxDecoder {
+@@ -1903,32 +1910,16 @@ public final class PostboxDecoder {
              var failed = false
              var i: Int32 = 0
              while i < length {
@@ -24737,7 +24755,7 @@ index 9615a3010679cf3a0350ddf9f22f40f0c69a3d21..d62bc754b9f34d4c5bd648eac383922c
                  
                  if let key = key, let value = value {
                      dictionary[key] = value
-@@ -2031,12 +2017,9 @@ public final class PostboxDecoder {
+@@ -2031,12 +2022,9 @@ public final class PostboxDecoder {
          if PostboxDecoder.positionOnKey(self.buffer.memory, offset: &self.offset, maxOffset: self.buffer.length, length: self.buffer.length, key: key, valueType: .Bytes) {
              var length: Int32 = 0
              memcpy(&length, self.buffer.memory + self.offset, 4)
@@ -24925,10 +24943,10 @@ index 63a79a17c7b0bc5fdf52a86d68fc8f77ee5c0e1e..335c90fce044a68eeeb4efa0515c85f3
      func contains(_ key: Key) -> Bool {
 diff --git a/submodules/Postbox/Tests/XGramThreadInfoTests.swift b/submodules/Postbox/Tests/XGramThreadInfoTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..735c728ad778a06f47855687c24b14acece629a9
+index 0000000000000000000000000000000000000000..98ea8d988fe72ae4bcfdced43d55987d078527e9
 --- /dev/null
 +++ b/submodules/Postbox/Tests/XGramThreadInfoTests.swift
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,82 @@
 +import Foundation
 +import XCTest
 +@testable import Postbox
@@ -24989,6 +25007,18 @@ index 0000000000000000000000000000000000000000..735c728ad778a06f47855687c24b14ac
 +        bytes.encodeDataArray([Data([10]), Data([20, 30])], forKey: "b")
 +        let short = PostboxDecoder(buffer: ReadBuffer(data: Data(bytes.makeData().dropLast())))
 +        XCTAssertNil(short.decodeOptionalDataArrayForKey("b"))
++    }
++
++    func testUntypedObjectReadRejectsTruncatedHeaderOrBody() {
++        let encoder = PostboxEncoder()
++        encoder.encodeObject(self.summary, forKey: "s")
++        let bytes = encoder.makeData()
++        let complete = PostboxDecoder(buffer: ReadBuffer(data: bytes))
++        XCTAssertNotNil(complete.decodeObjectDataForKey("s"))
++        for count in 0 ..< bytes.count {
++            let decoder = PostboxDecoder(buffer: ReadBuffer(data: Data(bytes.prefix(count))))
++            XCTAssertNil(decoder.decodeObjectDataForKey("s"))
++        }
 +    }
 +
 +    func testEmptyDataIsDifferentFromMissingData() {
