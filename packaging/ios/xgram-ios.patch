@@ -8822,10 +8822,10 @@ index 0000000000000000000000000000000000000000..8f5300c7c290aeccf1e556c0c77fee73
 +}
 diff --git a/build-system/xgram/MusicChecks.swift b/build-system/xgram/MusicChecks.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..1d5383cbc6b6c6131cba0577a22ce2c014589d4a
+index 0000000000000000000000000000000000000000..164afb4f5cdd5e0e1745b275529155dce06ba7da
 --- /dev/null
 +++ b/build-system/xgram/MusicChecks.swift
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,315 @@
 +import Foundation
 +#if canImport(Darwin)
 +import Darwin
@@ -9072,8 +9072,16 @@ index 0000000000000000000000000000000000000000..1d5383cbc6b6c6131cba0577a22ce2c0
 +        for offset in stride(from: 96, to: songs.count, by: 80) {
 +            index.append(Array(songs[offset ..< min(offset + 80, songs.count)]))
 +        }
-+        index.append(Array(songs.prefix(96))) // a repeated page must not duplicate rows
 +        timing.build = clock() - next + timing.first
++        let repeated = index.append(Array(songs.prefix(96)))
++        precondition(!repeated) // a repeated page must not duplicate rows
++        var scopedChecks = 0
++        let scoped = index.search(queue: [], text: "", source: 0, scope: songs[0].group) {
++            scopedChecks += 1
++            return false
++        }
++        precondition(scoped?.tracks.map(\.id) == songs.filter { $0.group == songs[0].group }.map(\.id))
++        precondition(scopedChecks == 2) // one 34-track group plus the completion check
 +        let all = queue + songs
 +        let queries = ["bladee", "bla", "BLA", "lad", "аПис", "  АйЛ  ", "", "ночной", "отсутствует", "испол", "зап", "за", ""]
 +        for (i, text) in queries.enumerated() {
@@ -10212,10 +10220,10 @@ index 0000000000000000000000000000000000000000..1b731b1206ebb15526a918a2d1b1698e
 +        self.assertIn("let removed = self.pages.ids.count != previousCount", PAGER)
 diff --git a/build-system/xgram/test_archive_regressions.py b/build-system/xgram/test_archive_regressions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e66208035889e904c77aa604e4e74837cefa4827
+index 0000000000000000000000000000000000000000..98d443c377140e0dedb7ead976b1dfd86cc49604
 --- /dev/null
 +++ b/build-system/xgram/test_archive_regressions.py
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,88 @@
 +"""Offline guards for archive visibility, partial failures and compact previews."""
 +from pathlib import Path
 +import unittest
@@ -10259,7 +10267,11 @@ index 0000000000000000000000000000000000000000..e66208035889e904c77aa604e4e74837
 +        self.assertNotIn("self.dismiss()", unavailable)
 +        self.assertLess(apply.index("guard let entries"), apply.index("self.initialScope = nil"))
 +        self.assertLess(apply.index("guard let entries"), apply.index("self.pages.retain("))
-+        self.assertIn("for entry in entries where", apply)
++        prepare = PAGER.split("private struct XGramArchivePagerSnapshot", 1)[1].split("final class XGramArchivePager", 1)[0]
++        self.assertIn("guard let entries = archive.entries else", prepare)
++        self.assertIn("wanted.contains(entry.id)", prepare)
++        self.assertIn("byId[entry.id] = entry", prepare)
++        self.assertNotIn("archive.matchingEntries(", apply)
 +        self.assertIn("self.retryButton.isHidden = true", apply)
 +
 +    def test_large_photo_keeps_the_existing_preview_and_compact_rows_try_it_first(self):
@@ -13222,10 +13234,10 @@ index 0000000000000000000000000000000000000000..0760cd2efe6070ac341a4b324e2ba898
 +        self.assertIn("focus == $0.rawValue", content)
 diff --git a/build-system/xgram/test_lab_a03.py b/build-system/xgram/test_lab_a03.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..4c918870d63103a63fd95ccc347ad5d78304728e
+index 0000000000000000000000000000000000000000..92ffeaf7f8f07658a966ce2e74b415360db9892d
 --- /dev/null
 +++ b/build-system/xgram/test_lab_a03.py
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,77 @@
 +from pathlib import Path
 +import unittest
 +import tempfile
@@ -13286,6 +13298,12 @@ index 0000000000000000000000000000000000000000..4c918870d63103a63fd95ccc347ad5d7
 +}
 +let valid = Data(repeating: 65, count: XGramTextPage.previewLimit)
 +precondition(page(valid, preview: true)!.preview.count == 2000)
++let combining = "a" + String(repeating: "\u{301}", count: 12000)
++let rich = page(Data(("ok" + combining + "tail").utf8), preview: true)!
++precondition(rich.preview == "ok" && rich.text.hasSuffix("tail"))
++let edge = String(repeating: "a", count: 100) + String(repeating: "👨‍👩‍👧‍👦", count: 1000)
++let bounded = page(Data(edge.utf8), preview: true)!.preview
++precondition(bounded.utf8.count <= XGramTextPage.previewByteLimit && edge.hasPrefix(bounded))
 +precondition(page(valid + Data([1]), preview: true)!.next < 32768)
 +precondition(page(valid.dropLast() + Data([0]), preview: true) == nil)
 +precondition(page(Data()) == nil)
@@ -16169,6 +16187,99 @@ index 0000000000000000000000000000000000000000..922251f43786c8be70fb20ae6b5eb049
 +        self.assertLess(callback.index("self.cycle.accepts(sequence)"), commit)
 +        self.assertLess(callback.index("self.pendingCoin = nil"), commit)
 +        self.assertLess(commit, callback.index("post(name: Self.didChange"))
+diff --git a/build-system/xgram/test_xgram_stability.py b/build-system/xgram/test_xgram_stability.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..fe03dfdc64f26c813ddca3df405c46df17d71d55
+--- /dev/null
++++ b/build-system/xgram/test_xgram_stability.py
+@@ -0,0 +1,87 @@
++"""Wiring checks for client failure paths that require UIKit at runtime."""
++from pathlib import Path
++import unittest
++
++ROOT = Path(__file__).resolve().parents[2]
++FILE = (ROOT / "submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/ChatMessageFileBubbleContentNode.swift").read_text(encoding="utf-8")
++FONT = (ROOT / "submodules/Display/Source/Font.swift").read_text(encoding="utf-8")
++TEXT = (ROOT / "submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextPage.swift").read_text(encoding="utf-8")
++HUB = (ROOT / "submodules/ChatListUI/Sources/XGramAccountHub.swift").read_text(encoding="utf-8")
++PLAYER = (ROOT / "submodules/TelegramUI/Sources/XGramMusicController.swift").read_text(encoding="utf-8")
++INDEX = (ROOT / "submodules/TelegramUI/Sources/XGramMusicModel.swift").read_text(encoding="utf-8")
++LIBRARY = (ROOT / "submodules/TelegramUI/Sources/XGramMusicLibrary.swift").read_text(encoding="utf-8")
++ARCHIVE = (ROOT / "submodules/SettingsUI/Sources/XGramMessageArchiveController.swift").read_text(encoding="utf-8")
++PAGER = (ROOT / "submodules/SettingsUI/Sources/XGramArchivePager.swift").read_text(encoding="utf-8")
++
++
++class ClientStability(unittest.TestCase):
++    def test_removed_attachment_releases_preview_and_disables_old_cell(self):
++        self.assertNotIn("selectedFile!", FILE)
++        self.assertIn("guard let xgramFile = selectedFile", FILE)
++        self.assertIn("self.interactiveFileNode.isHidden = true", FILE)
++        self.assertIn("strongSelf.interactiveFileNode.isHidden = false", FILE)
++        self.assertIn("self.xgramTrack(item, file: nil, key: nil)", FILE)
++
++    def test_font_lookup_is_scoped_to_the_requested_family(self):
++        method = FONT.split("private static func xgramMonospaceFont(", 1)[1].split("public static func", 1)[0]
++        self.assertIn("xgramMonospaceFaces(for: family)", method)
++        self.assertNotIn("Dictionary(uniqueKeysWithValues: UIFont.familyNames", FONT)
++        self.assertNotIn("UIFont.familyNames", method)
++
++    def test_preview_has_a_byte_budget_in_addition_to_character_count(self):
++        preview = TEXT.split("var preview: String", 1)[1].split("static func read(", 1)[0]
++        self.assertIn("utf8", preview)
++        self.assertIn("previewByteLimit", preview)
++        self.assertIn("lines <= 15", preview)
++
++    def test_hub_deduplicates_before_opening_account_streams(self):
++        source = HUB.split("private func activeHubAccounts(", 1)[1].split("private struct XGramAccountHubPage", 1)[0]
++        self.assertIn("seen.insert", source)
++        self.assertNotIn("Dictionary(uniqueKeysWithValues:", HUB)
++
++    def test_hub_reuses_order_only_while_all_sort_keys_match(self):
++        merge = HUB.split("let previousRows = self.rows", 1)[1].split("private func applyMergedPages", 1)[0]
++        for key in ("old.index.pinningIndex", "old.index.messageIndex.timestamp", "old.accountPosition",
++                    "merged.count == previousOrder.count", "orderUnchanged", "isMultiple(of: 128)"):
++            self.assertIn(key, merge)
++        self.assertIn("var snapshot = dataSource.snapshot()", HUB)
++        self.assertIn("snapshot.reconfigureItems", HUB)
++
++    def test_pager_indexes_in_background_and_cancels_obsolete_reads(self):
++        body = PAGER.split("@objc private func observeArchive()", 1)[1]
++        self.assertIn("self.pendingSnapshot = nil", body.split("let ids = self.pages.ids", 1)[0])
++        self.assertIn("Int(exactly:", body.split("private func finishSwipe()", 1)[1])
++        self.assertIn("queue.async", body)
++        self.assertIn("cancelled.swap(true)", body)
++        self.assertIn("!cancelled.with", body)
++        apply = body.split("private func apply(presentation:", 1)[1]
++        self.assertNotIn("archive.matchingEntries(", apply)
++        self.assertNotIn("for entry in entries", apply)
++        self.assertIn("self.pages.ids.indices.contains(indexPath.item)", PAGER)
++
++    def test_archive_totals_cannot_overflow_on_invalid_metadata(self):
++        self.assertNotIn("matches.reduce(0)", ARCHIVE)
++        self.assertIn("addingReportingOverflow", ARCHIVE)
++        self.assertIn("Int64.max", ARCHIVE)
++
++    def test_queue_callbacks_reject_stale_rows(self):
++        self.assertIn("self.sections.indices.contains(section)", PLAYER)
++        self.assertIn("func queuedTrack(at", PLAYER)
++        move = PLAYER.split("moveRowAt sourceIndexPath:", 1)[1]
++        self.assertLess(move.index("self.queuedTrack(at: sourceIndexPath)"), move.index("self.session.move("))
++        self.assertIn("self.queuedTrack(at: destinationIndexPath)", move)
++        self.assertIn("self.queueRevision == self.session.queueRevision", PLAYER)
++
++    def test_player_checks_visible_rows_against_table_and_model(self):
++        self.assertIn("private func isRenderedRow(", PLAYER)
++        self.assertIn("self.table.numberOfRows(inSection:", PLAYER)
++        self.assertIn("self.isRenderedRow", PLAYER.split("private func updatePlayback", 1)[1].split("@objc private func close()", 1)[0])
++        timer = PLAYER.split("private func updateLyricsTimer()", 1)[1].split("private func queuedTrack", 1)[0]
++        self.assertIn("self.renderedTab == .lyrics", timer)
++        self.assertIn("self.isRenderedRow", timer)
++
++    def test_filtered_music_search_visits_only_the_open_playlist(self):
++        self.assertIn("positions[scope]", INDEX)
++        self.assertIn("let added = index.append(tracks)", LIBRARY)
++        self.assertIn("self.indexedQueueRevision != self.session.queueRevision", LIBRARY)
++        self.assertIn("self.indexedQueue = []", LIBRARY.split("func hide()", 1)[1].split("func cancelQuery()", 1)[0])
 diff --git a/build-system/xgram/verify_ipa.py b/build-system/xgram/verify_ipa.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..cd5c0395501103a0d0bf4e94f52877afac6a20eb
@@ -17742,10 +17853,10 @@ index 5c7f1190b2dabfd3981a25c262510f1645f46448..44ed0da34b8e147cb72acd669f5a95f6
      public let theme: PresentationTheme
 diff --git a/submodules/ChatListUI/Sources/XGramAccountHub.swift b/submodules/ChatListUI/Sources/XGramAccountHub.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..a7184d20907e42a0d07eb9da93def77591ece881
+index 0000000000000000000000000000000000000000..30a90539902d691321d2e927bc73c62e8e615012
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/XGramAccountHub.swift
-@@ -0,0 +1,1703 @@
+@@ -0,0 +1,1728 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -17819,7 +17930,13 @@ index 0000000000000000000000000000000000000000..a7184d20907e42a0d07eb9da93def775
 +// A replacement with the same record id is a different session.
 +private func activeHubAccounts(_ shared: SharedAccountContext) -> Signal<[(AccountRecordId, AccountContext, Int32)], NoError> {
 +    return shared.activeAccountContexts
-+    |> map { state in state.accounts.sorted { $0.2 < $1.2 } }
++    |> map { state -> [(AccountRecordId, AccountContext, Int32)] in
++        // A login in transition must still contribute only one badge and one
++        // pair of chat streams. Treat the last context as the replacement.
++        var seen = Set<AccountRecordId>()
++        let unique = state.accounts.reversed().filter { seen.insert($0.0).inserted }
++        return unique.reversed().sorted { $0.2 < $1.2 }
++    }
 +    |> distinctUntilChanged(isEqual: { lhs, rhs in
 +        lhs.elementsEqual(rhs, by: { $0.0 == $1.0 && $0.1 === $1.1 && $0.2 == $1.2 })
 +    })
@@ -17863,7 +17980,8 @@ index 0000000000000000000000000000000000000000..a7184d20907e42a0d07eb9da93def775
 +    private let usernames: [String]
 +
 +    init(_ raw: String) {
-+        let terms = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
++        var seen = Set<String>()
++        let terms = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && seen.insert($0).inserted }
 +        self.terms = terms
 +        self.ids = Set(terms.flatMap { XGramNumericSearch.ids($0) })
 +        self.usernames = terms.map { $0.hasPrefix("@") ? String($0.dropFirst()) : $0 }.filter { !$0.isEmpty }
@@ -18453,7 +18571,7 @@ index 0000000000000000000000000000000000000000..a7184d20907e42a0d07eb9da93def775
 +    private func updateAccounts(_ active: [(AccountRecordId, AccountContext, Int32)]) {
 +        self.cancelPageMerge()
 +        self.pendingPages = nil
-+        let next = Dictionary(uniqueKeysWithValues: active.map { ($0.0, $0.1) })
++        let next = Dictionary(active.map { ($0.0, $0.1) }, uniquingKeysWith: { _, latest in latest })
 +        let retired = Set(self.accounts.compactMap { id, owner -> AccountRecordId? in next[id] !== owner ? id : nil })
 +        if !retired.isEmpty {
 +            self.cancelRangeSelection()
@@ -18482,7 +18600,7 @@ index 0000000000000000000000000000000000000000..a7184d20907e42a0d07eb9da93def775
 +            self.rows = self.rows.filter { !retired.contains($0.key.accountId) }
 +            self.orderedKeys.removeAll(where: { retired.contains($0.accountId) })
 +            // Keep badges in sync with the menu while the next full page is pending.
-+            let positions = Dictionary(uniqueKeysWithValues: self.accountOptions.enumerated().map { ($0.element.id, $0.offset) })
++            let positions = Dictionary(self.accountOptions.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
 +            for key in self.orderedKeys {
 +                if let position = positions[key.accountId] {
 +                    self.rows[key]?.accountPosition = position
@@ -18512,15 +18630,19 @@ index 0000000000000000000000000000000000000000..a7184d20907e42a0d07eb9da93def775
 +        let merge = Atomic<Bool>(value: false)
 +        self.pageMerge = merge
 +        let previousRows = self.rows
++        let previousOrder = self.orderedKeys
 +        // At most one merge and one latest pending snapshot. Only immutable
 +        // engine data crosses queues. UI, selection and account state stay on main.
 +        self.mergeQueue.async { [weak self] in
 +            var merged: [XGramAccountHubChatKey: XGramAccountHubRow] = [:]
++            merged.reserveCapacity(previousRows.count)
++            var orderUnchanged = previousOrder.count == previousRows.count
 +            var changedKeys = Set<XGramAccountHubChatKey>()
 +            for (position, page) in pages.enumerated() {
 +                guard !merge.with({ $0 }) else { return }
 +                for (list, archived) in [(page.root, false), (page.archive, true)] {
-+                    for item in list.items {
++                    for (offset, item) in list.items.enumerated() {
++                        if offset.isMultiple(of: 128), merge.with({ $0 }) { return }
 +                        guard case let .chatList(peerId) = item.id, case let .chatList(index) = item.index,
 +                              item.renderedPeer.peer != nil else {
 +                            continue
@@ -18528,9 +18650,14 @@ index 0000000000000000000000000000000000000000..a7184d20907e42a0d07eb9da93def775
 +                        let key = XGramAccountHubChatKey(accountId: page.accountId, peerId: peerId)
 +                        if merged[key] == nil {
 +                            merged[key] = XGramAccountHubRow(key: key, accountPosition: position, accountPeer: page.accountPeer, item: item, index: index, archived: archived)
-+                            if let old = previousRows[key], old.accountPosition == position, old.archived == archived,
-+                               old.accountPeer == page.accountPeer, old.item === item || old.item == item {
-+                                continue
++                            if let old = previousRows[key], old.accountPosition == position,
++                               (old.index.pinningIndex != nil) == (index.pinningIndex != nil),
++                               old.index.messageIndex.timestamp == index.messageIndex.timestamp {
++                                if old.archived == archived, old.accountPeer == page.accountPeer, old.item === item || old.item == item {
++                                    continue
++                                }
++                            } else {
++                                orderUnchanged = false
 +                            }
 +                            changedKeys.insert(key)
 +                        }
@@ -18539,7 +18666,8 @@ index 0000000000000000000000000000000000000000..a7184d20907e42a0d07eb9da93def775
 +            }
 +
 +            guard !merge.with({ $0 }) else { return }
-+            let orderedKeys = merged.values.sorted { lhs, rhs in
++            // Presence, reactions and unread counters do not alter chat order.
++            let orderedKeys = orderUnchanged && merged.count == previousOrder.count ? previousOrder : merged.values.sorted { lhs, rhs in
 +                let lhsPinned = lhs.index.pinningIndex != nil
 +                let rhsPinned = rhs.index.pinningIndex != nil
 +                if lhsPinned != rhsPinned {
@@ -18639,17 +18767,25 @@ index 0000000000000000000000000000000000000000..a7184d20907e42a0d07eb9da93def775
 +            return
 +        }
 +        self.visibleKeys = keys
-+        let former = Set(dataSource.snapshot().itemIdentifiers)
-+        var snapshot = NSDiffableDataSourceSnapshot<Int, XGramAccountHubChatKey>()
-+        snapshot.appendSections([0])
-+        snapshot.appendItems(keys)
-+        snapshot.reconfigureItems(keys.filter { key in
-+            guard former.contains(key) else { return false }
-+            guard sameOrder, let changedKeys, let row = self.rows[key] else { return true }
-+            // An adjacent pinned row affects the separator even if our chat is unchanged.
-+            if row.index.pinningIndex != nil { return true }
-+            return changedKeys.contains(key)
-+        })
++        var snapshot = dataSource.snapshot()
++        if sameOrder, let changedKeys, snapshot.numberOfSections == 1, snapshot.itemIdentifiers == keys {
++            // The row immediately before a changed pin also owns its separator.
++            var affected = Set<XGramAccountHubChatKey>()
++            for key in changedKeys {
++                guard let index = snapshot.indexOfItem(key) else { continue }
++                affected.insert(key)
++                if index > 0, self.rows[keys[index - 1]]?.index.pinningIndex != nil {
++                    affected.insert(keys[index - 1])
++                }
++            }
++            snapshot.reconfigureItems(Array(affected))
++        } else {
++            let former = Set(snapshot.itemIdentifiers)
++            snapshot = NSDiffableDataSourceSnapshot<Int, XGramAccountHubChatKey>()
++            snapshot.appendSections([0])
++            snapshot.appendItems(keys)
++            snapshot.reconfigureItems(keys.filter { former.contains($0) })
++        }
 +
 +        self.snapshotVersion += 1
 +        let version = self.snapshotVersion
@@ -20642,10 +20778,10 @@ index 0000000000000000000000000000000000000000..041a2d28c555d690777d68b83b101197
 +}
 diff --git a/submodules/ChatListUI/Tests/XGramAccountHubTests.swift b/submodules/ChatListUI/Tests/XGramAccountHubTests.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b42ea1311d6c753289fb2c5f1892a0ae5508c133
+index 0000000000000000000000000000000000000000..e8f1fcf2bad152043027f8ceb9db40295e7c84a0
 --- /dev/null
 +++ b/submodules/ChatListUI/Tests/XGramAccountHubTests.swift
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,54 @@
 +import TelegramCore
 +import XCTest
 +@testable import ChatListUI
@@ -20659,6 +20795,7 @@ index 0000000000000000000000000000000000000000..b42ea1311d6c753289fb2c5f1892a0ae
 +    }
 +
 +    func testCombinedSearchSeparatesNamesHandlesIdsAndPreviews() {
++        XCTAssertEqual(XGramHubSearch(" North, North, ,South,North ").terms, ["North", "South"])
 +        let query = XGramHubSearch(" Команда, @TeSt, id: 987,  , Обсуждение ")
 +        XCTAssertTrue(query.matches(title: "Наша команда", username: nil))
 +        XCTAssertTrue(query.matches(title: "", username: "test_user"))
@@ -21892,30 +22029,32 @@ index 4f26ac620c842704e97fb128b57a9ed734e17c47..3d73e5569efdb22315198a53cef15c62
                                  // The unread badge: a number on screen, "7 unread messages" for VoiceOver.
                                  let unreadString = item.presentationData.strings.VoiceOver_Chat_UnreadMessages(badge.count)
 diff --git a/submodules/Display/Source/Font.swift b/submodules/Display/Source/Font.swift
-index e53d8ae64da88e4b48b7c430496cd3d74d279ee0..86a404f5a6ef3bafb33c693d757c3408f9928c87 100644
+index e53d8ae64da88e4b48b7c430496cd3d74d279ee0..b252f7a51fb8f3b8efb1629baf407275e5c16618 100644
 --- a/submodules/Display/Source/Font.swift
 +++ b/submodules/Display/Source/Font.swift
-@@ -158,8 +158,85 @@ public struct Font {
+@@ -158,8 +158,87 @@ public struct Font {
      }
  
      private static let cache = Cache()
 +
 +    private static let xgramMonospaceFamilyKey = "XGram.monospaceFontFamily"
 +
-+    private static let xgramMonospaceFaces: [String: [UIFont]] = Dictionary(uniqueKeysWithValues: UIFont.familyNames.compactMap { family -> (String, [UIFont])? in
-+        let faces = UIFont.fontNames(forFamilyName: family).sorted().compactMap { name -> UIFont? in
++    // Chat layout needs only one family. The final sized face is cached below.
++    private static func xgramMonospaceFaces(for family: String) -> [UIFont] {
++        return UIFont.fontNames(forFamilyName: family).sorted().compactMap { name -> UIFont? in
 +            guard let font = UIFont(name: name, size: 16.0), font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) else {
 +                return nil
 +            }
 +            return font
 +        }
-+        return faces.isEmpty ? nil : (family, faces)
-+    })
++    }
 +
 +    /// Families with a monospace face available on this device.
-+    public static var xgramAvailableMonospaceFamilies: [String] {
-+        return self.xgramMonospaceFaces.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-+    }
++    public static let xgramAvailableMonospaceFamilies: [String] = Set(UIFont.familyNames).filter { family in
++        UIFont.fontNames(forFamilyName: family).contains { name in
++            UIFont(name: name, size: 16.0)?.fontDescriptor.symbolicTraits.contains(.traitMonoSpace) == true
++        }
++    }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 +
 +    /// The chosen font family, or nil to let each standard monospace style use its original face.
 +    public static var xgramMonospaceFamily: String? {
@@ -21956,7 +22095,7 @@ index e53d8ae64da88e4b48b7c430496cd3d74d279ee0..86a404f5a6ef3bafb33c693d757c3408
 +        }
 +
 +        let font: UIFont
-+        if let family, let best = self.xgramMonospaceFaces[family]?.min(by: { score($0) < score($1) }) {
++        if let family, let best = self.xgramMonospaceFaces(for: family).min(by: { score($0) < score($1) }) {
 +            font = best.withSize(size)
 +        } else if let menlo = UIFont(name: fallbackName, size: size) {
 +            font = menlo
@@ -21981,7 +22120,7 @@ index e53d8ae64da88e4b48b7c430496cd3d74d279ee0..86a404f5a6ef3bafb33c693d757c3408
          let key = "\(size)_\(design.key)_\(weight.key)_\(width.key)_\(traits.rawValue)"
          
          if let cachedFont = self.cache.get(key) {
-@@ -333,19 +410,19 @@ public struct Font {
+@@ -333,19 +412,19 @@ public struct Font {
      }
      
      public static func monospace(_ size: CGFloat) -> UIFont {
@@ -24992,10 +25131,10 @@ index 0000000000000000000000000000000000000000..aff7151f7451ef3d3d2d150d32b7886d
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramArchivePager.swift b/submodules/SettingsUI/Sources/XGramArchivePager.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..7de0ce91dd0a5f58a37b6b4efc34080e45801d03
+index 0000000000000000000000000000000000000000..eb7a35d8966c94bc02c503318e34cd916f5c8a91
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramArchivePager.swift
-@@ -0,0 +1,470 @@
+@@ -0,0 +1,521 @@
 +import AccountContext
 +import AlertUI
 +import AsyncDisplayKit
@@ -25131,7 +25270,7 @@ index 0000000000000000000000000000000000000000..7de0ce91dd0a5f58a37b6b4efc34080e
 +                ])
 +                card.addArrangedSubview(host)
 +            }
-+            let status = file.byteCount == 0 ? (ru ? "Файл недоступен" : "File unavailable") :
++            let status = file.byteCount <= 0 ? (ru ? "Файл недоступен" : "File unavailable") :
 +                (file.isThumbnail == true ? (ru ? "Только миниатюра" : "Preview only") : ByteCountFormatter.string(fromByteCount: Int64(file.byteCount), countStyle: .file))
 +            label([file.fileName, status].filter { !$0.isEmpty }.joined(separator: " · "), caption, colors.itemSecondaryTextColor)
 +        }
@@ -25173,6 +25312,38 @@ index 0000000000000000000000000000000000000000..7de0ce91dd0a5f58a37b6b4efc34080e
 +    }
 +}
 +
++private struct XGramArchivePagerSnapshot {
++    let entries: [UUID: XGramArchivedMessage]?
++    let scope: XGramArchivePages?
++    let hasUnreadableEntries: Bool
++    let availableAfterLoss: Set<UUID>?
++
++    static func prepare(archive: XGramMessageArchiveView, initial: XGramArchivedMessage?, ids: [UUID], cancelled: () -> Bool) -> Self? {
++        guard let entries = archive.entries else {
++            return Self(entries: nil, scope: nil, hasUnreadableEntries: true, availableAfterLoss: nil)
++        }
++        var scope: XGramArchivePages?
++        if let message = initial, let source = message.source {
++            let matches = archive.matchingEntries(peerId: source.index.id.peerId, threadId: source.threadId, kind: message.kind, query: "", isCancelled: cancelled)
++            guard !cancelled() else { return nil }
++            scope = XGramArchivePages(ids: matches.map(\.id), selected: message.id)
++        }
++        let wanted = Set(scope?.ids ?? ids)
++        var byId: [UUID: XGramArchivedMessage] = [:]
++        byId.reserveCapacity(min(wanted.count, entries.count))
++        for (index, entry) in entries.reversed().enumerated() {
++            if index.isMultiple(of: 64), cancelled() { return nil }
++            if wanted.contains(entry.id), byId[entry.id] == nil {
++                byId[entry.id] = entry
++                if byId.count == wanted.count { break }
++            }
++        }
++        guard !cancelled() else { return nil }
++        let available: Set<UUID>? = byId.count == wanted.count ? nil : Set(byId.keys)
++        return Self(entries: byId, scope: scope, hasUnreadableEntries: archive.hasUnreadableEntries, availableAfterLoss: available)
++    }
++}
++
 +final class XGramArchivePager: ViewController, UICollectionViewDataSource, UICollectionViewDelegate {
 +    private let context: AccountContext
 +    private var presentation: PresentationData
@@ -25184,7 +25355,8 @@ index 0000000000000000000000000000000000000000..7de0ce91dd0a5f58a37b6b4efc34080e
 +    private let lookup = MetaDisposable()
 +    private let retryButton = UIButton(type: .system)
 +    private var initialScope: XGramArchivedMessage?
-+    private var pendingSnapshot: (presentation: PresentationData, archive: XGramMessageArchiveView)?
++    private let indexQueue = Queue(name: "XGram.ArchivePager", qos: .userInitiated)
++    private var pendingSnapshot: (presentation: PresentationData, archive: XGramArchivePagerSnapshot)?
 +    private var didApplyData = false
 +
 +    init(context: AccountContext, message: XGramArchivedMessage, visibleIds: [UUID]?) {
@@ -25246,8 +25418,31 @@ index 0000000000000000000000000000000000000000..7de0ce91dd0a5f58a37b6b4efc34080e
 +    }
 +
 +    @objc private func observeArchive() {
-+        self.updates.set((combineLatest(self.context.sharedContext.presentationData, self.context.account.xgramMessageArchive)
-+        |> deliverOnMainQueue).start(next: { [weak self] presentation, archive in
++        let queue = self.indexQueue
++        let updates = combineLatest(self.context.sharedContext.presentationData, self.context.account.xgramMessageArchive)
++        |> deliverOnMainQueue
++        |> mapToSignal { [weak self] presentation, archive -> Signal<(PresentationData, XGramArchivePagerSnapshot), NoError> in
++            guard let self else { return .complete() }
++            // A swipe may end before the replacement is ready. Don't let
++            // the older result remove ids while the new index is being built.
++            self.pendingSnapshot = nil
++            let ids = self.pages.ids
++            let initial = self.initialScope
++            return Signal { subscriber in
++                let cancelled = Atomic<Bool>(value: false)
++                queue.async {
++                    guard !cancelled.with({ $0 }),
++                          let snapshot = XGramArchivePagerSnapshot.prepare(archive: archive, initial: initial, ids: ids, cancelled: { cancelled.with { $0 } }) else { return }
++                    Queue.mainQueue().async {
++                        guard !cancelled.with({ $0 }) else { return }
++                        subscriber.putNext((presentation, snapshot))
++                        subscriber.putCompletion()
++                    }
++                }
++                return ActionDisposable { _ = cancelled.swap(true) }
++            }
++        }
++        self.updates.set(updates.start(next: { [weak self] presentation, archive in
 +            guard let self else { return }
 +            if self.pages.isSwiping {
 +                // A just-finished download can update the page during a swipe.
@@ -25259,7 +25454,7 @@ index 0000000000000000000000000000000000000000..7de0ce91dd0a5f58a37b6b4efc34080e
 +        }))
 +    }
 +
-+    private func apply(presentation: PresentationData, archive: XGramMessageArchiveView) {
++    private func apply(presentation: PresentationData, archive: XGramArchivePagerSnapshot) {
 +        // nil means the archive could not be read, e.g. while protected data
 +        // is locked. Only a successful empty snapshot can remove the last page.
 +        guard let entries = archive.entries else {
@@ -25279,24 +25474,18 @@ index 0000000000000000000000000000000000000000..7de0ce91dd0a5f58a37b6b4efc34080e
 +        }
 +        self.retryButton.isHidden = true
 +        self.collection.isHidden = false
-+        if let message = self.initialScope, let source = message.source {
-+            let scope = archive.matchingEntries(peerId: source.index.id.peerId, threadId: source.threadId, kind: message.kind, query: "")
-+            self.pages = XGramArchivePages(ids: scope.map(\.id), selected: message.id)
-+            if !archive.hasUnreadableEntries || scope.contains(where: { $0.id == message.id }) {
++        let byId = entries
++        let previousCount = self.pages.ids.count
++        if let message = self.initialScope, let scope = archive.scope {
++            self.pages = scope
++            if !archive.hasUnreadableEntries || byId[message.id] != nil {
 +                self.initialScope = nil
 +            }
 +        } else {
 +            self.initialScope = nil
 +        }
-+        let ids = Set(self.pages.ids)
-+        var byId: [UUID: XGramArchivedMessage] = [:]
-+        byId.reserveCapacity(ids.count)
-+        for entry in entries where ids.contains(entry.id) {
-+            byId[entry.id] = entry
-+        }
-+        let previousCount = self.pages.ids.count
-+        if byId.count != ids.count {
-+            self.pages.retain(available: Set(byId.keys), partial: archive.hasUnreadableEntries)
++        if let available = archive.availableAfterLoss {
++            self.pages.retain(available: available, partial: archive.hasUnreadableEntries)
 +        }
 +        let removed = self.pages.ids.count != previousCount
 +        guard let current = self.pages.current else {
@@ -25370,7 +25559,8 @@ index 0000000000000000000000000000000000000000..7de0ce91dd0a5f58a37b6b4efc34080e
 +    }
 +
 +    func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "entry", for: indexPath) as! XGramArchivePageCell
++        let reusable = collectionView.dequeueReusableCell(withReuseIdentifier: "entry", for: indexPath)
++        guard let cell = reusable as? XGramArchivePageCell, self.pages.ids.indices.contains(indexPath.item) else { return reusable }
 +        let id = self.pages.ids[indexPath.item]
 +        if let message = self.messages[id] {
 +            cell.configure(context: self.context, message: message, presentation: self.presentation, show: { [weak self] in
@@ -25402,8 +25592,8 @@ index 0000000000000000000000000000000000000000..7de0ce91dd0a5f58a37b6b4efc34080e
 +    private func finishSwipe() {
 +        guard self.pages.isSwiping else { return }
 +        let width = self.collection.bounds.width
-+        let index = width > 0 ? Int((self.collection.contentOffset.x / width).rounded()) : self.pages.index
-+        self.pages.finishSwipe(index: index)
++        let index = width > 0 ? Int(exactly: (self.collection.contentOffset.x / width).rounded()) : nil
++        self.pages.finishSwipe(index: index ?? self.pages.index)
 +        if let snapshot = self.pendingSnapshot {
 +            self.pendingSnapshot = nil
 +            self.apply(presentation: snapshot.presentation, archive: snapshot.archive)
@@ -26461,10 +26651,10 @@ index 0000000000000000000000000000000000000000..e862f960314ac3f55d990a1bf9596f84
 +}
 diff --git a/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..d82e5445926105bbdfd08de3cb3fb90a15c04361
+index 0000000000000000000000000000000000000000..bb24b534b31869084d957937399e4d1a27ae1940
 --- /dev/null
 +++ b/submodules/SettingsUI/Sources/XGramMessageArchiveController.swift
-@@ -0,0 +1,486 @@
+@@ -0,0 +1,494 @@
 +import AccountContext
 +import AlertComponent
 +import AlertUI
@@ -26753,9 +26943,17 @@ index 0000000000000000000000000000000000000000..d82e5445926105bbdfd08de3cb3fb90a
 +        }
 +        let matches = archive.matchingEntries(peerId: peerId, threadId: threadId, kind: kind, query: search, chatKind: filter, isCancelled: isCancelled)
 +        guard !isCancelled() else { return nil }
-+        let visibleIds = matches.map(\.id)
-+        let totalBytes = matches.reduce(0) { $0 + ($1.attachment?.byteCount ?? 0) }
-+        let size = ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file)
++        var visibleIds: [UUID] = []
++        visibleIds.reserveCapacity(matches.count)
++        var totalBytes: Int64 = 0
++        for (offset, message) in matches.enumerated() {
++            if offset.isMultiple(of: 64), isCancelled() { return nil }
++            visibleIds.append(message.id)
++            let bytes = max(0, message.attachment?.byteCount ?? 0)
++            let (total, overflow) = totalBytes.addingReportingOverflow(Int64(bytes))
++            totalBytes = overflow ? Int64.max : total
++        }
++        let size = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
 +        var entries = [
 +            XGramArchiveBrowserEntry(section: 0, position: -1, stableId: "archiveHeader", title: title),
 +            XGramArchiveBrowserEntry(section: 0, position: 0, stableId: "query", title: ru ? "Текст, чат, автор или файл" : "Text, chat, author or file", subtitle: search)
@@ -37590,7 +37788,7 @@ index 19a1eff7d38b710bcd84e04eb42eaf52f255f90c..28fe27a3f6f96f0f3d4a5a18cdc8545f
                      dateReactionsAndPeers = ([], [])
                  }
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/ChatMessageFileBubbleContentNode.swift b/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/ChatMessageFileBubbleContentNode.swift
-index 3348a0f30c666f14f919b4a935902b01c0220aa4..f8bf27ed910a7d80b4db70855a56aa1e1b121ced 100644
+index 3348a0f30c666f14f919b4a935902b01c0220aa4..1c24fe2fdc25977c63c50c451b0a24e5022ed498 100644
 --- a/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/ChatMessageFileBubbleContentNode.swift
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/ChatMessageFileBubbleContentNode.swift
 @@ -15,7 +15,153 @@ import ChatControllerInteraction
@@ -37616,7 +37814,7 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..f8bf27ed910a7d80b4db70855a56aa1e
 +        return "\(item.context.account.id):\(item.message.id):\(file.resource.id)"
 +    }
 +
-+    private func xgramTrack(_ item: ChatMessageBubbleContentItem, file: TelegramMediaFile, key: String?) {
++    private func xgramTrack(_ item: ChatMessageBubbleContentItem, file: TelegramMediaFile?, key: String?) {
 +        guard key != self.xgramPreviewKey else { return }
 +        self.xgramPreviewKey = key
 +        self.xgramPreview = nil
@@ -37624,7 +37822,7 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..f8bf27ed910a7d80b4db70855a56aa1e
 +        self.xgramCardVersion = nil
 +        self.xgramRequest.set(nil)
 +        self.xgramAction.set(nil)
-+        guard let key else { return }
++        guard let key, let file else { return }
 +        self.xgramRequest.set((item.context.engine.resources.data(id: EngineMediaResource.Id(file.resource.id))
 +        |> filter { $0.isComplete && $0.availableSize > 0 }
 +        |> take(1)
@@ -37748,21 +37946,65 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..f8bf27ed910a7d80b4db70855a56aa1e
      override public var visibility: ListViewItemNodeVisibility {
          didSet {
              var wasVisible = false
-@@ -187,6 +333,13 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
+@@ -27,7 +173,7 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
+                 isVisible = true
+             }
+             if wasVisible != isVisible {
+-                self.interactiveFileNode.visibility = isVisible
++                self.interactiveFileNode.visibility = isVisible && !self.interactiveFileNode.isHidden
+             }
+         }
+     }
+@@ -118,6 +264,25 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
+             if let updatingMedia = item.attributes.updatingMedia, case let .update(media) = updatingMedia.media, let file = media.media as? TelegramMediaFile {
+                 selectedFile = file
+             }
++            let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: 0.0, hidesBackground: .never, forceFullCorners: false, forceAlignment: .none)
++            // An edit can remove the file while an old content node still has
++            // a pending layout. Never apply the previous attachment to this item.
++            guard let xgramFile = selectedFile else {
++                return (contentProperties, nil, 0.0, { [weak self] _, _ in
++                    return (0.0, { [weak self] _ in
++                        return (.zero, { [weak self] _, _, _ in
++                            guard let self else { return }
++                            self.item = nil
++                            self.xgramTrack(item, file: nil, key: nil)
++                            self.xgramCard?.removeFromSuperview()
++                            self.xgramCard = nil
++                            self.interactiveFileNode.visibility = false
++                            self.interactiveFileNode.isHidden = true
++                            self.interactiveFileNode.frame = .zero
++                        })
++                    })
++                })
++            }
+             
+             var incoming = item.message.effectivelyIncoming(item.context.account.peerId)
+             if let subject = item.associatedData.subject, case let .messageOptions(_, _, info) = subject, case .forward = info {
+@@ -172,7 +337,7 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
+                 attributes: item.attributes,
+                 isPinned: item.isItemPinned,
+                 forcedIsEdited: item.isItemEdited,
+-                file: selectedFile!,
++                file: xgramFile,
+                 automaticDownload: automaticDownload,
+                 incoming: incoming,
+                 isRecentActions: item.associatedData.isRecentActions,
+@@ -187,7 +352,12 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
                  bubbleStyle: item.bubbleStyle
              ))
              
-+            let xgramFile = selectedFile!
+-            let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: 0.0, hidesBackground: .never, forceFullCorners: false, forceAlignment: .none)
 +            let xgramKey = Self.xgramKey(item, xgramFile)
 +            let xgramText = self?.xgramLayoutPreview.with { state -> String? in
 +                guard let state, state.key == xgramKey else { return nil }
 +                return state.text
 +            }
 +            let xgramFont = xgramText == nil ? nil : Self.xgramFont
-             let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: 0.0, hidesBackground: .never, forceFullCorners: false, forceAlignment: .none)
              
              return (contentProperties, nil, initialWidth + fileInsets.left + fileInsets.right, { [weak self] constrainedSize, position in
-@@ -218,13 +371,36 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
+                 // Under the author header a file starts as far under the name as in a bubble.
+@@ -218,13 +388,40 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
                          }
                      }
                      
@@ -37791,6 +38033,10 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..f8bf27ed910a7d80b4db70855a56aa1e
 +                    return (CGSize(width: fileSize.width + fileInsets.left + fileInsets.right, height: fileSize.height + fileInsets.top + bottomInset + xgramPreviewHeight), { [weak self] animation, synchronousLoads, applyInfo in
                          if let strongSelf = self {
                              strongSelf.item = item
++                            if strongSelf.interactiveFileNode.isHidden {
++                                strongSelf.interactiveFileNode.isHidden = false
++                                if case .visible = strongSelf.visibility { strongSelf.interactiveFileNode.visibility = true }
++                            }
                              
                              strongSelf.interactiveFileNode.frame = CGRect(origin: CGPoint(x: fileInsets.left, y: fileInsets.top), size: fileSize)
                              
@@ -37800,7 +38046,7 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..f8bf27ed910a7d80b4db70855a56aa1e
                          }
                      })
                  })
-@@ -265,6 +441,7 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
+@@ -265,6 +462,7 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
      }
      
      override public func tapActionAtPoint(_ point: CGPoint, gesture: TapLongTapOrDoubleTapGesture, isEstimating: Bool) -> ChatMessageBubbleContentTapAction {
@@ -37808,7 +38054,7 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..f8bf27ed910a7d80b4db70855a56aa1e
          if self.interactiveFileNode.dateAndStatusNode.supernode != nil, let _ = self.interactiveFileNode.dateAndStatusNode.hitTest(self.view.convert(point, to: self.interactiveFileNode.dateAndStatusNode.view), with: nil) {
              return ChatMessageBubbleContentTapAction(content: .ignore)
          }
-@@ -275,6 +452,7 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
+@@ -275,6 +473,7 @@ public class ChatMessageFileBubbleContentNode: ChatMessageBubbleContentNode {
      }
      
      override public func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -37818,14 +38064,15 @@ index 3348a0f30c666f14f919b4a935902b01c0220aa4..f8bf27ed910a7d80b4db70855a56aa1e
          }
 diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextPage.swift b/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextPage.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..be38187c958ca283c3b79ae728d18f114ce120d5
+index 0000000000000000000000000000000000000000..707b6be8a4f0c164d25c01c8ab4c39d8040ae46b
 --- /dev/null
 +++ b/submodules/TelegramUI/Components/Chat/ChatMessageFileBubbleContentNode/Sources/XGramTextPage.swift
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,50 @@
 +import Foundation
 +
 +struct XGramTextPage {
 +    static let previewLimit = 512 * 1024
++    static let previewByteLimit = 16 * 1024
 +    static let blockSize = 32 * 1024
 +    let text: String
 +    let next: Int64
@@ -37833,7 +38080,12 @@ index 0000000000000000000000000000000000000000..be38187c958ca283c3b79ae728d18f11
 +
 +    var preview: String {
 +        var lines = 1
++        // A single extended grapheme can contain thousands of combining marks.
++        // Stop at its boundary before passing a string to bubble layout.
++        var remaining = Self.previewByteLimit
 +        return String(text.prefix(2000).prefix { character in
++            remaining -= character.utf8.count
++            guard remaining >= 0 else { return false }
 +            if character.isNewline { lines += 1 }
 +            return lines <= 15
 +        })
@@ -57553,10 +57805,10 @@ index 0000000000000000000000000000000000000000..54d42ba2d92d79cc34f374a4a31a3347
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicController.swift b/submodules/TelegramUI/Sources/XGramMusicController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..8a399e2c67298ebfdde08b5f7d29cce8771be5ee
+index 0000000000000000000000000000000000000000..e6ffd54586d4cc4df45c1acea7b5c0a5c8799fa1
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicController.swift
-@@ -0,0 +1,897 @@
+@@ -0,0 +1,930 @@
 +import UIKit
 +import AccountContext
 +import LocalizedPeerData
@@ -57862,7 +58114,8 @@ index 0000000000000000000000000000000000000000..8a399e2c67298ebfdde08b5f7d29cce8
 +        } else {
 +            self.updateControls()
 +            if itemChanged, let paths = self.table.indexPathsForVisibleRows {
-+                self.table.reconfigureRows(at: paths)
++                let visible = paths.filter { self.isRenderedRow($0) }
++                if !visible.isEmpty { self.table.reconfigureRows(at: visible) }
 +            }
 +            self.updateLyricsTimer()
 +        }
@@ -58093,13 +58346,22 @@ index 0000000000000000000000000000000000000000..8a399e2c67298ebfdde08b5f7d29cce8
 +        return self.sections[path.section].rows[path.row]
 +    }
 +
++    // Playback callbacks may arrive during a catalogue or tab transition.
++    // UIKit can still report visible paths from the preceding snapshot.
++    private func isRenderedRow(_ path: IndexPath) -> Bool {
++        return self.renderedTab == self.selectedMusicTab && self.row(at: path) != nil
++            && path.section < self.table.numberOfSections && path.row < self.table.numberOfRows(inSection: path.section)
++    }
++
 +    func numberOfSections(in tableView: UITableView) -> Int { return self.sections.count }
 +
 +    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
++        guard self.sections.indices.contains(section) else { return 0 }
 +        return self.sections[section].rows.count
 +    }
 +
 +    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
++        guard self.sections.indices.contains(section) else { return nil }
 +        return self.sections[section].rows.isEmpty ? nil : self.sections[section].title
 +    }
 +
@@ -58132,7 +58394,12 @@ index 0000000000000000000000000000000000000000..8a399e2c67298ebfdde08b5f7d29cce8
 +        cell.accessoryType = .none
 +        cell.showsReorderControl = self.selectedMusicTab == .queue && indexPath.section == 1
 +        cell.selectionStyle = .default
-+        guard let row = self.row(at: indexPath) else { return cell }
++        guard let row = self.row(at: indexPath) else {
++            cell.contentConfiguration = nil
++            cell.showsReorderControl = false
++            cell.accessibilityTraits = []
++            return cell
++        }
 +        cell.accessibilityTraits = [.button]
 +        switch row {
 +        case let .track(track):
@@ -58399,7 +58666,7 @@ index 0000000000000000000000000000000000000000..8a399e2c67298ebfdde08b5f7d29cce8
 +    private func updateLyricsTimer() {
 +        self.lineTimer?.invalidate()
 +        self.lineTimer = nil
-+        guard self.visible, self.foreground, self.selectedMusicTab == .lyrics, self.lyricsPhase == .ready,
++        guard self.visible, self.foreground, self.selectedMusicTab == .lyrics, self.renderedTab == .lyrics, self.lyricsPhase == .ready,
 +              let first = self.lines.first, first.time >= 0,
 +              let status = self.state?.status else { return }
 +        var position = status.timestamp
@@ -58408,11 +58675,13 @@ index 0000000000000000000000000000000000000000..8a399e2c67298ebfdde08b5f7d29cce8
 +        }
 +        let selected = XGramMusicText.index(in: self.lines, at: position)
 +        if selected != self.highlighted {
-+            let paths = [self.highlighted, selected].compactMap { $0 }.filter { self.lines.indices.contains($0) }.map { IndexPath(row: $0, section: 0) }
++            let paths = [self.highlighted, selected].compactMap { $0 }.filter { self.lines.indices.contains($0) }
++                .map { IndexPath(row: $0, section: 0) }.filter { self.isRenderedRow($0) }
 +            self.highlighted = selected
-+            self.table.reconfigureRows(at: paths)
-+            if let selected, !self.table.isDragging, !self.table.isDecelerating, !UIAccessibility.isVoiceOverRunning {
-+                self.table.scrollToRow(at: IndexPath(row: selected, section: 0), at: .middle, animated: !UIAccessibility.isReduceMotionEnabled)
++            if !paths.isEmpty { self.table.reconfigureRows(at: paths) }
++            if let selected, let target = paths.first(where: { $0.row == selected }),
++               !self.table.isDragging, !self.table.isDecelerating, !UIAccessibility.isVoiceOverRunning {
++                self.table.scrollToRow(at: target, at: .middle, animated: !UIAccessibility.isReduceMotionEnabled)
 +            }
 +        }
 +        // Wake once for the next timestamp. Rate, seek, buffering and foreground
@@ -58426,26 +58695,42 @@ index 0000000000000000000000000000000000000000..8a399e2c67298ebfdde08b5f7d29cce8
 +        timer.start()
 +    }
 +
++    private func queuedTrack(at path: IndexPath) -> XGramMusicTrack? {
++        guard self.selectedMusicTab == .queue, self.renderedTab == .queue, path.section == 1,
++              self.queueRevision == self.session.queueRevision,
++              case let .track(track)? = self.row(at: path),
++              track.hasSameSource(as: self.session.nextTrack(at: path.row)) else { return nil }
++        return track
++    }
++
 +    func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
-+        return self.selectedMusicTab == .queue && indexPath.section == 1
++        return self.queuedTrack(at: indexPath) != nil
 +    }
 +
 +    func tableView(_ tableView: UITableView, commit editingStyle: UITableViewCell.EditingStyle, forRowAt indexPath: IndexPath) {
-+        guard editingStyle == .delete, self.selectedMusicTab == .queue, indexPath.section == 1,
-+              case let .track(track)? = self.row(at: indexPath) else { return }
++        guard editingStyle == .delete, let track = self.queuedTrack(at: indexPath) else { return }
 +        self.session.remove(track)
 +    }
 +
 +    func tableView(_ tableView: UITableView, canMoveRowAt indexPath: IndexPath) -> Bool {
-+        return self.selectedMusicTab == .queue && indexPath.section == 1
++        return self.queuedTrack(at: indexPath) != nil
 +    }
 +
 +    func tableView(_ tableView: UITableView, targetIndexPathForMoveFromRowAt sourceIndexPath: IndexPath, toProposedIndexPath proposedDestinationIndexPath: IndexPath) -> IndexPath {
-+        return proposedDestinationIndexPath.section == 1 ? proposedDestinationIndexPath : sourceIndexPath
++        return self.queuedTrack(at: proposedDestinationIndexPath) != nil ? proposedDestinationIndexPath : sourceIndexPath
 +    }
 +
 +    func tableView(_ tableView: UITableView, moveRowAt sourceIndexPath: IndexPath, to destinationIndexPath: IndexPath) {
-+        guard self.selectedMusicTab == .queue, sourceIndexPath.section == 1, destinationIndexPath.section == 1 else { return }
++        guard self.queuedTrack(at: sourceIndexPath) != nil, self.queuedTrack(at: destinationIndexPath) != nil else {
++            // UIKit already moved the row. Reconcile only after its transaction.
++            DispatchQueue.main.async { [weak self] in
++                guard let self, self.selectedMusicTab == .queue, self.visible, self.foreground else { return }
++                self.queueRevision = self.session.queueRevision
++                self.renderedTab = nil
++                self.reload()
++            }
++            return
++        }
 +        self.moving = true
 +        self.session.move(from: sourceIndexPath.row, to: destinationIndexPath.row)
 +        self.queueRevision = self.session.queueRevision
@@ -58456,10 +58741,10 @@ index 0000000000000000000000000000000000000000..8a399e2c67298ebfdde08b5f7d29cce8
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicLibrary.swift b/submodules/TelegramUI/Sources/XGramMusicLibrary.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..33fadd7d01e2153168ee1f7e5dc3426683277fbc
+index 0000000000000000000000000000000000000000..27b5cd7ad6f9d4a5049569b941fd14a25b2bde3d
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicLibrary.swift
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,296 @@
 +import Foundation
 +import AccountContext
 +import LocalizedPeerData
@@ -58518,6 +58803,8 @@ index 0000000000000000000000000000000000000000..33fadd7d01e2153168ee1f7e5dc34266
 +    private var scan: XGramMusicSearchToken?
 +    private var needsRefresh = false
 +    private var automaticPending = false
++    private var indexedQueueRevision: UInt64?
++    private var indexedQueue: [XGramMusicTrack] = []
 +    private(set) var filtering = false
 +    private(set) var revision: UInt64 = 0
 +    private var failures = Set<Int>()
@@ -58580,6 +58867,8 @@ index 0000000000000000000000000000000000000000..33fadd7d01e2153168ee1f7e5dc34266
 +    func hide() {
 +        guard self.active else { return }
 +        self.active = false
++        self.indexedQueue = []
++        self.indexedQueueRevision = nil
 +        self.localGeneration &+= 1
 +        self.local.set(nil)
 +        self.cancelQuery()
@@ -58624,8 +58913,8 @@ index 0000000000000000000000000000000000000000..33fadd7d01e2153168ee1f7e5dc34266
 +                tracks.append(contentsOf: files.compactMap { XGramMusicTrack(file: $0, peer: peer) })
 +            }
 +            tracks.append(contentsOf: batch.messages.compactMap { XGramMusicTrack(message: $0._asMessage()) })
-+            index.append(tracks)
-+            return (batch.cursor, batch.profiles.map { $0.0 }, !tracks.isEmpty)
++            let added = index.append(tracks)
++            return (batch.cursor, batch.profiles.map { $0.0 }, added)
 +        }
 +        |> deliverOnMainQueue).startStrict(next: { [weak self] next, peers, added in
 +            guard let self, self.active, self.localGeneration == generation else { return }
@@ -58724,8 +59013,12 @@ index 0000000000000000000000000000000000000000..33fadd7d01e2153168ee1f7e5dc34266
 +        }
 +        let token = XGramMusicSearchToken()
 +        self.scan = token
-+        let queue = [self.session.current].compactMap { $0 } + self.session.next + self.session.history
-+        for track in queue where track.source == .profile { self.profiles[track.peer.id] = track.peer }
++        if self.indexedQueueRevision != self.session.queueRevision {
++            self.indexedQueueRevision = self.session.queueRevision
++            self.indexedQueue = [self.session.current].compactMap { $0 } + self.session.next + self.session.history
++            for track in self.indexedQueue where track.source == .profile { self.profiles[track.peer.id] = track.peer }
++        }
++        let queue = self.indexedQueue
 +        let index = self.index
 +        let text = self.text
 +        let source = self.source
@@ -58750,10 +59043,10 @@ index 0000000000000000000000000000000000000000..33fadd7d01e2153168ee1f7e5dc34266
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicModel.swift b/submodules/TelegramUI/Sources/XGramMusicModel.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..a628ff9c473a63492b3095d66ffc1ea42a4e6f04
+index 0000000000000000000000000000000000000000..247785a40490f1913d3a045cb71acbcd1fba6e33
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicModel.swift
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,258 @@
 +import Foundation
 +
 +struct XGramTrackMetadata {
@@ -58820,14 +59113,19 @@ index 0000000000000000000000000000000000000000..a628ff9c473a63492b3095d66ffc1ea4
 +
 +    private var entries: [Entry] = []
 +    private var seen: [Track.Group: Set<Track.ID>] = [:]
++    private var positions: [Track.Group: [Int]] = [:]
 +
-+    func append(_ tracks: [Track]) {
++    @discardableResult
++    func append(_ tracks: [Track]) -> Bool {
++        let previousCount = self.entries.count
 +        for track in tracks {
 +            let group = track.group
 +            if self.seen[group, default: []].insert(track.id).inserted {
++                self.positions[group, default: []].append(self.entries.count)
 +                self.entries.append(Entry(track, group: group))
 +            }
 +        }
++        return self.entries.count != previousCount
 +    }
 +
 +    func search(queue: [Track], text: String, source: Int, scope: Track.Group?, cancelled: () -> Bool) -> (tracks: [Track], groups: [Track.Group])? {
@@ -58852,9 +59150,16 @@ index 0000000000000000000000000000000000000000..a628ff9c473a63492b3095d66ffc1ea4
 +            if index % 64 == 0 && cancelled() { return nil }
 +            visit(Entry(track, group: track.group))
 +        }
-+        for (index, entry) in self.entries.enumerated() {
-+            if index % 64 == 0 && cancelled() { return nil }
-+            visit(entry)
++        if let scope {
++            for (offset, position) in (self.positions[scope] ?? []).enumerated() {
++                if offset % 64 == 0 && cancelled() { return nil }
++                visit(self.entries[position])
++            }
++        } else {
++            for (index, entry) in self.entries.enumerated() {
++                if index % 64 == 0 && cancelled() { return nil }
++                visit(entry)
++            }
 +        }
 +        return cancelled() ? nil : (matches, groups)
 +    }
@@ -59002,10 +59307,10 @@ index 0000000000000000000000000000000000000000..a628ff9c473a63492b3095d66ffc1ea4
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicSession.swift b/submodules/TelegramUI/Sources/XGramMusicSession.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..2ff5fc11a5c61d56e0a32937207592158d2b183b
+index 0000000000000000000000000000000000000000..c37114a786ff7ae4058b44fbad5f4dfb65f40ae5
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicSession.swift
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,398 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -59207,6 +59512,10 @@ index 0000000000000000000000000000000000000000..2ff5fc11a5c61d56e0a3293720759215
 +    var firstNext: XGramMusicTrack? { self.queue.next.first.flatMap { self.tracks[$0] } }
 +    var hasNext: Bool { !self.queue.next.isEmpty }
 +    var next: [XGramMusicTrack] { self.queue.next.compactMap { self.tracks[$0] } }
++    func nextTrack(at index: Int) -> XGramMusicTrack? {
++        guard self.queue.next.indices.contains(index) else { return nil }
++        return self.tracks[self.queue.next[index]]
++    }
 +    var history: [XGramMusicTrack] { self.queue.history.reversed().compactMap { self.tracks[$0] } }
 +    var edited: Bool { self.queue.edited }
 +
