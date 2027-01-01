@@ -14356,10 +14356,10 @@ index 0000000000000000000000000000000000000000..38bcedd2729d87ab75e8c2720871d023
 +        subprocess.run([executable], check=True, timeout=60)
 diff --git a/build-system/xgram/test_lab_music.py b/build-system/xgram/test_lab_music.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9d3080b9691d80c2d8e94223f2fa38c231f09f5e
+index 0000000000000000000000000000000000000000..aed334309212ca2b1f0c84aea9aa891ba0f0761e
 --- /dev/null
 +++ b/build-system/xgram/test_lab_music.py
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,206 @@
 +from pathlib import Path
 +import platform
 +import shutil
@@ -14383,7 +14383,17 @@ index 0000000000000000000000000000000000000000..9d3080b9691d80c2d8e94223f2fa38c2
 +        self.assertIn("self.peer.id == other.peer.id", session)
 +        self.assertIn("XGramMusicTrack.mediaChanged(", sheet)
 +        self.assertIn("previous.message !== current.message", session)
-+        self.assertIn("Self.from(previous)?.id != Self.from(current)?.id", session)
++        media = session.split("static func mediaChanged(", 1)[1].split("\n    }", 1)[0]
++        self.assertIn("let before = Self.from(previous)", media)
++        self.assertIn("let after = Self.from(current)", media)
++        self.assertIn("guard before?.id == after?.id else { return true }", media)
++        self.assertIn("!before.hasSamePresentation(as: after)", media)
++        comparison = session.split("func hasSamePresentation(", 1)[1].split("\n    }", 1)[0]
++        for token in ("hasSameSource", "metadata.title", "metadata.artist", "duration", "XGramArtworkKey"):
++            self.assertIn(token, comparison)
++        self.assertIn("a.hasSamePresentation(as: b)", sheet)
++        self.assertNotIn("nowPlaying ??", sheet)
++        self.assertIn("self.state == nil ? self.session.firstNext : self.nowPlaying", sheet)
 +        self.assertIn("wrap?.target.hasSameSource(as: current) == true", session)
 +        self.assertIn("track.hasSameSource(as: self.current)", session)
 +
@@ -15626,10 +15636,10 @@ index 0000000000000000000000000000000000000000..8fb41a566b31227df2aa6b5a07f2c650
 +        self.assertIn("self.colorChanged?(nil)", VIEW)
 diff --git a/build-system/xgram/test_music_catalog.py b/build-system/xgram/test_music_catalog.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e86cb0fcf4b474a4ce048697ee45133a2fce1072
+index 0000000000000000000000000000000000000000..f1eaa606b2eb8f246b27c0c9d07f66380a5aac03
 --- /dev/null
 +++ b/build-system/xgram/test_music_catalog.py
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,129 @@
 +"""Offline guardrails for library operations and their native playback handoff.
 +
 +The actual Swift fixtures run with MusicChecks on a Swift-capable host.
@@ -15742,6 +15752,15 @@ index 0000000000000000000000000000000000000000..e86cb0fcf4b474a4ce048697ee45133a
 +        self.assertIn("Self.batchLimit", enqueue)
 +        self.assertIn("func shuffleNext()", MODEL)
 +        self.assertIn("self.queue.shuffleNext()", SESSION)
++
++    def test_pause_does_not_discard_the_already_installed_queue(self):
++        player = (UI / "SharedMediaPlayer.swift").read_text(encoding="utf-8")
++        command = player.split("func control(_ action: SharedMediaPlayerControlAction)", 1)[1]
++        pause = command.split("case .pause = action {", 1)[1].split("}", 1)[0]
++        self.assertIn(".cancelPendingIfResolving()", pause)
++        helper = SESSION.split("func cancelPendingIfResolving()", 1)[1].split("\n    }", 1)[0]
++        self.assertLess(helper.index("guard Self.resolving === self"), helper.index("self.cancelPending()"))
++        self.assertIn("self.scheduledPlaybackAction = .pause", command)
 +
 +    def test_native_fixtures_cover_storage_order_and_cancellation(self):
 +        for name in ("checkCatalogFilters", "checkFavoriteStorage", "checkBatchQueue"):
@@ -58603,7 +58622,7 @@ index 6182073cca8334142f9da00c7d9ca1e54567820e..7c6f31bd734b875aa311419116a1bc3a
                  if let primaryId = primaryId {
                      if let index = self.activeAccountsValue?.accounts.firstIndex(where: { $0.0 == primaryId }) {
 diff --git a/submodules/TelegramUI/Sources/SharedMediaPlayer.swift b/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
-index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..fd3234ac4281e85e17eae274b7127172a3bb39b5 100644
+index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..355d76b27c7db6f35f0a033a6014776f2dc10381 100644
 --- a/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
 +++ b/submodules/TelegramUI/Sources/SharedMediaPlayer.swift
 @@ -158,9 +158,13 @@ final class SharedMediaPlayer {
@@ -58747,7 +58766,7 @@ index fcfa7ce1d83ca8b8578a39dd794cfa604711be4d..fd3234ac4281e85e17eae274b7127172
                  }
              case let .playback(action):
 +                if self.type == .music, case .pause = action {
-+                    XGramMusicSession.get(self.engine.account).cancelPending()
++                    XGramMusicSession.get(self.engine.account).cancelPendingIfResolving()
 +                }
 +                // While Telegram resolves Next it still exposes the previous
 +                // item. Pausing only that item would autoplay the new one.
@@ -59339,7 +59358,7 @@ index 0000000000000000000000000000000000000000..54d42ba2d92d79cc34f374a4a31a3347
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicArtwork.swift b/submodules/TelegramUI/Sources/XGramMusicArtwork.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..9edef03819682baa8dca1256d026aefa3c3ca211
+index 0000000000000000000000000000000000000000..84b5077d9c73d44f896ab86b555ac570e87be994
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicArtwork.swift
 @@ -0,0 +1,369 @@
@@ -59355,7 +59374,7 @@ index 0000000000000000000000000000000000000000..9edef03819682baa8dca1256d026aefa
 +private let xgramArtworkQueue = Queue(name: "XGram.MusicArtwork", qos: .userInitiated)
 +
 +/// Telegram can replace the preview without changing the document id.
-+private struct XGramArtworkKey: Equatable {
++struct XGramArtworkKey: Equatable {
 +    let fileId: EngineMedia.Id
 +    let resource: EngineMediaResource.Id
 +    let previews: [EngineMediaResource.Id]
@@ -59714,10 +59733,10 @@ index 0000000000000000000000000000000000000000..9edef03819682baa8dca1256d026aefa
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicController.swift b/submodules/TelegramUI/Sources/XGramMusicController.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..0e51f02eacad33aaa2d6f644ea009c64695b0336
+index 0000000000000000000000000000000000000000..0dfe071a13f4e420214745882c3614f47e3bdb71
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicController.swift
-@@ -0,0 +1,1530 @@
+@@ -0,0 +1,1548 @@
 +import UIKit
 +import AccountContext
 +import LocalizedPeerData
@@ -59747,7 +59766,7 @@ index 0000000000000000000000000000000000000000..0e51f02eacad33aaa2d6f644ea009c64
 +        static func == (lhs: Row, rhs: Row) -> Bool {
 +            switch (lhs, rhs) {
 +            case let (.track(a), .track(b)):
-+                return a.hasSameSource(as: b)
++                return a.hasSamePresentation(as: b)
 +            case let (.collection(a), .collection(b)): return a == b && a.title == b.title
 +            case let (.more(a), .more(b)), let (.status(a), .status(b)): return a == b
 +            case let (.line(a), .line(b)): return a == b
@@ -60016,7 +60035,14 @@ index 0000000000000000000000000000000000000000..0e51f02eacad33aaa2d6f644ea009c64
 +                (self.state?.status.generationTimestamp == 0 && state.status.generationTimestamp > 0)
 +            let modeChanged = self.state?.looping != state.looping || self.state?.order != state.order || self.state?.status.baseRate != state.status.baseRate
 +            self.state = state
-+            if changed { self.nowPlaying = XGramMusicTrack.from(state.item) }
++            if changed {
++                let next = XGramMusicTrack.from(state.item)
++                if let old = self.nowPlaying, let next, old.id == next.id,
++                   old.metadata.title != next.metadata.title || old.metadata.artist != next.metadata.artist || old.duration != next.duration {
++                    self.session.setLines([], for: old.id)
++                }
++                self.nowPlaying = next
++            }
 +            let playing: Bool
 +            switch state.status.status {
 +            case .playing, .buffering(_, true, _, _): playing = true
@@ -60262,7 +60288,7 @@ index 0000000000000000000000000000000000000000..0e51f02eacad33aaa2d6f644ea009c64
 +        }
 +        bind(self.transport.previous) { $0.command(.previous) }
 +        bind(self.transport.favorite) { owner in
-+            if let track = owner.nowPlaying ?? owner.session.firstNext { owner.toggleFavorite(track) }
++            if let track = owner.displayedTrack { owner.toggleFavorite(track) }
 +        }
 +        bind(self.transport.looping) { owner in
 +            guard let state = owner.state else { return }
@@ -60382,7 +60408,7 @@ index 0000000000000000000000000000000000000000..0e51f02eacad33aaa2d6f644ea009c64
 +            let name = self.collectionsOnly ? self.tr("Плейлисты", "Playlists") : self.tr("Музыка", "Music")
 +            self.navigationItem.title = count == 0 ? name : "\(name) · \(count)"
 +        }
-+        let current = self.nowPlaying ?? self.session.firstNext
++        let current = self.displayedTrack
 +        self.transport.update(track: current, context: self.context, playing: self.playing, active: self.state != nil,
 +            favorite: current.map { self.session.isFavorite($0) } ?? false, shuffled: !self.session.edited && self.state?.order == .random,
 +            canShuffle: self.session.edited ? self.session.nextCount > 1 : self.state != nil, looping: self.state?.looping ?? .none, timer: self.session.sleep != nil)
@@ -60431,6 +60457,12 @@ index 0000000000000000000000000000000000000000..0e51f02eacad33aaa2d6f644ea009c64
 +            if self.lyricsPhase == .ready || self.lyricsFocus { buttons = [focus, font] }
 +        }
 +        self.navigationItem.rightBarButtonItems = buttons
++    }
++
++    // A native track can be unavailable to XGram. The panel must not show
++    // or favorite a different document while controlling native playback.
++    private var displayedTrack: XGramMusicTrack? {
++        return self.state == nil ? self.session.firstNext : self.nowPlaying
 +    }
 +
 +    private func configureActions() {
@@ -60675,9 +60707,14 @@ index 0000000000000000000000000000000000000000..0e51f02eacad33aaa2d6f644ea009c64
 +            case .search: footer.append(.more(self.tr("Искать в Telegram", "Search Telegram")))
 +            case .more: footer.append(.more(self.tr("Загрузить ещё", "Load More")))
 +            case .empty:
-+                let empty = self.library.favoritesOnly && self.library.text.isEmpty ?
-+                    self.tr("Добавляйте любимые треки через ♡ в плеере или меню трека.", "Use the heart in the player or a track’s menu to add favorites.") :
-+                    self.tr("Ничего не найдено", "No results")
++                let empty: String
++                if self.library.favoritesOnly && self.library.text.isEmpty {
++                    empty = self.session.favoriteIds.isEmpty ?
++                        self.tr("Добавляйте любимые треки через ♡ в плеере или меню трека.", "Use the heart in the player or a track’s menu to add favorites.") :
++                        self.tr("В этом списке нет любимых треков. Откройте исходный плейлист или выберите «Все».", "No favorites in this list. Open the original playlist or select All.")
++                } else {
++                    empty = self.tr("Ничего не найдено", "No results")
++                }
 +                footer.append(.status(empty))
 +            case .finished:
 +                if self.collectionsOnly && self.library.collections.isEmpty {
@@ -62043,10 +62080,10 @@ index 0000000000000000000000000000000000000000..c308f7c29844269389483e9161d69c26
 +}
 diff --git a/submodules/TelegramUI/Sources/XGramMusicSession.swift b/submodules/TelegramUI/Sources/XGramMusicSession.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..b47634844e2d21daa6b04f5916cdf1d22a1c3df7
+index 0000000000000000000000000000000000000000..e3903f20466a98345c43ffec91039bd2fa34be9a
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/XGramMusicSession.swift
-@@ -0,0 +1,524 @@
+@@ -0,0 +1,547 @@
 +import Foundation
 +import UIKit
 +import AccountContext
@@ -62107,6 +62144,13 @@ index 0000000000000000000000000000000000000000..b47634844e2d21daa6b04f5916cdf1d2
 +        return self.id == other.id && self.messageId == other.messageId && self.peer.id == other.peer.id
 +    }
 +
++    func hasSamePresentation(as other: XGramMusicTrack?) -> Bool {
++        guard let other, self.hasSameSource(as: other) else { return false }
++        if self.file === other.file { return true }
++        return self.duration == other.duration && self.metadata.title == other.metadata.title &&
++            self.metadata.artist == other.metadata.artist && XGramArtworkKey(self.file) == XGramArtworkKey(other.file)
++    }
++
 +    /// The playlist identifier describes the message and its index. An edit
 +    /// can replace its file without changing either. Ordinary clock ticks
 +    /// reuse the same immutable Message, so they don't reparse audio metadata.
@@ -62114,7 +62158,12 @@ index 0000000000000000000000000000000000000000..b47634844e2d21daa6b04f5916cdf1d2
 +        guard let previous = previous as? MessageMediaPlaylistItem,
 +              let current = current as? MessageMediaPlaylistItem else { return false }
 +        if previous.isSavedMusic != current.isSavedMusic { return true }
-+        return previous.message !== current.message && Self.from(previous)?.id != Self.from(current)?.id
++        guard previous.message !== current.message else { return false }
++        let before = Self.from(previous)
++        let after = Self.from(current)
++        guard before?.id == after?.id else { return true }
++        guard let before, let after else { return false }
++        return !before.hasSamePresentation(as: after)
 +    }
 +}
 +
@@ -62194,7 +62243,10 @@ index 0000000000000000000000000000000000000000..b47634844e2d21daa6b04f5916cdf1d2
 +    }
 +
 +    private static func readFavorites(_ key: String) -> XGramMusicFavorites<ID> {
-+        return XGramMusicFavorites<ID>(data: UserDefaults.standard.data(forKey: key))
++        // Only a missing key means "new library". A different stored type
++        // must take the invalid-data path instead of overwriting user data.
++        let data = UserDefaults.standard.object(forKey: key).map { ($0 as? Data) ?? Data() }
++        return XGramMusicFavorites<ID>(data: data)
 +    }
 +
 +    func prepareFavorites() {
@@ -62349,7 +62401,8 @@ index 0000000000000000000000000000000000000000..b47634844e2d21daa6b04f5916cdf1d2
 +                return
 +            }
 +        }
-+        if current.hasSameSource(as: self.current), self.suggested?.id == suggestion?.id,
++        if current.hasSameSource(as: self.current), current.hasSamePresentation(as: self.current), self.suggested?.id == suggestion?.id,
++           suggestion?.hasSamePresentation(as: self.suggested) != false,
 +           self.suggested?.peer.id == suggestion?.peer.id,
 +           self.suggested?.messageId == suggestion?.messageId, !self.unavailable { return }
 +        self.suggested = suggestion
@@ -62445,6 +62498,13 @@ index 0000000000000000000000000000000000000000..b47634844e2d21daa6b04f5916cdf1d2
 +            self.queue.started(key, suggested: suggested.id)
 +        }
 +        self.notify()
++    }
++
++    func cancelPendingIfResolving() {
++        // After installation, the first non-loading state still needs the
++        // batch to initialize Up Next, even if playback has been paused.
++        guard Self.resolving === self else { return }
++        self.cancelPending()
 +    }
 +
 +    func cancelPending() {
